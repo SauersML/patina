@@ -167,14 +167,17 @@ impl Sheet {
         let was = self.was(&self.path.clone(), "");
         self.gone = std::fs::rename(&self.path, &was).is_ok();
         if self.gone {
-            self.gave_way(was, "");
+            // (if it has been quiet for long it goes at once, but an editor that has only
+            // just opened it gets an instant)
+            let instant = Instant::now().checked_sub(STAYS - BLINK).unwrap_or(self.since);
+            self.gave_way(was, "", self.since.max(instant));
         }
         self.gone
     }
 
-    /// Something has only just given its place, and could still be written.
+    /// Something has only just given its place, or was only just written there.
     pub fn is_young(&self) -> bool {
-        self.were.iter().any(|before| before.since.elapsed() < BLINK)
+        self.were.iter().any(|before| before.since.elapsed() < STAYS)
     }
 
     /// Nobody has the file after us. What says nothing new goes. What does stands there
@@ -182,7 +185,7 @@ impl Sheet {
     pub fn clear(&mut self) {
         for before in self.were.drain(..).rev() {
             let is_read = std::fs::read(&before.path).is_ok_and(|text| hash(&text) == before.read);
-            if is_read && before.since.elapsed() >= BLINK {
+            if is_read && before.since.elapsed() >= STAYS {
                 let _ = std::fs::remove_file(&before.path);
             } else if self.gone {
                 let _ = place(&before.path, &self.path);
@@ -334,12 +337,12 @@ impl Sheet {
     }
 
     /// The file is here now, and one with the text `new` has its place.
-    fn gave_way(&mut self, was: PathBuf, new: &str) {
+    fn gave_way(&mut self, was: PathBuf, new: &str, since: Instant) {
         let [stood, new] = [&self.says, new].map(|text| hash(text.as_bytes()));
         // (first the time, then the text: what comes in between is seen later)
         let seen = stamp(&was.to_string_lossy());
         let news = !std::fs::read(&was).is_ok_and(|text| hash(&text) == stood);
-        self.were.push(Before { path: was, stood, read: stood, new, seen, since: Instant::now(), news });
+        self.were.push(Before { path: was, stood, read: stood, new, seen, since, news });
     }
 
     fn put(&mut self, text: &str) -> io::Result<bool> {
@@ -365,7 +368,7 @@ impl Sheet {
         let done = fill();
         // (it may have left its place, and then somebody was quicker than the new one)
         if was.exists() {
-            self.gave_way(was, text);
+            self.gave_way(was, text, Instant::now());
         }
         if matches!(done, Ok(true)) {
             self.says = text.to_string();
@@ -494,7 +497,7 @@ fn swap(_: &Path, _: &Path, _: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hash, patiently, place, put_away, swap, Sheet, BLINK};
+    use super::{hash, patiently, place, put_away, swap, Sheet, BLINK, STAYS};
     use crate::hand::Splice;
     use crate::live::house::House;
     use std::path::{Path, PathBuf};
@@ -602,7 +605,7 @@ mod tests {
         let to = next.set_aside().unwrap();
         assert_eq!(std::fs::read_to_string(to).unwrap(), "bpm 122\n");
         // (the other old one said nothing new)
-        std::thread::sleep(BLINK);
+        std::thread::sleep(STAYS);
         next.clear();
         assert_eq!(names(&dir), [".x.song.save.tmp", "x.before.song", "x.song"]);
         std::fs::remove_dir_all(&dir).unwrap();

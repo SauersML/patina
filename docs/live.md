@@ -8,6 +8,9 @@ that is saved at the very moment somebody else's change arrives can still vanish
 word. In our hardest trial, six of them with about twenty saves a second, that was none on
 Linux, fewer than one save in a hundred on a Mac and on Windows, and up to four in a hundred
 on network drives. So look once at the end whether what you saved is there.
+A program that keeps the song's file open for more than two seconds after Patina has put a
+new one there, and only then writes, writes where nobody looks any more. Editors that open
+the file when they save aren't affected.
 If two people change the same note at the same moment, the line can be unreadable until one
 of them mends it; what was there before goes on playing.
 

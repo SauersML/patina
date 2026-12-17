@@ -359,24 +359,26 @@ fn what_is_saved_in_ones_own_file_while_it_goes_is_heard() {
     assert_eq!(own_files().count(), 0);
 }
 
-/// The same when nobody else is there: it's heard before the last one has left, and
-/// nothing stays beside the song.
+/// Nobody else is there, and the editor writes a second after the last one has begun to
+/// leave. Whoever opens the song next has it, and nothing stays beside it.
 #[test]
-fn what_is_saved_while_the_last_one_leaves_is_heard() {
-    let file = File::new("last", BASS);
+fn what_is_saved_once_everyone_has_left_can_be_found() {
+    let file = File::new("nobody", BASS);
     let last = House::open(&file.path(), None).unwrap();
     let mut editor = std::fs::File::options().write(true).open(file.path()).unwrap();
     change(&last, "C4", "E4");
     wait("the new note in the file", || file.text().contains("E4"));
     std::thread::scope(|all| {
         all.spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_secs(1));
             editor.write_all(BASS.replace("D4", "F4").as_bytes()).unwrap();
         });
         drop(last);
     });
-    assert_eq!(file.text(), BASS.replace("C4", "E4").replace("D4", "F4"));
     let files: Vec<_> = std::fs::read_dir(&file.0).unwrap().map(|file| file.unwrap().file_name()).collect();
+    let next = House::open(&file.path(), None).unwrap();
+    let both = BASS.replace("C4", "E4").replace("D4", "F4");
+    wait("what the editor wrote", || next.news(0).text == both && file.text() == both);
     assert_eq!(files, ["x.song"]);
 }
 

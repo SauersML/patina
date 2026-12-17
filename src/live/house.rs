@@ -846,12 +846,19 @@ impl Host {
     /// What was just written in the file still counts, and the others hear
     /// everything before we go.
     fn leave(mut self) {
-        let mut since = Instant::now();
+        let began = Instant::now();
+        let mut since = began;
         let mut looks = 0;
         loop {
+            // (an old file is looked at as long as ever. If somebody goes on and on writing
+            // there it's left for the next one, before whoever comes gives up on us)
+            let young = began.elapsed() < COMES
+                && matches!(&self.paper, Paper::Open(sheet) if sheet.is_young())
+                && is_last(&self.inner.room.lock());
             // (what stands in no file any more has to come in, however slow the disk
             // is, and then it has as long to be written)
-            if self.late.is_some() || matches!(&self.paper, Paper::Open(sheet) if sheet.has_before()) {
+            let is_late = self.late.is_some() || matches!(&self.paper, Paper::Open(sheet) if sheet.has_before());
+            if young || is_late {
                 since = Instant::now();
             }
             let unclear = match &self.paper {
@@ -859,7 +866,6 @@ impl Host {
                     let room = self.inner.room.lock();
                     let is_read = room.broken.is_none() && !sheet.is_gone();
                     let unsaved = is_read && room.song.unsaved().is_some();
-                    let young = is_last(&room) && sheet.is_young();
                     unsaved || young || sheet.is_unclear() || self.late.is_some() || self.is_in_doubt()
                 }
                 // (the song has come, but isn't in its file yet)
