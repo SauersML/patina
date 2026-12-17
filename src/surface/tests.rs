@@ -544,8 +544,7 @@ fn an_edit_is_carried_over_what_somebody_else_writes() {
 fn it_opens_silent_and_says_how_to_play() {
     let file = File::new("silent", SONG);
     let mut player = Player::new(file.page());
-    // (the song is over before it has begun, and its place is behind its end)
-    player.page.booth.song_is_at(1000.0);
+    player.page.booth.song_is_at(0.5);
     assert!(player.find("Space to play").is_some());
     file.write(&SONG.replace("A4:1", "B4:1"));
     player.look();
@@ -559,10 +558,7 @@ fn it_opens_silent_and_says_how_to_play() {
     player.press(Modifiers::NONE, Key::Space);
     assert!(player.line().said().is_some_and(|(text, from)| text == SONG && from.is_some()));
     assert_eq!(player.find("Space to play"), None);
-    // (the window may hear of it before the sound output has said where the song is)
-    player.is_at(1000.0);
-    player.page.booth.song_is_at(8.0);
-    player.frame(vec![]);
+    player.is_at(8.0);
     assert_eq!(player.page.now(), Some(8.0));
 
     // the song is over: an edit doesn't start it again, and Space does
@@ -574,6 +570,12 @@ fn it_opens_silent_and_says_how_to_play() {
     assert_eq!(player.find("Space to play"), None);
     player.press(Modifiers::NONE, Key::Space);
     assert!(player.line().said().is_some());
+    // (the window may hear of it before the sound output has said where it is now)
+    player.is_at(1000.0);
+    assert_eq!(player.page.now(), None);
+    player.page.booth.song_is_at(8.0);
+    player.frame(vec![]);
+    assert_eq!(player.page.now(), Some(8.0));
 }
 
 /// Space plays from the bar the pointer is in, close up from the beat, with the
