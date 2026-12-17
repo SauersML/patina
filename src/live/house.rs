@@ -583,6 +583,8 @@ impl Host {
         let (home, cable) = (room.home == Some(link), room.cable == Some(link));
         let heard = room.song.hear(link, &lines);
         match heard {
+            // (they may go on talking after we have hung up: the first reason stays)
+            _ if cable && room.ended.is_some() => {}
             Err(Refused::OtherSong) if room.far => {
                 let name = self.song.file_name().unwrap_or_default().to_string_lossy();
                 let why = format!("both sides have a {name}, and they are two songs. Give one of them another name");
@@ -593,8 +595,7 @@ impl Host {
                 (room.home, room.trouble) = (None, Some(format!("I can't get to the song's file: {why}")));
             }
             Ok(()) if home => room.trouble = None,
-            // (they may go on talking after we have hung up: the reason stays)
-            Ok(()) if cable && room.ended.is_none() && !room.song.is_linked(link) => room.ended = Some(String::new()),
+            Ok(()) if cable && !room.song.is_linked(link) => room.ended = Some(String::new()),
             _ => {}
         }
         if !room.fenced && (room.far || room.song.here().iter().any(|who| called(who) == CABLE)) {
