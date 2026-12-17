@@ -35,17 +35,19 @@ Tell it this, and what it is to play:
 
 It gets a file of its own next to the song, `x.lark.song`, and works on it with whatever it
 edits files with: each save is heard, and what the others do appears in it. The command prints
-a line for everything that happens. Every save gets one too, `yours: line 3 is in` or why it
-isn't; if none comes within a few seconds, look into the file and save it again. The [song language](songs.md) is all it has to know.
+a line for everything that happens. Every save gets one too within five seconds: `yours: line 3
+is in`, why it isn't, or that nothing of it has arrived. If none comes at all, save again. The
+[song language](songs.md) is all it has to know.
 An agent that can't keep a command open while it works asks with
 `patina join x.song --as lark --next`: that waits for the next lines and ends.
 
-- A wish is a line in the song: `#? 17-18 less busy`. The bars come first, counted from 1. The line right under it says whose it is: a track's line means that track alone, a `section` line that part, and an empty line the whole song, notes by others included. Whoever does it does all of it and takes the line out in the same save.
-- To say anything else, write it the same way: `#? 7 is the D5 meant to be here?` Whoever has answered takes it out.
+- A wish is a line in the song: `#? 17-18 less busy`. The bars come first, counted from 1. The line right under it says whose it is: a track's line means that track alone, a `section` line that part, and an empty line the whole song, notes by others included. Whoever does it does all of it and takes the line out in the same save. If several hear it, it belongs to all of them: whoever saves first has done it, and what the others wrote for it is set aside.
+- To ask something, write it the same way, with a question mark: `#? 7 is the D5 meant to be here?` The answer goes behind it, in the same line, and whoever asked takes the line out.
 - Two at the same note: the first stands. The other one is told, and can write it again.
 - What is saved at once goes in whole or not at all. If one of its places was taken, you are told of every one of them, line by line.
+- What the others change comes with the bars it sounds in. After a save of your own you are told if it moved a note into another bar (`hum: your D5 was in bar 7 and is in bar 8 now`), or if a track is longer than the round.
 - A text that can't be read isn't sent to anybody. Its writer is told the line and the reason.
-- `patina listen x.lark.song` says in numbers how it sounds.
+- `patina listen x.lark.song` says how loud each track is beside the others, and what stands in every bar.
 
 For a song that is still being written, `round 8 bars` makes its first eight bars go round
 until you stop them.

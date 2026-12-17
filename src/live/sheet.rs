@@ -35,6 +35,8 @@ pub(super) struct Sheet {
     sure: bool,
     /// The last look found another file than the one before.
     moved: bool,
+    /// Since when somebody has saved here and doesn't know yet what came of it.
+    saved: Option<Instant>,
     /// What it said last, whoever wrote it.
     says: String,
     /// What stood in its place before, the oldest first.
@@ -127,7 +129,8 @@ impl Sheet {
         let (path, says) = (path.to_path_buf(), text.clone());
         let (since, were, told) = (Instant::now(), Vec::new(), PathBuf::new());
         let (sure, moved, gone) = (false, false, false);
-        Ok((Self { path, seen, since, sure, moved, says, were, number: 0, told, gone, stuck: None }, text))
+        let saved = None;
+        Ok((Self { path, seen, since, sure, moved, saved, says, were, number: 0, told, gone, stuck: None }, text))
     }
 
     /// A new one with this text. A file that is there already stays as it is.
@@ -216,6 +219,17 @@ impl Sheet {
         self.moved || self.were.iter().any(|before| before.news)
     }
 
+    /// Somebody has saved here, and a while later nothing new was found: it was gone
+    /// before it could be read, or it says what is known.
+    pub fn came_to_nothing(&self) -> bool {
+        self.saved.is_some_and(|since| since.elapsed() > TICK)
+    }
+
+    /// Whoever has saved here is told now what came of it. False: nobody has.
+    pub fn answered(&mut self) -> bool {
+        self.saved.take().is_some()
+    }
+
     /// Is there something that stood there before, and `look` hasn't said it yet?
     pub fn has_before(&self) -> bool {
         self.were.iter().any(|before| before.news)
@@ -229,6 +243,9 @@ impl Sheet {
             i += 1;
             let seen = stamp(&before.path.to_string_lossy());
             if seen != before.seen {
+                if before.seen.is_some() && seen.is_some() {
+                    self.saved.get_or_insert_with(Instant::now);
+                }
                 (before.seen, before.since, before.news) = (seen, Instant::now(), true);
                 continue;
             }
@@ -276,6 +293,9 @@ impl Sheet {
         self.moved = seen != self.seen;
         if self.moved {
             (self.seen, self.since, self.sure) = (seen, Instant::now(), false);
+            if seen.is_some() {
+                self.saved.get_or_insert(self.since);
+            }
             return None;
         }
         if self.sure {
@@ -319,6 +339,7 @@ impl Sheet {
         let is_back = is_ours && matches!(self.put(text), Ok(true));
         if is_back {
             self.unread();
+            self.saved.get_or_insert(self.since);
         }
         is_back
     }

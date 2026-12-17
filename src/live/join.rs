@@ -3,26 +3,28 @@
 //
 // Lark gets a file, x.lark.song. Whatever is saved there the others hear, and
 // what they do appears in it. Here is said, a line each, what the others did, what
-// of lark's has arrived, what was set aside and why, what can't be read, and what
-// somebody wishes (wish.rs). The same lines go to x.lark.said, where `--next`
-// fetches them: an agent can't watch a program that runs, but it can start one that
-// ends as soon as there is something new.
+// of lark's has arrived, what all that does to the music (effect.rs), what was set
+// aside and why, what can't be read, and what somebody wishes or asks (wish.rs). The
+// same lines go to x.lark.said, where `--next` fetches them: an agent can't watch a
+// program that runs, but it can start one that ends as soon as there is something new.
 //
 // With `--pipe` it is a cable instead: what the House says to somebody at the
 // other end goes to stdout, and what they say comes from stdin.
 
+use super::effect::{self, Hands};
 use super::house::{House, News};
 use super::wish::{wishes, About, Wish};
 use super::{called, new_name, Aside};
 use crate::hand::{Hand, Splice};
-use std::collections::BTreeSet;
+use crate::look::tracks;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const USAGE: &str = "\
 patina join <x.song> --as <NAME>          write a song together with everyone who has
@@ -43,7 +45,12 @@ const A_WHILE: Duration = Duration::from_secs(100);
 /// And it gives the one that runs so long to begin.
 const TO_BEGIN: Duration = Duration::from_secs(3);
 /// If nobody fetches what was said, it begins anew after so many bytes.
-const MOST_SAID: u64 = 1 << 18;
+const MOST_SAID: usize = 1 << 18;
+/// How a line begins that says that something of one's own came in.
+const YOURS: &str = "yours: ";
+/// If a save came to nothing.
+const NOTHING: &str = "nothing of yours has arrived: your file was saved, and says nothing new. Look into it, \
+                       and if what you wrote is missing, write it again";
 /// So much of a line is said, of so many places, and so many lines of one.
 const SHOWN: usize = 200;
 const PLACES: usize = 8;
@@ -127,12 +134,13 @@ fn bell(house: &House) -> Receiver<()> {
     rang
 }
 
-/// Everything that was said and not fetched yet, in x.lark.said.
+/// Everything that was said and not fetched yet, in x.lark.said. Its first line stays:
+/// when something of lark's came in last, in seconds since 1970, and what.
 struct Said(PathBuf);
 
 impl Said {
     fn begin(path: PathBuf) -> Result<Self, String> {
-        File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::write(&path, "\n").map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Self(path))
     }
 
@@ -143,27 +151,55 @@ impl Said {
     }
 
     fn keep(&self, line: &str) -> io::Result<()> {
-        // (Windows neither locks nor shortens a file that is only open to append)
-        let mut file = File::options().read(true).write(true).open(&self.0)?;
-        file.lock()?;
-        if file.metadata()?.len() > MOST_SAID {
-            file.set_len(0)?;
-        }
-        file.seek(SeekFrom::End(0))?;
-        writeln!(file, "{line}")
+        let now = || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+        Self::change(&self.0, |last, said| {
+            if let Some(what) = line.strip_prefix(YOURS).and_then(|line| line.split([':', '\n']).next()) {
+                let lines = what.strip_suffix(" is in").or(what.strip_suffix(" are in"));
+                *last = format!("{} {}", now(), lines.unwrap_or("something"));
+            }
+            if said.len() > MOST_SAID {
+                said.clear();
+            }
+            said.push_str(line);
+            said.push('\n');
+        })
     }
 
-    /// Fetch it, so that nobody is told twice.
-    fn fetch(path: &Path) -> io::Result<String> {
+    /// Fetch it, so that nobody is told twice, and with it when something of one's own
+    /// came in last. Empty: nothing was said.
+    fn fetch(path: &Path) -> io::Result<(String, String)> {
+        Self::change(path, |last, said| (std::mem::take(said), came_last(last)))
+    }
+
+    /// Read both parts, change them and write them down, before anybody else does.
+    fn change<T>(path: &Path, what: impl FnOnce(&mut String, &mut String) -> T) -> io::Result<T> {
+        // (Windows neither locks nor shortens a file that is only open to append)
         let mut file = File::options().read(true).write(true).open(path)?;
         file.lock()?;
-        let mut said = String::new();
-        file.read_to_string(&mut said)?;
-        if !said.is_empty() {
+        let mut all = String::new();
+        file.read_to_string(&mut all)?;
+        let (last, said) = all.split_once('\n').unwrap_or_default();
+        let (mut last, mut said) = (last.to_string(), said.to_string());
+        let done = what(&mut last, &mut said);
+        let new = format!("{last}\n{said}");
+        if new != all {
             file.set_len(0)?;
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(new.as_bytes())?;
         }
-        Ok(said)
+        Ok(done)
     }
+}
+
+/// `of yours, line 79 came in last, 3 minutes ago`. Empty: nothing has yet.
+fn came_last(last: &str) -> String {
+    let Some((when, what)) = last.split_once(' ') else { return String::new() };
+    let when = UNIX_EPOCH + Duration::from_secs(when.parse().unwrap_or(0));
+    let ago = match SystemTime::now().duration_since(when).unwrap_or_default().as_secs() {
+        s if s < 100 => format!("{s} seconds"),
+        s => format!("{} minutes", (s + 30) / 60),
+    };
+    format!("of yours, {what} came in last, {ago} ago\n")
 }
 
 impl Drop for Said {
@@ -176,13 +212,16 @@ fn fetch(song: &Path, name: &str) -> Result<(), String> {
     let name = new_name(name);
     let (name, song_name) = (called(&name), song.display());
     let path = song.with_extension(format!("{name}.said"));
-    let (since, mut was_there) = (Instant::now(), false);
+    let (since, mut was_there, mut of_yours) = (Instant::now(), false, String::new());
     while since.elapsed() < A_WHILE {
         match Said::fetch(&path) {
-            Ok(said) if said.is_empty() => was_there = true,
-            Ok(said) => {
-                let _ = io::stdout().write_all(said.as_bytes());
-                return Ok(());
+            Ok((said, last)) => {
+                (was_there, of_yours) = (true, last);
+                if !said.is_empty() {
+                    let is_known = said.lines().any(|line| line.starts_with(YOURS));
+                    print!("{said}{}", if is_known { "" } else { of_yours.as_str() });
+                    return Ok(());
+                }
             }
             Err(e) if e.kind() == ErrorKind::NotFound && !was_there && since.elapsed() < TO_BEGIN => {}
             Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -193,7 +232,7 @@ fn fetch(song: &Path, name: &str) -> Result<(), String> {
         }
         std::thread::sleep(NOW_AND_THEN / 2);
     }
-    println!("nothing new for {} seconds", A_WHILE.as_secs());
+    print!("nothing new for {} seconds\n{of_yours}", A_WHILE.as_secs());
     Ok(())
 }
 
@@ -208,11 +247,22 @@ struct Told<'a> {
     trouble: Option<String>,
     left: Option<String>,
     stale: usize,
+    saves: usize,
+    /// It was said that nobody else is here.
+    alone: bool,
     /// The song as it could be read last, to see whether all that everybody wrote
     /// can be read together.
     hand: Option<Hand>,
     unread: Option<String>,
-    wishes: BTreeSet<String>,
+    /// Since then I have changed something, and so has somebody else.
+    mine: bool,
+    others: bool,
+    /// Which tracks are longer than the round, in words.
+    over: BTreeSet<String>,
+    /// What is wished, and by whom.
+    wishes: BTreeMap<String, String>,
+    /// The questions that stand in the song, and whether I asked.
+    asked: BTreeMap<String, bool>,
 }
 
 impl<'a> Told<'a> {
@@ -229,26 +279,44 @@ impl<'a> Told<'a> {
             trouble: None,
             left: None,
             stale: news.stale,
+            saves: news.saves,
+            alone: false,
             hand: None,
             unread: None,
-            wishes: BTreeSet::new(),
+            mine: false,
+            others: false,
+            over: BTreeSet::new(),
+            wishes: BTreeMap::new(),
+            asked: BTreeMap::new(),
         }
     }
 
     /// Whoever writes in the song's own file has no other name.
     fn name<'b>(&'b self, who: &'b str) -> &'b str {
-        if called(who) == "file" { &self.song } else { called(who) }
+        if called(who) == "file" {
+            &self.song
+        } else {
+            called(who)
+        }
     }
 
-    /// One line for each thing that is new. (Where several lines have changed, they
-    /// come with it.)
+    /// One line for each thing that is new, and each save of my own gets one, whatever
+    /// came of it. (Where lines have changed, they come with it.)
     fn tell(&mut self, news: News) -> Vec<String> {
         let mut say = Vec::new();
+        // Something was said about what I saved
+        let mut answered = false;
+        let read = match &self.hand {
+            Some(hand) => hand.again(&news.text),
+            None => Hand::read(&news.text, self.folder),
+        };
+        let sounds = self.sounds(read.as_ref().ok(), &news);
         let text = &news.text;
         let here: BTreeSet<String> = news.here.into_iter().collect();
         say.extend(here.difference(&self.here).map(|who| format!("{} is here", called(who))));
         say.extend(self.here.difference(&here).map(|who| format!("{} has left", called(who))));
         self.here = here;
+        self.alone &= self.here.is_empty();
 
         // (together, however often each of them saved)
         let mut changes: Vec<(&str, BTreeSet<Place>)> = Vec::new();
@@ -262,7 +330,8 @@ impl<'a> Told<'a> {
         for (who, places) in changes {
             let places = together(places);
             if who == news.me {
-                say.push(arrived(&places));
+                say.push(arrived(text, &places));
+                answered = true;
                 continue;
             }
             let who = self.name(who);
@@ -271,52 +340,89 @@ impl<'a> Told<'a> {
                 say.push(format!("{who}: and {} more places, see your file", places.len() - PLACES));
             }
         }
+        if !answered && news.changes.iter().any(|change| change.yours) {
+            say.push(format!("{YOURS}it came in, and somebody has changed it again since"));
+            answered = true;
+        }
+        if answered && self.here.is_empty() && !self.alone {
+            say.push(format!("nobody else is here now: it's in {}, and whoever comes finds it there", self.song));
+            self.alone = true;
+        }
+        say.extend(sounds);
 
         let all = wishes(text);
-        for wish in all.iter().filter(|wish| !self.wishes.contains(&wish.to_string())) {
-            let here = |at: &Range<usize>| at.start < wish.at.end && wish.at.start < at.end;
-            let by = news.changes.iter().rev().find(|change| change.at.iter().any(here));
-            if by.is_some_and(|change| change.yours) {
+        let mut there = BTreeMap::new();
+        for wish in &all {
+            if let Some(who) = self.wishes.get(&wish.to_string()) {
+                there.insert(wish.to_string(), who.clone());
                 continue;
             }
+            let here = |at: &Range<usize>| at.start < wish.at.end && wish.at.start < at.end;
+            let by = news.changes.iter().rev().find(|change| change.at.iter().any(here));
+            let yours = by.is_some_and(|change| change.yours);
             let who = by.map_or("somebody", |change| self.name(&change.who));
-            let line = text[wish.at.clone()].trim();
-            say.push(format!("{who} wishes{}. Do it and take out the line `{line}` in the same save", wished(wish)));
+            if !yours {
+                say.push(self.wants(who, wish, text[wish.at.clone()].trim()));
+            }
+            there.insert(wish.to_string(), who.to_string());
+            if wish.asks() {
+                self.asked.insert(wish.words.clone(), yours);
+            }
         }
-        let all: BTreeSet<String> = all.iter().map(Wish::to_string).collect();
-        say.extend(self.wishes.difference(&all).map(|wish| format!("no longer wished: {wish}")));
-        self.wishes = all;
+        let is_answered = |gone: &str| {
+            let mut asked = self.asked.keys().filter(|asked| gone.contains(asked.as_str()));
+            asked.any(|asked| all.iter().any(|wish| wish.answer(asked).is_some()))
+        };
+        // Whoever has just taken a wish out has done it, if it wasn't their own
+        let mut hands: Vec<&str> = news.changes.iter().map(|change| self.name(&change.who)).collect();
+        hands.dedup();
+        for (gone, by) in self.wishes.iter().filter(|(gone, _)| !there.contains_key(*gone) && !is_answered(gone)) {
+            say.push(match hands[..] {
+                _ if gone.contains('?') => format!("no longer asked: {gone}"),
+                [who] if who != called(&news.me) && who != by => format!("{who} has just done this wish: {gone}"),
+                _ => format!("no longer wished: {gone}"),
+            });
+        }
+        self.asked.retain(|asked, _| all.iter().any(|wish| wish.words.starts_with(asked.as_str())));
+        self.wishes = there;
 
         for aside in news.aside.iter().filter(|aside| !self.aside.contains(&aside.edit)) {
-            let yours = aside.who == news.me;
-            say.extend(set_aside(text, aside, if yours { "you" } else { self.name(&aside.who) }, yours));
+            if aside.who == news.me {
+                say.push(set_aside(text, aside));
+                answered = true;
+            } else {
+                say.extend(theirs_is_aside(text, aside, self.name(&aside.who), called(&news.me)));
+            }
         }
         self.aside = news.aside.iter().map(|aside| aside.edit).collect();
         if news.stale > self.stale {
             let why = "what you saved is what the song said before others changed it, so it does nothing";
             say.push(format!("{why}. If you want it back that way, save it once more"));
             self.stale = news.stale;
+            answered = true;
+        }
+        if news.left != self.left {
+            answered |= news.left.is_some();
+            say.extend(news.left.clone());
+            self.left = news.left;
         }
 
-        if news.broken != self.broken {
-            say.extend(news.broken.as_ref().map(|why| {
-                format!("{why}. Nobody has heard this, and your file stays as you wrote it. Correct it and save again")
-            }));
-            self.broken = news.broken;
+        let unanswered = news.saves > self.saves && !answered;
+        self.saves = news.saves;
+        match &news.broken {
+            Some(why) if news.broken != self.broken || unanswered => {
+                let how = "Nobody has heard this, and your file stays as you wrote it. Correct it and save again";
+                say.push(format!("{why}. {how}"));
+            }
+            _ if unanswered => say.push(NOTHING.to_string()),
+            _ => {}
         }
+        self.broken = news.broken;
         if news.trouble != self.trouble {
             let better = || "that is all right again".to_string();
             say.push(news.trouble.clone().unwrap_or_else(better));
             self.trouble = news.trouble;
         }
-        if news.left != self.left {
-            say.extend(news.left.clone());
-            self.left = news.left;
-        }
-        let read = match &self.hand {
-            Some(hand) => hand.again(text),
-            None => Hand::read(text, self.folder),
-        };
         let unread = read.map(|hand| self.hand = Some(hand)).err();
         if unread != self.unread {
             say.extend(unread.as_ref().map(|why| {
@@ -325,6 +431,62 @@ impl<'a> Told<'a> {
             self.unread = unread;
         }
         self.version = news.version;
+        say
+    }
+
+    /// What somebody wishes, asks or answers, and what is to be done about it.
+    fn wants(&self, who: &str, wish: &Wish, line: &str) -> String {
+        let answers = self.asked.iter().find_map(|(asked, yours)| Some((asked, *yours, wish.answer(asked)?)));
+        match answers {
+            Some((asked, true, answer)) => {
+                format!("{who} answers your question `{asked}`: {answer}. Now take out the line `{line}`")
+            }
+            Some((asked, false, answer)) => format!("{who} answers the question `{asked}`: {answer}"),
+            None if wish.asks() => {
+                let how = "If you know, write the answer behind it, in the same line";
+                format!("{who} asks{} {how}: `{line} ...`", wished(wish))
+            }
+            None => {
+                let others: Vec<&str> = self.here.iter().map(|who| called(who)).filter(|other| *other != who).collect();
+                let too = match others[..] {
+                    [] => String::new(),
+                    [one] => format!(". {one} hears this too, and whoever saves first has done it"),
+                    _ => ". The others hear this too, and whoever saves first has done it".to_string(),
+                };
+                format!("{who} wishes{}. Do it and take out the line `{line}` in the same save{too}", wished(wish))
+            }
+        }
+    }
+
+    /// What all that has changed does to the music, once it can be read.
+    fn sounds(&mut self, now: Option<&Hand>, news: &News) -> Vec<String> {
+        self.mine |= news.changes.iter().any(|change| change.yours);
+        self.others |= news.changes.iter().any(|change| !change.yours);
+        let Some(now) = now else { return Vec::new() };
+        let places = |yours: bool| {
+            let changes = news.changes.iter().filter(|change| change.yours == yours);
+            changes.flat_map(|change| change.at.clone()).collect()
+        };
+        let hands = Hands {
+            me: &news.me,
+            mine: self.mine,
+            others: self.others,
+            my_places: places(true),
+            their_places: places(false),
+            written: &news.written,
+        };
+        let mut say = self.hand.as_ref().map_or(Vec::new(), |was| effect::said(was, now, &hands));
+        // (what nobody hears is news to whoever comes, to whoever did it and to whose it is)
+        let mut over = BTreeSet::new();
+        for track in tracks(now) {
+            let Some(long) = track.too_long(now) else { continue };
+            let is_told = self.hand.is_none() || self.mine || track.unheard(now).any(|note| hands.wrote(note));
+            if is_told && !self.over.contains(&long) {
+                say.push(long.clone());
+            }
+            over.insert(long);
+        }
+        (self.over, self.mine, self.others) = (over, false, false);
         say
     }
 }
@@ -368,52 +530,86 @@ fn short(text: &str) -> String {
     }
 }
 
-/// `yours: line 3, lines 7-9 are in`
-fn arrived(places: &[Place]) -> String {
+/// `yours: line 3 is in:  C4:1 D4`, and of several places each with its first line.
+fn arrived(text: &str, places: &[Place]) -> String {
     let named = |(from, to, _): &Place| if from == to { format!("line {from}") } else { format!("lines {from}-{to}") };
     let one = matches!(places, [(from, to, _)] if from == to);
     let named: Vec<String> = places.iter().map(named).collect();
-    format!("yours: {} {} in", named.join(", "), if one { "is" } else { "are" })
+    let first = |(from, to, there): &Place| match (there, from == to) {
+        (false, _) => "(something went)".to_string(),
+        (true, true) => short(line(text, *from)),
+        (true, false) => format!("{} ...", short(line(text, *from))),
+    };
+    let rows = match places {
+        [place] => format!(":  {}", first(place)),
+        _ => places.iter().take(PLACES).map(|place| format!("\n  {}  {}", place.0, first(place))).collect(),
+    };
+    format!("{YOURS}{} {} in{rows}", named.join(", "), if one { "is" } else { "are" })
 }
 
+/// What somebody else has changed, with the line above and the one below:
+///
+///   line 4 is now
+///     3  track bass
+///   > 4  C4:1 F4
+///     5  G4:4
 fn describe(text: &str, (from, to, there): Place) -> String {
-    let now = |n: usize| short(line(text, n));
-    if !there {
-        return format!("something went, and line {from} is now  {}", now(from));
+    let is_new = |n: &usize| there && (from..=to).contains(n);
+    let row = |n: usize| format!("\n  {} {n}  {}", if is_new(&n) { '>' } else { ' ' }, short(line(text, n)));
+    let above = from.saturating_sub(1).max(1);
+    let mut rows: String = (above..=to).take(LINES + 1).map(row).collect();
+    match to - from >= LINES {
+        true => rows += "\n  ... the rest is in your file",
+        false => rows.extend((to + 1..=text.lines().count().min(to + 1)).map(row)),
     }
-    if from == to {
-        return format!("line {from} is now  {}", now(from));
+    match (there, from == to) {
+        (false, _) => format!("something went, and line {from} is now{rows}"),
+        (true, true) => format!("line {from} is now{rows}"),
+        (true, false) => format!("lines {from}-{to} are now{rows}"),
     }
-    let mut lines: Vec<String> = (from..=to).take(LINES).map(|n| format!("\n  {n}  {}", now(n))).collect();
-    if to - from >= LINES {
-        lines.push("\n  ... the rest is in your file".to_string());
-    }
-    format!("lines {from}-{to} are now{}", lines.concat())
+}
+
+/// Somebody else's was set aside. They are told, and who only looks on has nothing to do.
+/// None: they wanted what is there already.
+fn theirs_is_aside(text: &str, aside: &Aside, who: &str, me: &str) -> Option<String> {
+    let all = wanted(text, &aside.puts);
+    let wanted = match &all[..] {
+        [] if aside.puts.is_empty() => "to take something back".to_string(),
+        [] => return None,
+        [(n, _, new)] if new.trim().is_empty() => format!("line {n} gone"),
+        [(n, _, new)] => format!("line {n} to say  {}", short(new)),
+        _ => format!(
+            "lines {} to say something else",
+            all.iter().map(|(n, ..)| n.to_string()).collect::<Vec<_>>().join(", ")
+        ),
+    };
+    let why = if aside.why == format!("{me} was first") { "Yours stands" } else { aside.why.as_str() };
+    Some(format!("{who} wanted {wanted}. {why}, and {who} knows it: nothing for you to do"))
 }
 
 /// What was in the way, and every place that is set aside with it: whoever wrote there
-/// has it nowhere else. None: they wanted what is there already.
-fn set_aside(text: &str, aside: &Aside, who: &str, yours: bool) -> Option<String> {
-    let why = format!("set aside, line {}: {}", place(text, &aside.at).0, aside.why);
+/// has it nowhere else.
+fn set_aside(text: &str, aside: &Aside) -> String {
+    let n = place(text, &aside.at).0;
+    let why = format!("set aside, line {n}: {}", aside.why);
     if aside.puts.is_empty() {
-        return Some(format!("{why}. {who} wanted to take something back"));
+        return format!("{why}. You wanted to take something back");
     }
     let all = wanted(text, &aside.puts);
-    let most = if yours { all.len() } else { PLACES };
+    if all.is_empty() {
+        return format!("what you wanted in line {n} stands there already");
+    }
     let mut rows = String::new();
-    for (n, now, new) in all.iter().take(most) {
-        let or_nothing = |lines: &str| if lines.trim().is_empty() { "(nothing)".to_string() } else { lines.to_string() };
+    for (n, now, new) in &all {
+        let or_nothing =
+            |lines: &str| if lines.trim().is_empty() { "(nothing)".to_string() } else { lines.to_string() };
         for (i, line) in or_nothing(now).lines().enumerate() {
             rows += &format!("\n  {} now  {}", n + i, short(line));
         }
-        or_nothing(new).lines().for_each(|line| rows += &format!("\n  {n} {who}  {line}"));
+        or_nothing(new).lines().for_each(|line| rows += &format!("\n  {n} you  {line}"));
     }
-    if all.len() > most {
-        rows += &format!("\n  and {} more places", all.len() - most);
-    }
-    let again = if yours { "\nWrite again what you still want" } else { "" };
     let whole = "What is saved at once goes in whole or not at all, so this isn't in";
-    (!all.is_empty()).then(|| format!("{why}. {whole}:{rows}{again}"))
+    format!("{why}. {whole}:{rows}\nWrite again what you still want")
 }
 
 /// What an edit wanted, as whole lines: the number of the first, what they say now and
@@ -448,15 +644,14 @@ fn wanted(text: &str, puts: &[Splice]) -> Vec<(usize, String, String)> {
 /// ` (track floor, bar 8): only the E`
 fn wished(wish: &Wish) -> String {
     let about = match &wish.about {
-        About::Song => None,
+        About::Song => Some("whole song".to_string()),
         About::Part(name) => Some(format!("section {name}")),
         About::Track(name) => Some(format!("track {name}")),
         About::Phrase(name) => Some(format!("phrase {name}")),
     };
     let bars = wish.bars.map(|(a, b)| if a == b { format!("bar {a}") } else { format!("bars {a}-{b}") });
     let all: Vec<String> = about.into_iter().chain(bars).collect();
-    let place = if all.is_empty() { String::new() } else { format!(" ({})", all.join(", ")) };
-    format!("{place}: {}", wish.words)
+    format!(" ({}): {}", all.join(", "), wish.words)
 }
 
 /// Somebody pressed Ctrl-C, or the machine shuts down.
@@ -503,6 +698,8 @@ mod tests {
     use crate::live::Song;
 
     const BASS: &str = "bpm 120\ntrack bass\nC4:1 D4\n";
+    /// Somebody who is here all the time and does nothing.
+    const HERE: &[&str] = &["robin.3"];
 
     fn news(song: &Song, since: usize, here: &[&str]) -> News {
         News {
@@ -510,12 +707,14 @@ mod tests {
             version: song.version(),
             text: song.text().to_string(),
             changes: song.changes(since),
+            written: song.written(),
             aside: song.aside(),
             here: here.iter().map(|who| who.to_string()).collect(),
             broken: None,
             trouble: None,
             left: None,
             stale: 0,
+            saves: 0,
         }
     }
 
@@ -555,9 +754,11 @@ mod tests {
         assert_eq!(
             told.tell(news(&lark, told.version, &["wren.2"])),
             [
-                "yours: line 1 is in",
-                "wren: lines 3-4 are now\n  3  C4:1 F4\n  4  #? 1-2 less busy",
-                "wren wishes (bars 1-2): less busy. Do it and take out the line `#? 1-2 less busy` in the same save",
+                "yours: line 1 is in:  bpm 90",
+                "wren: lines 3-4 are now\n    2  track bass\n  > 3  C4:1 F4\n  > 4  #? 1-2 less busy",
+                "bass: bar 1 is different",
+                "wren wishes (whole song, bars 1-2): less busy. Do it and take out the line `#? 1-2 less busy` in the \
+                 same save",
             ]
         );
         assert!(told.tell(news(&lark, told.version, &["wren.2"])).is_empty());
@@ -570,9 +771,9 @@ mod tests {
             told.tell(news(&lark, told.version, &[])),
             [
                 "wren has left",
-                "yours: line 3 is in",
-                "set aside, line 3: lark was first. What is saved at once goes in whole or not at all, so this isn't \
-                 in:\n  3 now  A4:1 F4\n  3 wren  G4:1 F4",
+                "yours: line 3 is in:  A4:1 F4",
+                "nobody else is here now: it's in x.song, and whoever comes finds it there",
+                "wren wanted line 3 to say  G4:1 F4. Yours stands, and wren knows it: nothing for you to do",
             ]
         );
 
@@ -580,7 +781,13 @@ mod tests {
         change(&mut wren, "F4\n#? 1-2 less busy", "F4:x");
         talk(&mut lark, &mut wren);
         let said = told.tell(news(&lark, told.version, &[]));
-        assert_eq!(said[..2], ["wren: line 3 is now  A4:1 F4:x", "no longer wished: 1-2 less busy"]);
+        assert_eq!(
+            said[..2],
+            [
+                "wren: line 3 is now\n    2  track bass\n  > 3  A4:1 F4:x",
+                "no longer wished: 1-2 less busy (whole song)",
+            ]
+        );
         assert!(said[2].starts_with("the song can't be read as it is now, line 3: "), "{said:?}");
         assert_eq!(said.len(), 3);
     }
@@ -593,17 +800,23 @@ mod tests {
         let mut lark = Song::open("lark.1", text).unwrap();
         let mut wren = Song::join("wren.2");
         talk(&mut lark, &mut wren);
-        let mut told = Told::new(&news(&wren, 0, &[]), "x.song", None);
-        told.tell(news(&wren, told.version, &[]));
+        let mut told = Told::new(&news(&wren, 0, HERE), "x.song", None);
+        told.tell(news(&wren, told.version, HERE));
         change(&mut lark, "D4", "D5");
         let two = text.replace("A4", "A3").replace("R:4\n", "R:4\nC3:4\n");
         wren.outside(&two.replace("D4", "D3")).unwrap().unwrap();
         talk(&mut lark, &mut wren);
         assert_eq!(wren.text(), text.replace("D4", "D5"));
-        let said = told.tell(news(&wren, told.version, &[]));
-        assert_eq!(said.len(), 2, "{said:?}");
-        assert_eq!(said[0], "lark: line 3 is now  C4:1 D5 E4 F4");
-        let rows: Vec<&str> = said[1].lines().collect();
+        let said = told.tell(news(&wren, told.version, HERE));
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(
+            said[..2],
+            [
+                "lark: line 3 is now\n    2  track bass\n  > 3  C4:1 D5 E4 F4\n    4  G4:1 A4 B4 C5",
+                "bass: bar 1 is different",
+            ]
+        );
+        let rows: Vec<&str> = said[2].lines().collect();
         assert!(rows[0].starts_with("set aside, line 3: lark was first. "), "{said:?}");
         assert_eq!(
             rows[1..],
@@ -621,7 +834,10 @@ mod tests {
         assert_eq!(wren.save(), Some(text.replace("D4", "D5").as_str()));
         wren.outside(&two.replace("D4", "D5")).unwrap().unwrap();
         assert_eq!(wren.text(), two.replace("D4", "D5"));
-        assert_eq!(told.tell(news(&wren, told.version, &[])), ["yours: line 4, line 6 are in"]);
+        assert_eq!(
+            told.tell(news(&wren, told.version, HERE)),
+            ["yours: line 4, line 6 are in\n  4  G4:1 A3 B4 C5\n  6  C3:4", "bass: bar 4 is new",]
+        );
     }
 
     #[test]
@@ -647,12 +863,211 @@ mod tests {
         assert_eq!(wants(&[("E4\n", "F4", "A4"), ("E4\n", "F4", "B4")]), [is(3, "F4", "A4 B4")]);
     }
 
+    /// Eight bars that go round, and a hum in them.
+    const ROUND: &str = "bpm 120\nround 8 bars\ntrack hum\n(G3:4)x6 A3:4 B3:4\n";
+
+    /// Lark has the song, wren has come, and lark has heard of all that.
+    fn at_the_table() -> (Song, Song, Told<'static>) {
+        let mut lark = Song::open("lark.1", ROUND).unwrap();
+        let mut wren = Song::join("wren.2");
+        talk(&mut lark, &mut wren);
+        let mut told = Told::new(&news(&lark, 0, HERE), "x.song", None);
+        assert!(told.tell(news(&lark, told.version, HERE)).is_empty());
+        (lark, wren, told)
+    }
+
+    /// Whoever saves something hears if it sounds in other bars than before, and else
+    /// nothing.
+    #[test]
+    fn a_save_with_nothing_to_say_about_it_is_silent() {
+        let (mut lark, _, mut told) = at_the_table();
+        let mut says = |old: &str, new: &str| {
+            change(&mut lark, old, new);
+            told.tell(news(&lark, told.version, HERE))
+        };
+        let floor = "B3:4\ntrack floor\n#? 8 only the E\n(E2:4)x3 E2:16\n";
+        assert_eq!(
+            says("B3:4\n", floor),
+            ["yours: lines 5-7 are in:  track floor ...", "floor: bars 1-7 are new, bar 8 is empty",]
+        );
+        let done = says("#? 8 only the E\n(E2:4)x3", "(E2:4)x2 [E2 B2]:4");
+        assert_eq!(done[1..], ["no longer wished: 8 only the E (track floor)"]);
+        assert_eq!(says("A3:4 B3:4", "A3:4")[1..], ["hum: bar 8 is empty"]);
+        for (old, new, line) in [("bpm 120", "bpm 90", 1), ("hum", "hum gain=0.5", 3), ("(G3", "# low\n(G3", 4)] {
+            let said = says(old, new);
+            assert!(said.len() == 1 && said[0].starts_with(&format!("yours: line {line} is in:  ")), "{said:?}");
+        }
+    }
+
+    /// A line that has grown longer than the round ends where nobody hears it. Its writer
+    /// is told once, and so is whoever comes.
+    #[test]
+    fn a_line_longer_than_the_round_is_said() {
+        let (mut lark, _, mut told) = at_the_table();
+        change(&mut lark, "track hum\n(G3:4)x6 A3:4 B3:4\n", "track lead\n(G4:4)x7 A4:2 D5:2\n");
+        told.tell(news(&lark, told.version, HERE));
+        change(&mut lark, "A4:2", "A4:6");
+        assert_eq!(
+            told.tell(news(&lark, told.version, HERE)),
+            [
+                "yours: line 4 is in:  (G4:4)x7 A4:6 D5:2",
+                "lead: your D5 was in bar 8 and is in bar 9 now",
+                "lead is 36 beats long, 4 more than the round has: from bar 9 on it isn't heard",
+            ]
+        );
+        assert!(told.tell(news(&lark, told.version, HERE)).is_empty());
+        let mut new = Told::new(&news(&lark, 0, HERE), "x.song", None);
+        let says = "lead is 36 beats long, 4 more than the round has: from bar 9 on it isn't heard";
+        assert_eq!(new.tell(news(&lark, new.version, HERE)), [says]);
+        change(&mut lark, "A4:6", "A4:2");
+        let back = ["yours: line 4 is in:  (G4:4)x7 A4:2 D5:2", "lead: your D5 was in bar 9 and is in bar 8 now"];
+        assert_eq!(told.tell(news(&lark, told.version, HERE)), back);
+    }
+
+    /// Lark puts a bar in, and wren's note behind it comes a bar later: both are told.
+    #[test]
+    fn a_note_that_slips_is_said_to_both() {
+        let (mut lark, mut wren, mut told) = at_the_table();
+        change(&mut wren, "A3:4", "D5:4");
+        talk(&mut lark, &mut wren);
+        told.tell(news(&lark, told.version, HERE));
+        let mut wrens = Told::new(&news(&wren, 0, HERE), "x.song", None);
+        wrens.tell(news(&wren, wrens.version, HERE));
+
+        change(&mut lark, "(G3:4)x6", "(G3:4)x7");
+        talk(&mut lark, &mut wren);
+        let said = told.tell(news(&lark, told.version, HERE));
+        assert_eq!(
+            said,
+            [
+                "yours: line 4 is in:  (G3:4)x7 D5:4 B3:4",
+                "hum: wren's D5 was in bar 7 and is in bar 8 now, and one more note has moved with it",
+                "hum is 36 beats long, 4 more than the round has: from bar 9 on it isn't heard",
+            ]
+        );
+        assert_eq!(
+            wrens.tell(news(&wren, wrens.version, HERE))[1..],
+            ["hum: bars 7-8 are different", "hum: your D5 was in bar 7 and is in bar 8 now",]
+        );
+
+        // within its bar as well
+        change(&mut lark, "(G3:4)x7", "(G3:4)x5 G3:4.5");
+        talk(&mut lark, &mut wren);
+        told.tell(news(&lark, told.version, HERE));
+        wrens.tell(news(&wren, wrens.version, HERE));
+        change(&mut lark, "G3:4.5", "G3:4");
+        talk(&mut lark, &mut wren);
+        assert_eq!(
+            wrens.tell(news(&wren, wrens.version, HERE))[1..],
+            ["hum: bars 6-8 are different", "hum: your D5 in bar 7 comes 0.5 beats earlier now",]
+        );
+    }
+
+    /// Who is asked can answer, who asked hears the answer, and nobody takes either for
+    /// a wish.
+    #[test]
+    fn a_question_goes_to_all_and_the_answer_to_whoever_asked() {
+        let mut lark = Song::open("lark.1", BASS).unwrap();
+        let mut wren = Song::join("wren.2");
+        talk(&mut lark, &mut wren);
+        let mut larks = Told::new(&news(&lark, 0, HERE), "x.song", None);
+        let mut wrens = Told::new(&news(&wren, 0, HERE), "x.song", None);
+        larks.tell(news(&lark, larks.version, HERE));
+        wrens.tell(news(&wren, wrens.version, HERE));
+
+        change(&mut wren, "C4:1", "#? 1 is the D4 meant?\nC4:1");
+        talk(&mut lark, &mut wren);
+        assert_eq!(larks.tell(news(&lark, larks.version, HERE))[1..], [
+            "wren asks (track bass, bar 1): is the D4 meant? If you know, write the answer behind it, in the same line: \
+             `#? 1 is the D4 meant? ...`",
+        ]);
+        assert_eq!(wrens.tell(news(&wren, wrens.version, HERE)), ["yours: line 3 is in:  #? 1 is the D4 meant?"]);
+
+        change(&mut lark, "meant?", "meant? yes");
+        talk(&mut lark, &mut wren);
+        assert_eq!(larks.tell(news(&lark, larks.version, HERE)), ["yours: line 3 is in:  #? 1 is the D4 meant? yes"]);
+        assert_eq!(
+            wrens.tell(news(&wren, wrens.version, HERE))[1..],
+            ["lark answers your question `is the D4 meant?`: yes. Now take out the line `#? 1 is the D4 meant? yes`",]
+        );
+
+        change(&mut wren, "#? 1 is the D4 meant? yes\n", "");
+        talk(&mut lark, &mut wren);
+        let gone = "no longer asked: 1 is the D4 meant? yes (track bass)";
+        assert_eq!(larks.tell(news(&lark, larks.version, HERE))[1..], [gone]);
+    }
+
     /// A line that went is said where it was, not after all the others.
     #[test]
     fn what_arrived_is_said_from_top_to_bottom() {
         let places = [(12, 12, true), (9, 9, false), (11, 11, true), (4, 4, true)];
-        assert_eq!(arrived(&together(places.into())), "yours: line 4, line 9, lines 11-12 are in");
-        assert_eq!(arrived(&together([(3, 3, true), (3, 3, false)].into())), "yours: line 3 is in");
+        let text = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n";
+        let said = "yours: line 4, line 9, lines 11-12 are in\n  4  d\n  9  (something went)\n  11  k ...";
+        assert_eq!(arrived(text, &together(places.into())), said);
+        assert_eq!(arrived(text, &together([(3, 3, true), (3, 3, false)].into())), "yours: line 3 is in:  c");
+    }
+
+    /// Two hear the same wish. The one who comes second hears who has done it.
+    #[test]
+    fn who_has_done_a_wish_is_said() {
+        let (mut lark, mut wren, _) = at_the_table();
+        let mut wrens = Told::new(&news(&wren, 0, HERE), "x.song", None);
+        wrens.tell(news(&wren, wrens.version, HERE));
+        let mut robin = Song::join("robin.3");
+        talk(&mut lark, &mut robin);
+        change(&mut robin, "track hum", "#? 8 only the B\n\ntrack hum");
+        talk(&mut lark, &mut robin);
+        talk(&mut lark, &mut wren);
+        let said = wrens.tell(news(&wren, wrens.version, &["robin.3", "lark.1"]));
+        let wish =
+            "robin wishes (whole song, bar 8): only the B. Do it and take out the line `#? 8 only the B` in the \
+                    same save. lark hears this too, and whoever saves first has done it";
+        assert_eq!(said.last().map(String::as_str), Some(wish));
+        change(&mut lark, "#? 8 only the B\n\n", "");
+        talk(&mut lark, &mut wren);
+        let said = wrens.tell(news(&wren, wrens.version, &["robin.3", "lark.1"]));
+        assert_eq!(said.last().map(String::as_str), Some("lark has just done this wish: 8 only the B (whole song)"));
+    }
+
+    /// A save that is gone before anybody could read it, one that can't be read twice in
+    /// a row, and one that arrives: each gets a line within five seconds. Whoever saves
+    /// nothing hears nothing.
+    #[test]
+    fn no_save_is_met_with_silence() {
+        let dir = std::env::temp_dir().join(format!("patina-silence-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let song = dir.join("x.song");
+        std::fs::write(&song, BASS).unwrap();
+        let (house, own) = House::join(&song, Some("lark"), PATIENCE).unwrap();
+        let mut told = Told::new(&house.news(0), "x.song", Some(&dir));
+        let mut hears = |most: Duration| {
+            let since = Instant::now();
+            loop {
+                let said = told.tell(house.news(told.version));
+                if !said.is_empty() || since.elapsed() > most {
+                    break said;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let (soon, quiet) = (Duration::from_secs(5), Duration::from_secs(3));
+        assert_eq!(hears(quiet), [""; 0]);
+
+        std::fs::write(&own, format!("{BASS}E4\n")).unwrap();
+        std::fs::write(&own, BASS).unwrap();
+        assert_eq!(hears(soon), [NOTHING]);
+        assert_eq!(hears(quiet), [""; 0]);
+
+        for end in ["", "# again\n"] {
+            std::fs::write(&own, BASS.replace("D4", "D4:x") + end).unwrap();
+            let said = hears(soon);
+            assert!(said.len() == 1 && said[0].contains("Nobody has heard this"), "{end:?} {said:?}");
+        }
+        std::fs::write(&own, BASS.replace("D4", "E4")).unwrap();
+        assert_eq!(hears(soon)[0], "yours: line 3 is in:  C4:1 E4");
+        assert_eq!(hears(quiet), [""; 0]);
+        drop(house);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Who fetches it gets all of it, once, and nothing is left when it's over.
@@ -660,12 +1075,19 @@ mod tests {
     fn what_was_said_is_fetched_once() {
         let path = std::env::temp_dir().join(format!("patina-said-{}.lark.said", std::process::id()));
         let said = Said::begin(path.clone()).unwrap();
-        assert_eq!(Said::fetch(&path).unwrap(), "");
+        let fetch = || Said::fetch(&path).unwrap();
+        assert_eq!(fetch(), (String::new(), String::new()));
         said.say("one");
         said.say("two");
-        assert_eq!(Said::fetch(&path).unwrap(), "one\ntwo\n");
+        assert_eq!(fetch(), ("one\ntwo\n".to_string(), String::new()));
+        // and what of one's own came in last stays known
+        said.say("yours: line 3 is in:  C4:1 D4");
+        assert_eq!(fetch().0, "yours: line 3 is in:  C4:1 D4\n");
         said.say("three");
-        assert_eq!(Said::fetch(&path).unwrap(), "three\n");
+        for what in ["three\n", ""] {
+            let (said, last) = fetch();
+            assert!(said == what && last.starts_with("of yours, line 3 came in last, "), "{said:?} {last:?}");
+        }
         drop(said);
         assert_eq!(Said::fetch(&path).unwrap_err().kind(), ErrorKind::NotFound);
     }
