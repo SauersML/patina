@@ -739,8 +739,21 @@ impl Song {
         let text = page.text(&self.edits);
         let all = Splice { at: 0, old: text.clone(), new: file.to_string() };
         let mut changes = words::changes(&text, &[all]).ok_or(Refused::NotThere)?;
-        let there = |(range, new): &words::Change| self.says(&page.old(&text, range.clone()), new).is_some();
-        let mut there: Vec<bool> = changes.iter().map(there).collect();
+        let old: Vec<Old> = changes.iter().map(|(range, _)| page.old(&text, range.clone())).collect();
+        let there: Vec<_> = old.iter().zip(&changes).map(|(old, (_, new))| self.says(old, new)).collect();
+        // (a line that is moved may stand there by now. But then it's the same that is taken out
+        // where it stood before, so it has to come in again)
+        let goes = |(old, there): (&Old, &Option<Range<usize>>)| match old {
+            Old::These(chars) if there.is_none() => self.page.1.place(chars, &self.edits).filter(|(_, sure)| *sure),
+            _ => None,
+        };
+        let goes: Vec<Range<usize>> = old.iter().zip(&there).filter_map(goes).map(|(at, _)| at).collect();
+        let stays = |at: Range<usize>| !goes.iter().any(|gone| gone.start < at.end && at.start < gone.end);
+        let is_there = |(old, at): (&Old, Option<Range<usize>>)| match old {
+            Old::These(_) => at.is_some(),
+            Old::Between(..) => at.is_some_and(stays),
+        };
+        let mut there: Vec<bool> = old.iter().zip(there).map(is_there).collect();
         let turns: Vec<_> = changes.iter().map(|(range, new)| words::turns(&text[range.clone()], new)).collect();
         words::whole_groups(&mut there, &turns);
         let mut there = there.into_iter();

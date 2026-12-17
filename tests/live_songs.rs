@@ -1184,6 +1184,28 @@ fn what_the_songs_file_never_had_is_not_taken_out_there() {
     assert_eq!(next.aside().iter().map(|aside| aside.by.as_str()).collect::<Vec<_>>(), ["lark.1"]);
 }
 
+/// crow moves wren's line down in the file. Meanwhile lark has taken out the line above both,
+/// and with that wren's stands down there already. It stays, and stands there once.
+#[test]
+fn a_line_that_is_moved_to_where_it_stands_by_now_stays() {
+    let text = format!("{BASS}# one\n# two\n");
+    let mut room = Room::new(["crow.1", "lark.1", "wren.1"].map(|name| open(name, &text)).into(), 1);
+    room.meet();
+    for (who, new) in ["# one\n# crow was here\n", "", "# one\n# wren\n"].into_iter().enumerate() {
+        change(&mut room.songs[who], "# one\n", new);
+    }
+    // crow hears wren before lark
+    room.carry(1, 1, usize::MAX);
+    assert_eq!(room.songs[0].text(), format!("{BASS}# one\n# wren\n# crow was here\n# two\n"));
+    room.songs[0].save().unwrap();
+    room.meet();
+    let now = format!("{BASS}# crow was here\n# wren\n# two\n");
+    assert_eq!(room.text(), now);
+    room.songs[0].outside(&format!("{BASS}# one\n# crow was here\n# wren\n# two\n")).unwrap();
+    room.meet();
+    assert_eq!(room.text(), now);
+}
+
 /// Somebody writes a line of comment, or something else in one that is there, or takes one
 /// out. Gives back both.
 fn scribble(song: &mut Song, mark: usize, at: usize) -> [String; 2] {
