@@ -306,7 +306,8 @@ impl Table {
             };
             let taken = heard.len() > 1 && self.saves.iter().any(both);
             if !kept && !taken && !(save.late && left.contains(new)) {
-                lost.push(format!("{save:?}: {heard:#?}"));
+                let file = if left.contains(new) { "in a file that was put away" } else { "in no file" };
+                lost.push(format!("{save:?}, {file}: {heard:#?}"));
             }
         }
         assert!(lost.is_empty(), "{} of {} saves are lost: {}", lost.len(), self.saves.len(), lost.join("\n"));
