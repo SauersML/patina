@@ -144,6 +144,9 @@ pub struct Change {
     pub at: Vec<Range<usize>>,
     /// What stood there before, piece by piece. Empty where something is new.
     pub gone: Vec<String>,
+    /// Who wrote what stands there now. What a step back brings back isn't by whoever
+    /// took the step.
+    pub wrote: Vec<(Range<usize>, String)>,
 }
 
 /// Somebody at the other end.
@@ -712,8 +715,11 @@ impl Song {
                 at.extend(place.map(|(at, _)| at));
                 gone.push(said(old, &self.edits));
             }
+            // (what the song began with is nobody's)
+            let stands = at.iter().flat_map(|at| self.page.1.standing(at.clone())).filter(|(_, c)| c.by != 0);
+            let wrote = stands.map(|(from, c)| (from..from + c.to - c.from, self.whose(c.by).to_string())).collect();
             let who = self.edits[edit].who.clone();
-            Some(Change { edit, yours: who == self.me, who, at, gone })
+            Some(Change { edit, yours: who == self.me, who, at, gone, wrote })
         };
         (since.max(1)..self.edits.len()).filter_map(of).collect()
     }
