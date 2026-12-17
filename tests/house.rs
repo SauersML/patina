@@ -301,6 +301,20 @@ fn a_file_emptied_after_a_save_that_cannot_be_read_gets_the_song_back() {
     }
 }
 
+/// An editor empties the file and takes a while before it writes. That is one save.
+#[test]
+fn a_slow_editor_is_given_time_to_write() {
+    let file = File::new("slow", BASS);
+    let house = House::open(&file.path(), None).unwrap();
+    let mut editor = std::fs::File::create(file.path()).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    let text = BASS.replace("D4", "F4");
+    editor.write_all(text.as_bytes()).unwrap();
+    drop(editor);
+    wait("what it wrote", || house.news(0).text == text && file.text() == text);
+    assert!(house.news(0).aside.is_empty());
+}
+
 /// Alone in a song, one save is enough for another one. With somebody else in it the
 /// first is set aside, whole, and the song's file and theirs stay as they are.
 #[test]

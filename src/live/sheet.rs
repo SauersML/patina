@@ -24,6 +24,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// Some disks say only every other second that a file has changed. Until then
 /// its text is read again.
 const TICK: Duration = Duration::from_millis(2100);
+/// So long an empty file may be one that an editor has only opened to write in it.
+const EMPTY: Duration = Duration::from_secs(5);
 /// On some disks, network drives above all, a file is gone for an instant while
 /// a new one is put in its place, or somebody else has it for themselves. Only
 /// what lasts longer than this is an error.
@@ -532,7 +534,8 @@ impl Sheet {
         self.odd = false;
         // (one that is empty has only just been opened to be written)
         let is_news = self.says.as_ref() != Some(&text);
-        self.blank = is_news && text.trim().is_empty() && !self.sure;
+        self.blank = is_news && text.trim().is_empty() && self.since.elapsed() < EMPTY;
+        self.sure &= !self.blank;
         if !is_news || self.blank {
             return None;
         }
