@@ -53,6 +53,13 @@ impl Past {
         self.texts.last().map(|(knew, _)| knew)
     }
 
+    /// Take out what was added last.
+    pub fn pop(&mut self) -> Option<(Knew, String)> {
+        let (knew, text) = self.texts.pop()?;
+        self.bytes -= 4 * text.len();
+        Some((knew, self.text(&text)))
+    }
+
     pub fn has(&self, stood: u64) -> bool {
         self.texts.iter().any(|(_, text)| hash(self.text(text).as_bytes()) == stood)
     }

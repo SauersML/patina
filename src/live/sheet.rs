@@ -124,10 +124,13 @@ impl Sheet {
     pub fn open(path: &Path) -> Result<(Self, String), String> {
         let seen = stamp(&path.to_string_lossy());
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let (path, says) = (path.to_path_buf(), text.clone());
-        let (since, were, told) = (Instant::now(), Vec::new(), PathBuf::new());
+        Ok((Self::with(path, seen, text.clone()), text))
+    }
+
+    fn with(path: &Path, seen: Stamp, says: String) -> Self {
+        let (path, since, were, told) = (path.to_path_buf(), Instant::now(), Vec::new(), PathBuf::new());
         let (sure, moved, gone) = (false, false, false);
-        Ok((Self { path, seen, since, sure, moved, says, were, number: 0, told, gone, stuck: None }, text))
+        Self { path, seen, since, sure, moved, says, were, number: 0, told, gone, stuck: None }
     }
 
     /// A new one with this text. A file that is there already stays as it is.
@@ -138,7 +141,9 @@ impl Sheet {
             io::Write::write_all(&mut file, text.as_bytes()).inspect_err(|_| drop(std::fs::remove_file(path)))
         };
         fill().map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::open(path).map(|(sheet, _)| sheet)
+        // (not read again: if it says something else by now, somebody has saved, and that
+        // is news)
+        Ok(Self::with(path, None, text.to_string()))
     }
 
     /// What it says is news, though it has been read.

@@ -494,14 +494,23 @@ impl Song {
             },
         };
         let mut made = Ok(None);
+        let (mut knew, text) = past.closest(file).unzip();
         // (whoever had the file before us may have heard it already)
-        if past.closest(file).map_or(true, |(_, text)| text != file) {
+        if text.map_or(true, |text| text != file) {
             let now = std::mem::replace(&mut self.past, past.clone());
             made = self.found(file);
             let read = std::mem::replace(&mut self.past, now);
-            if let (Ok(Some(_)), Some(knew)) = (&made, read.last()) {
-                past.add(knew.clone(), file);
+            if let (Ok(Some(_)), Some(new)) = (&made, read.last()) {
+                past.add(new.clone(), file);
+                knew = Some(new.clone());
             }
+        }
+        // It may have stood in the song's file itself for an instant, and whoever read it
+        // then goes on from there. (What the file says now stays the last of them.)
+        if let Some(knew) = knew.filter(|_| made.is_ok()) {
+            let now = self.past.pop();
+            self.past.add(knew, file);
+            now.into_iter().for_each(|(knew, text)| self.past.add(knew, &text));
         }
         self.late = Some((stood, past));
         made
