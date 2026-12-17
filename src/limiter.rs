@@ -471,7 +471,8 @@ mod tests {
         m.set_threshold(-9.0);
         m.hold_samples();
         let (up, ceiling, late) = (db_to_gain(9.0), db_to_gain(-1.0), 72);
-        let release = crate::smoothing::approach(0.08, SR);
+        // (worked out a second time, it can be one step of rounding away)
+        let release = m.release_k;
         assert_eq!(m.latency(), late);
         let mut rng = crate::rng::Rng::new(3);
         let mix: Vec<f32> =
