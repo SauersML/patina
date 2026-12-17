@@ -124,7 +124,7 @@ impl Hand {
     pub fn is_grip(&self, i: usize) -> bool {
         match &self.steps[i].what {
             What::Notes { pitches, .. } => !pitches.is_empty(),
-            What::Point { .. } => true,
+            What::Point { .. } | What::Played { .. } => true,
             What::Other => !self.is_pause(i),
             What::Hold | What::Seek | What::BarLine => false,
         }
@@ -174,6 +174,17 @@ impl Hand {
         }
     }
 
+    /// Which of the names in `token`, step `i`, its `note` is written as.
+    fn name_of(&self, i: usize, token: &Token, note: usize) -> Result<usize, Why> {
+        let What::Played { pitches, .. } = &self.steps[i].what else { return Ok(note) };
+        let pitch = pitches.get(note).ok_or(Why::Nothing)?;
+        if token.names().count() == 1 {
+            return Ok(0);
+        }
+        let is_it = |name| text::key_at(name).is_some_and(|key| (key - pitch).abs() < 1e-3);
+        token.names().position(is_it).ok_or(Why::Shape)
+    }
+
     fn is_pause(&self, i: usize) -> bool {
         self.token(i).is_ok_and(|t| matches!(t.body(), "R" | "r" | "."))
     }
@@ -194,14 +205,14 @@ impl Hand {
                     By::Drums | By::Slices => return Err(Why::NoPitch),
                     By::Keys | By::Guitar | By::Violin | By::Section => {}
                 }
-                if let What::Notes { pitches, .. } = &step.what {
+                if let What::Notes { pitches, .. } | What::Played { pitches, .. } = &step.what {
                     let to = pitches.get(note).ok_or(Why::Nothing)? + by as f64;
                     if pitches.iter().enumerate().any(|(k, p)| k != note && (p - to).abs() < 1e-6) {
                         return Err(Why::InChord);
                     }
                 }
                 let line = strip_comment(self.line_around(step.place.from));
-                Ok((edit, vec![token.up(note, by, line)?]))
+                Ok((edit, vec![token.up(self.name_of(i, &token, note)?, by, line)?]))
             }
             Edit::Velocity(level) => {
                 let token = self.token(i)?;

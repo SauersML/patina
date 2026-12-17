@@ -42,7 +42,10 @@ pub enum What {
     Hold,
     Seek,
     BarLine,
-    /// What only its player or its formula knows more about.
+    /// What a guitar or a violin begins to play with it: MIDI notes from low
+    /// to high, however they are written.
+    Played { vel: f32, pitches: Vec<f64> },
+    /// A slice, a harmonic, a damp, a formula: only its player knows more.
     Other,
 }
 
@@ -116,6 +119,13 @@ impl Places {
                 Fine::Hz(hz) => 69.0 + 12.0 * (hz / 440.0).log2(),
             };
             step.what = What::Notes { on, vel, pitches: keys.iter().zip(fine).map(pitch).collect() };
+        }
+    }
+
+    /// The step is what its player has made of it.
+    pub(super) fn played(&mut self, heard: Option<(f32, Vec<f64>)>) {
+        if let (Some(step), Some((vel, pitches))) = (self.steps.last_mut(), heard) {
+            step.what = What::Played { vel, pitches };
         }
     }
 
