@@ -59,6 +59,7 @@ use eframe::egui::{
 };
 use others::Others;
 use paint::{blend, Edges, Extent, Lamp, Light, View, BRASS, LEFT, OVER, REST, SOUND, UNDER};
+use parking_lot::Mutex;
 use runner::Runner;
 use say::Say;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -241,6 +242,106 @@ struct Painted {
 struct Touch {
     holds: Option<usize>,
     along: Vec<usize>,
+}
+
+/// A lane that has to be painted anew, and what of its last picture is still right.
+struct Anew<'a> {
+    lane: usize,
+    band: &'a Band,
+    touch: Touch,
+    cooling: bool,
+    was: Option<Painted>,
+}
+
+/// So many lanes are painted at once at most: the sound needs the other cores.
+const AT_ONCE: usize = 4;
+
+/// What the lanes are painted from. Several threads read it at once.
+struct Ink<'a> {
+    hand: &'a Hand,
+    score: &'a Score,
+    glow: &'a HashMap<Sign, Glow>,
+    others: &'a Others,
+}
+
+impl Ink<'_> {
+    /// A note as it lies on its band. A hit fades before it gets to the names of the
+    /// rows at the left edge.
+    fn form(&self, view: &View, band: &Band, lane: usize, b: &Body) -> paint::Form {
+        let mut form = view.form(band, lane, b, self.score);
+        if band.drums {
+            let clear = ((form.left() - view.field.left() - ROW_NAMES) / 12.0).clamp(0.0, 1.0);
+            let there = 1.0 - rows_show(view) * (1.0 - clear);
+            form.rows.iter_mut().for_each(|row| row[2] *= there);
+        }
+        form
+    }
+
+    fn glow(&self, step: usize) -> Option<&Glow> {
+        if self.glow.is_empty() {
+            return None;
+        }
+        self.glow.get(&sign(&self.hand.steps[step])?)
+    }
+
+    /// A note's metal while nobody holds it: what is new cools down to the others'.
+    fn metal(&self, step: usize) -> [crate::metal::Rgb; 3] {
+        self.glow(step).map_or(blend(REST, REST, 0.0), |glow| {
+            blend(REST, if glow.yours { BRASS } else { self.others.color(&glow.who).metal }, glow.left(COLOR_S))
+        })
+    }
+
+    fn paint_lane(&self, view: &View, Anew { lane, band, touch, cooling, was }: Anew) -> Painted {
+        let light = Light { screen: view.field, lamps: &[] };
+        let (of, edges, copper) = match was {
+            Some(was) => (was.of, was.edges, was.copper),
+            None => {
+                let (edges, mut mesh) = (Edges::of(view, band, lane), Mesh::default());
+                paint::band(&mut mesh, view, &light, &edges, lane);
+                (band.clone(), edges, Arc::new(mesh))
+            }
+        };
+        let notes = Arc::new(self.paint_notes(view, &light, lane, band, &touch));
+        Painted { of, touch, edges, copper, notes, at: Instant::now(), cooling }
+    }
+
+    /// A lane's notes. (The one in the hand comes later.)
+    fn paint_notes(&self, view: &View, light: &Light, lane: usize, band: &Band, touch: &Touch) -> Mesh {
+        let mut mesh = Mesh::default();
+        // (where each drum was drawn last, and how hard it was)
+        let mut last: HashMap<i64, (f32, f32)> = HashMap::new();
+        for (i, b) in band.bodies.iter().enumerate() {
+            let (left, right) = (view.x(b.beat), view.x(b.end));
+            if right < view.field.left() - 60.0 || left > view.field.right() || b.end <= b.beat {
+                continue;
+            }
+            if touch.holds == Some(i) {
+                continue;
+            }
+            let glow = self.glow(b.step);
+            if let (Some(key), Some(_), None) = (b.key, b.tail, glow) {
+                // Of hits that lie on one another from afar, one is enough
+                let last = last.entry(key as i64).or_insert((f32::NEG_INFINITY, 0.0));
+                if left - last.0 < 1.2 && b.vel <= last.1 {
+                    continue;
+                }
+                *last = (left, b.vel);
+            }
+            let form = self.form(view, band, lane, b);
+            let mut metal = self.metal(b.step);
+            if touch.along.binary_search(&i).is_ok() {
+                metal = blend(REST, BRASS, 0.55);
+            } else if let Some(glow) = glow {
+                let color = if glow.yours { 0xFFD98A } else { self.others.color(&glow.who).light };
+                if let Some(from) = glow.from {
+                    paint::wake(&mut mesh, view, &form, from, color, 0.45 * glow.left(COLOR_S));
+                }
+                paint::halo(&mut mesh, &form, color, 5.0 + 13.0 * view.z, 0.5 * glow.left(HALO_S));
+            }
+            paint::note(&mut mesh, view, light, &form, metal);
+        }
+        mesh
+    }
 }
 
 /// A beat, a track and a height on it.
@@ -1069,7 +1170,7 @@ impl Page {
             let band = &self.score.bands[lane];
             let b = &band.bodies[i];
             let sounds = now.is_some_and(|now| self.sounds(b, now));
-            let metal = if sounds { blend(SOUND, SOUND, 0.0) } else { self.metal(b.step) };
+            let metal = if sounds { blend(SOUND, SOUND, 0.0) } else { self.ink().metal(b.step) };
             paint::note(&mut over, view, &light, &view.form(band, lane, b, &self.score), metal);
         }
         painter.add(Shape::mesh(over));
@@ -1143,30 +1244,8 @@ impl Page {
         Some(view.form(band, drag.lane, band.bodies.get(drag.body?)?, &self.score))
     }
 
-    /// A note as it lies on its band. A hit fades before it gets to the names of the
-    /// rows at the left edge.
-    fn form(&self, view: &View, band: &Band, lane: usize, b: &Body) -> paint::Form {
-        let mut form = view.form(band, lane, b, &self.score);
-        if band.drums {
-            let clear = ((form.left() - view.field.left() - ROW_NAMES) / 12.0).clamp(0.0, 1.0);
-            let there = 1.0 - rows_show(view) * (1.0 - clear);
-            form.rows.iter_mut().for_each(|row| row[2] *= there);
-        }
-        form
-    }
-
-    fn glow(&self, step: usize) -> Option<&Glow> {
-        if self.glow.is_empty() {
-            return None;
-        }
-        self.glow.get(&sign(&self.hand.steps[step])?)
-    }
-
-    /// A note's metal while nobody holds it: what is new cools down to the others'.
-    fn metal(&self, step: usize) -> [crate::metal::Rgb; 3] {
-        self.glow(step).map_or(blend(REST, REST, 0.0), |glow| {
-            blend(REST, if glow.yours { BRASS } else { self.others.color(&glow.who).metal }, glow.left(COLOR_S))
-        })
+    fn ink(&self) -> Ink<'_> {
+        Ink { hand: &self.hand, score: &self.score, glow: &self.glow, others: &self.others }
     }
 
     /// Does it sound on this beat?
@@ -1199,27 +1278,33 @@ impl Page {
         let count = self.score.bands.len();
         was.resize_with(count, || None);
         let mut lanes: Vec<Option<Painted>> = (0..count).map(|_| None).collect();
+        let mut anew = Vec::new();
         for lane in self.lanes(view) {
-            lanes[lane] = Some(self.paint_lane(view, lane, cools.contains(&lane), was[lane].take()));
-        }
-        Pictures { of: *view, lanes }
-    }
-
-    fn paint_lane(&self, view: &View, lane: usize, cooling: bool, was: Option<Painted>) -> Painted {
-        let (band, touch) = (self.band(lane), self.touch(lane));
-        let light = Light { screen: view.field, lamps: &[] };
-        let was = was.filter(|was| was.of.looks_like(band));
-        let (of, edges, copper) = match was {
-            Some(was) if was.touch == touch && (!cooling && !was.cooling || was.at.elapsed() < COOLS_EVERY) => return was,
-            Some(was) => (was.of, was.edges, was.copper),
-            None => {
-                let (edges, mut mesh) = (Edges::of(view, band, lane), Mesh::default());
-                paint::band(&mut mesh, view, &light, &edges, lane);
-                (band.clone(), edges, Arc::new(mesh))
+            let (band, touch, cooling) = (self.band(lane), self.touch(lane), cools.contains(&lane));
+            let was = was[lane].take().filter(|was| was.of.looks_like(band));
+            let rests = |was: &Painted| !cooling && !was.cooling || was.at.elapsed() < COOLS_EVERY;
+            match was {
+                Some(was) if was.touch == touch && rests(&was) => lanes[lane] = Some(was),
+                was => anew.push(Anew { lane, band, touch, cooling, was }),
             }
+        }
+        // (the one with the most notes first, so that nobody waits for it at the end)
+        anew.sort_by_key(|anew| std::cmp::Reverse(anew.band.bodies.len()));
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let threads = anew.len().min(cores).min(AT_ONCE);
+        let (ink, next, done) = (self.ink(), Mutex::new(anew.into_iter()), Mutex::new(Vec::new()));
+        let work = || loop {
+            let one = next.lock().next();
+            let Some(one) = one else { return };
+            let painted = (one.lane, ink.paint_lane(view, one));
+            done.lock().push(painted);
         };
-        let notes = Arc::new(self.paint_notes(view, &light, lane, &touch));
-        Painted { of, touch, edges, copper, notes, at: Instant::now(), cooling }
+        std::thread::scope(|scope| {
+            (1..threads).for_each(|_| drop(scope.spawn(work)));
+            work();
+        });
+        done.into_inner().into_iter().for_each(|(lane, painted)| lanes[lane] = Some(painted));
+        Pictures { of: *view, lanes }
     }
 
     fn touch(&self, lane: usize) -> Touch {
@@ -1236,45 +1321,6 @@ impl Page {
             holds: drag.body.filter(|_| drag.lane == lane),
             along: bodies.filter(|(_, b)| moves(b)).map(|(i, _)| i).collect(),
         }
-    }
-
-    /// A lane's notes. (The one in the hand comes later.)
-    fn paint_notes(&self, view: &View, light: &Light, lane: usize, touch: &Touch) -> Mesh {
-        let mut mesh = Mesh::default();
-        let band = self.band(lane);
-        // (where each drum was drawn last, and how hard it was)
-        let mut last: HashMap<i64, (f32, f32)> = HashMap::new();
-        for (i, b) in band.bodies.iter().enumerate() {
-            let (left, right) = (view.x(b.beat), view.x(b.end));
-            if right < view.field.left() - 60.0 || left > view.field.right() || b.end <= b.beat {
-                continue;
-            }
-            if touch.holds == Some(i) {
-                continue;
-            }
-            let glow = self.glow(b.step);
-            if let (Some(key), Some(_), None) = (b.key, b.tail, glow) {
-                // Of hits that lie on one another from afar, one is enough
-                let last = last.entry(key as i64).or_insert((f32::NEG_INFINITY, 0.0));
-                if left - last.0 < 1.2 && b.vel <= last.1 {
-                    continue;
-                }
-                *last = (left, b.vel);
-            }
-            let form = self.form(view, band, lane, b);
-            let mut metal = self.metal(b.step);
-            if touch.along.binary_search(&i).is_ok() {
-                metal = blend(REST, BRASS, 0.55);
-            } else if let Some(glow) = glow {
-                let color = if glow.yours { 0xFFD98A } else { self.others.color(&glow.who).light };
-                if let Some(from) = glow.from {
-                    paint::wake(&mut mesh, view, &form, from, color, 0.45 * glow.left(COLOR_S));
-                }
-                paint::halo(&mut mesh, &form, color, 5.0 + 13.0 * view.z, 0.5 * glow.left(HALO_S));
-            }
-            paint::note(&mut mesh, view, light, &form, metal);
-        }
-        mesh
     }
 
     /// A hair where each part begins, and each bar once they are far enough apart.
@@ -1307,7 +1353,7 @@ impl Page {
         for (lane, band) in self.score.bands.iter().enumerate().filter(|(_, band)| heard(band)) {
             let from = band.bodies.partition_point(|b| b.beat < now - 64.0);
             for b in band.bodies[from..].iter().take_while(|b| b.beat <= now).filter(|b| self.sounds(b, now)) {
-                let form = self.form(view, band, lane, b);
+                let form = self.ink().form(view, band, lane, b);
                 if form.right() < view.field.left() || form.left() > view.field.right() || self.held().is_some() {
                     continue;
                 }
