@@ -1022,3 +1022,118 @@ fn space_starts_at_the_beginning_until_somebody_touches_the_song() {
     player.press(Modifiers::NONE, Key::Space);
     assert!(from(&player).is_some_and(|from| (from - (6.0 - BEFORE_BAR_S)).abs() < 1e-6), "it was clicked");
 }
+
+/// How long a frame takes in a long song, from afar and close up: after a change, with
+/// nothing new, and with a note in the hand. And what the graphics card gets from it.
+#[test]
+#[ignore = "a clock"]
+fn how_long_a_frame_takes() {
+    let ms = |start: Instant| start.elapsed().as_secs_f64() * 1e3;
+    let told = |name: &str, mut took: Vec<f64>| {
+        took.sort_by(f64::total_cmp);
+        println!("  {name:<40} {:>8.3} {:>8.3}", took[took.len() / 2], took[took.len() - 1]);
+    };
+    let song = std::fs::read_to_string("songs/one-note-at-a-time.song").unwrap();
+    let file = File::new("clock", &song);
+    let player = Player::new(&file);
+    let bands = &player.page.score.bands;
+    println!("{} notes, {} bands", bands.iter().map(|band| band.bodies.len()).sum::<usize>(), bands.len());
+    println!("  {:<40} {:>8} {:>8}", "ms", "median", "longest");
+    let lane = (0..bands.len()).filter(|lane| !bands[*lane].drums).max_by_key(|lane| bands[*lane].bodies.len()).unwrap();
+    let middle = bands[lane].bodies[bands[lane].bodies.len() / 2].beat;
+    let closest = paint::closest(SCREEN, player.page.score.end);
+    let extent = player.page.extent;
+    drop(player);
+
+    for closer in [0.0, 0.25 * closest, 0.5 * closest, closest - 1.4] {
+        let near = View::new(SCREEN, extent, closer, 1.0);
+        let there = |file: &File| {
+            let mut player = Player::new(file);
+            player.page.closer = closer;
+            let wide = (SCREEN.width() as f64 / near.zoom).min(player.page.score.end);
+            player.page.from = (middle - 0.5 * wide).max(0.0);
+            (player.page.top, player.page.seen) = (350.0 - lane as f32 * near.lane, None);
+            player.frame(vec![]);
+            player.frame(vec![]);
+            player
+        };
+        let file = File::new("clock", &song);
+        let mut player = there(&file);
+        println!("closer {closer:.2} of {closest:.2}");
+        let view = player.view();
+        let band = &player.page.score.bands[lane];
+        let spots = band.bodies.iter().map(|b| view.around(band, lane, b).center()).filter(|at| SCREEN.contains(*at));
+        let taken = |at: &Pos2| player.page.taken(&view, *at).is_some_and(|drag| drag.body.is_some());
+        let at = spots.into_iter().find(taken).expect("no note can be taken");
+        let semi = view.semi_of(band).max(4.0);
+
+        player.frame(vec![Event::PointerMoved(at)]);
+        player.button(at, true);
+        for (name, by) in [("another key in every frame", 1.0), ("the pointer moves, not the note", 0.1)] {
+            let pull = |i: usize| {
+                let to = at - vec2(0.0, semi * (2.0 + by * (i % 2) as f32));
+                let start = Instant::now();
+                player.frame(vec![Event::PointerMoved(to)]);
+                ms(start)
+            };
+            told(name, (0..60).map(pull).collect());
+        }
+        player.button(at - vec2(0.0, 2.0 * semi), false);
+        let pulled = file.text();
+        assert_ne!(pulled, song);
+
+        // (to write what the song said before the hand came would be no change)
+        let file = File::new("clock", &song);
+        let mut player = there(&file);
+        for (name, other) in [("a note was changed", pulled.clone()), ("a remark was changed", format!("{song}# x\n"))] {
+            let change = |i: usize| {
+                let text = if i % 2 == 0 { &other } else { &song };
+                file.write(text);
+                let since = Instant::now();
+                while player.page.hand.text != *text {
+                    assert!(since.elapsed() < Duration::from_secs(10), "it never came");
+                    player.page.keep_up();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let start = Instant::now();
+                player.frame(vec![]);
+                ms(start)
+            };
+            told(name, (0..20).map(change).collect());
+        }
+        file.write(&song);
+        player.look();
+        player.page.glow.clear();
+        std::thread::sleep(2 * COOLS_EVERY);
+        player.frame(vec![]);
+        let (mut still, mut card, mut corners) = (Vec::new(), Vec::new(), 0);
+        for _ in 0..60 {
+            let start = Instant::now();
+            let output = player.frame(vec![]);
+            still.push(ms(start));
+            let start = Instant::now();
+            let jobs = player.ctx.tessellate(output.shapes, output.pixels_per_point);
+            card.push(ms(start));
+            let count = |job: &egui::ClippedPrimitive| match &job.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => mesh.vertices.len(),
+                egui::epaint::Primitive::Callback(_) => 0,
+            };
+            corners = jobs.iter().map(count).sum();
+        }
+        told("nothing new", still);
+        told("for the card, in every frame", card);
+        println!("  {corners} corners");
+
+        for (name, along, nearer) in [("it goes along", 8.0 / near.zoom, 0.0), ("it goes closer", 0.0, 0.01)] {
+            let go = |i: usize| {
+                let way = if i % 2 == 0 { 1.0 } else { -1.0 };
+                player.page.from += way * along;
+                player.page.closer += way * nearer;
+                let start = Instant::now();
+                player.frame(vec![]);
+                ms(start)
+            };
+            told(name, (0..60).map(go).collect());
+        }
+    }
+}
