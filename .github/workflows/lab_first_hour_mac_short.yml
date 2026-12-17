@@ -1,0 +1,51 @@
+# Lab only, not for main. A song is double-clicked and dropped on a Mac, with the app that main's own run RUN has built. Builds nothing.
+name: lab first hour mac short
+on:
+  push:
+    branches: ["lab/first-hour-mac-short"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  README: "4bcb01788e1732da0746a70145ed3c11690f32f2"
+jobs:
+  double-click:
+    runs-on: macos-15
+    timeout-minutes: 14
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The app
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 50090384881 -R "$GITHUB_REPOSITORY" -n app-macos-universal -D "$RUNNER_TEMP/app"
+          mkdir -p "$RUNNER_TEMP/alone" "$RUNNER_TEMP/out"
+          ditto -x -k "$RUNNER_TEMP/app/Patina-app-macos.zip" "$RUNNER_TEMP/alone"
+          codesign --verify --strict "$RUNNER_TEMP/alone/Patina.app"
+          plutil -extract CFBundleDocumentTypes xml1 -o - "$RUNNER_TEMP/alone/Patina.app/Contents/Info.plist"
+      - name: A double-click and a drop
+        timeout-minutes: 8
+        run: |
+          song() { python3 -c 'import re, sys; print(re.search(r"^```song\n(.*?)^```", sys.stdin.read(), re.S | re.M)[1], end="")'; }
+          git show "$README:README.md" | song > lab/after.song
+          cp songs/the-long-way-home.song lab/another.song
+          SCENES="ten_seconds drop" bash lab/seen.sh "$RUNNER_TEMP/out" "$PWD/lab" "$RUNNER_TEMP/alone/Patina.app"
+      - name: What was said
+        if: ${{ !cancelled() }}
+        run: cat "$RUNNER_TEMP/out/said.txt"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: double-click-seen
+          path: |
+            ${{ runner.temp }}/out/*.png
+            ${{ runner.temp }}/out/*.txt
