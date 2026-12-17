@@ -262,7 +262,8 @@ def aside():
     notes = [[zoom * v for v in n[3:7]] for band in s.eyes.layout["bands"] for n in band["notes"]]
     free = lambda y: not any(a - 30 < x < c + 30 and b - 30 < y < d + 30 for a, b, c, d in notes)
     drums = sorted(zoom * band["y"] for band in map(s.eyes.band, DRUMS) if band)
-    between = [(a + b) / 2 / s.h for a, b in zip(drums, drums[1:]) if b < s.h]
+    # (the upper one is thinner, so the gap's middle lies a little higher than halfway; the lower one may be out of the picture)
+    between = [part for part in ((a + 0.42 * (b - a)) / s.h for a, b in zip(drums, drums[1:])) if part < 0.98]
     hand.go(s.x + x, s.y + s.h * next((part for part in (*between[:1], 0.96, 0.8, 0.77, 0.83, 0.74, 0.05) if free(part * s.h)), 0.96))
 
 
@@ -319,6 +320,7 @@ def play_short():
     room = drums_are_there(s.eyes)
     if room:
         make_room()
+        aside()
     note = long_note()
     if note:
         # (one view for the wish, the hand's own note, the note that two want and the step back)
@@ -338,6 +340,7 @@ def play_short():
     aside()
     if not room and arrives("the drums", drums_are_there):
         make_room()
+        aside()
         hand.rest(1)
     s.mark("the whole song again")
     if BAR8 and WISHES:
@@ -595,10 +598,10 @@ def higher_than(key, beat):
 
 
 def clear_of(theirs, wanted, beat):
-    """The hand's note, if the other one's has come within four semitones of it: one octave more, or the highest that fits up to C4."""
+    """The hand's note, if the other one's has come within seven semitones of it: one octave more, or the highest that fits up to C4."""
     if wanted + 12 <= C4:
         return wanted + 12
-    return next((k for k in range(C4, max(theirs + 4, wanted), -1) if fits_its_melody(k, beat) and k % 12 in (0, 2, 4, 7, 9, 11)), wanted)
+    return next((k for k in range(C4, max(theirs + 7, wanted), -1) if fits_its_melody(k, beat) and k % 12 in (0, 2, 4, 7, 9, 11)), wanted)
 
 
 def only_one_step_back():
@@ -752,8 +755,8 @@ def one_note(note):
         # (the window shows what the hand holds, so what the other one has written is read from the song)
         theirs = key_in(floor(), beat)
         print("         the other one's note is key %s, the hand holds %s" % (theirs, wanted), flush=True)
-        if UP and theirs is not None and abs(theirs - wanted) <= 4:
-            # (the two would lie on top of each other)
+        if UP and theirs is not None and abs(theirs - wanted) <= 7:
+            # (the two would lie on top of each other, or the hand's on the words over the other one's)
             more = clear_of(theirs, wanted, beat)
             if more != wanted:
                 s.pull_by("floor", more - wanted)

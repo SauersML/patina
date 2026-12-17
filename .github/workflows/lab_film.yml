@@ -18,7 +18,8 @@ env:
 jobs:
   # (named like main's job, so that it finds main's cache)
   test-linux:
-    runs-on: ubuntu-24.04
+    # (26.04: its machines come sooner, and the trial with stand-ins ran on one)
+    runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
@@ -46,27 +47,7 @@ jobs:
           gcc -O2 -shared -fPIC -o "$RUNNER_TEMP/late.so" lab/late_linux.c -ldl -lpthread
       - name: What the wire needs
         id: need
-        run: python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install --quiet cryptography
-      # (scripts play the two: it shows in five minutes whether the minute works, before anybody else is needed)
-      - name: A trial with stand-ins
-        id: trial
-        if: ${{ !cancelled() && steps.need.outcome == 'success' }}
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/up/trial"
-          timeout -k 10 900 bash lab/film_linux.sh trial 0 "$RUNNER_TEMP/up/trial" > "$RUNNER_TEMP/up/trial/log.txt" 2>&1 < /dev/null || true
-          cat "$RUNNER_TEMP/up/trial/log.txt"
-      - name: Nothing of the key in the trial
-        id: nokey0
-        if: always() && steps.trial.outcome != 'skipped'
-        run: python3 -I lab/nokey.py "$RUNNER_TEMP/wire/key" "$RUNNER_TEMP/up/trial"
-      - uses: actions/upload-artifact@v4
-        if: always() && steps.nokey0.outcome == 'success'
-        with:
-          name: trial
-          path: ${{ runner.temp }}/up/trial
-          if-no-files-found: ignore
-          retention-days: 7
+        run: sudo apt-get install -y -q python3-venv > /dev/null && python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install --quiet cryptography
       - name: The other side, for take 1
         id: wire1
         if: ${{ !cancelled() && steps.key.outcome == 'success' && steps.need.outcome == 'success' }}
