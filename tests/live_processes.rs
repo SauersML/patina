@@ -181,7 +181,7 @@ impl Table {
     fn left(&self) -> String {
         let files = |song: &PathBuf| std::fs::read_dir(song.parent().unwrap()).unwrap();
         let paths = self.ends.iter().flat_map(files).map(|file| file.unwrap().path());
-        let left = |name: &str| name.contains(".before") || name.ends_with(".tmp");
+        let left = |name: &str| [".before", ".tmp", ".old"].iter().any(|what| name.contains(what));
         paths.filter(|path| left(&path.to_string_lossy())).filter_map(|path| read(&path)).collect()
     }
 

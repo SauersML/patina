@@ -173,34 +173,36 @@ impl Sheet {
         let path = std::fs::canonicalize(&self.path)?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let new = path.with_file_name(format!(".{name}.{}-{}.tmp", std::process::id(), self.puts));
-        let fill = || -> io::Result<bool> {
+        let fill = || -> io::Result<(Option<PathBuf>, bool)> {
             std::fs::write(&new, text)?;
             std::fs::set_permissions(&new, std::fs::metadata(&path)?.permissions())?;
             match swap(&new, &path) {
                 // (this disk can't: a save in the same instant as ours can be lost)
                 Err(e) if e.kind() == io::ErrorKind::Unsupported => {
                     if std::fs::read(&path)? != self.says.as_bytes() {
-                        return Ok(false);
+                        return Ok((None, false));
                     }
-                    std::fs::rename(&new, &path).map(|()| true)
+                    std::fs::rename(&new, &path).map(|()| (None, true))
                 }
-                done => done.map(|()| true),
+                done => done.map(|(old, there)| (Some(old), there)),
             }
         };
         let done = fill();
-        if matches!(done, Ok(true)) {
+        if let Ok((Some(old), _)) = &done {
             self.puts += 1;
-            let said = std::mem::replace(&mut self.says, text.to_string());
-            let seen = stamp(&new.to_string_lossy());
-            let mut before = Before { path: new, said, since: Instant::now(), seen, news: false };
+            let (path, seen) = (old.clone(), stamp(&old.to_string_lossy()));
+            let mut before = Before { path, said: self.says.clone(), since: Instant::now(), seen, news: false };
             before.news = before.text().is_some();
             self.were.push(before);
+        }
+        if matches!(done, Ok((_, true))) {
+            self.says = text.to_string();
             (self.seen, self.since, self.sure) = (stamp(&self.path.to_string_lossy()), Instant::now(), false);
         } else {
             let _ = std::fs::remove_file(&new);
             self.sure = false;
         }
-        done
+        done.map(|(_, there)| there)
     }
 }
 
@@ -212,10 +214,12 @@ impl Drop for Sheet {
     }
 }
 
-/// Let two files change places in one step. After an error nothing has happened,
-/// and if that is `Unsupported` this disk never can.
+/// Put a new file in the place of another, and say where that one is now. Mostly
+/// they change places in one step. On Windows it takes two, and if somebody puts a
+/// file of theirs there in between, that one stays (false). After an error nothing
+/// has happened, and if it is `Unsupported` this disk never can.
 #[cfg(any(target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
-fn swap(a: &Path, b: &Path) -> io::Result<()> {
+fn swap(new: &Path, path: &Path) -> io::Result<(PathBuf, bool)> {
     use std::ffi::{c_char, CString};
     use std::os::unix::ffi::OsStrExt;
     /// `RENAME_SWAP` on a Mac, `RENAME_EXCHANGE` on Linux.
@@ -241,47 +245,39 @@ fn swap(a: &Path, b: &Path) -> io::Result<()> {
     /// "Not on this disk", and on Linux also "not with such a flag".
     const NEVER: [i32; 3] = if cfg!(target_os = "macos") { [45, 102, 78] } else { [22, 95, 38] };
     let name = |path: &Path| CString::new(path.as_os_str().as_bytes());
-    let (a, b) = (name(a)?, name(b)?);
+    let (a, b) = (name(new)?, name(path)?);
     // SAFETY: both names end with a zero and live until the call is over.
     if unsafe { change(a.as_ptr(), b.as_ptr()) } {
-        return Ok(());
+        return Ok((new.to_path_buf(), true));
     }
     let why = io::Error::last_os_error();
     Err(if why.raw_os_error().is_some_and(|n| NEVER.contains(&n)) { io::ErrorKind::Unsupported.into() } else { why })
 }
 
 #[cfg(windows)]
-fn swap(a: &Path, b: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn ReplaceFileW(
-            file: *const u16,
-            by: *const u16,
-            old: *const u16,
-            flags: u32,
-            no: *mut std::ffi::c_void,
-            use_: *mut std::ffi::c_void,
-        ) -> i32;
+fn swap(new: &Path, path: &Path) -> io::Result<(PathBuf, bool)> {
+    /// Unlike `rename` this replaces nothing. (`ReplaceFileW` takes two steps as well,
+    /// but the second one replaces what somebody has put there after the first.)
+    fn go(from: &Path, to: &Path) -> io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+        }
+        let name = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+        // SAFETY: both names end with a zero and live until the call is over.
+        if unsafe { MoveFileExW(name(from).as_ptr(), name(to).as_ptr(), 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
-    let name = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
-    let old = a.with_extension("old");
-    let none = std::ptr::null_mut();
-    // SAFETY: the three names end with a zero and live until the call is over.
-    let done = unsafe { ReplaceFileW(name(b).as_ptr(), name(a).as_ptr(), name(&old).as_ptr(), 0, none, none) != 0 };
-    if done {
-        // (who has it open may keep it from being named anew, but not for long)
-        return patiently(|| std::fs::rename(&old, a));
-    }
-    let why = io::Error::last_os_error();
-    match why.raw_os_error() {
-        // no such function, not supported, not there
-        Some(1 | 50 | 120) => Err(io::ErrorKind::Unsupported.into()),
-        // the old one has gone already and the new one couldn't come
-        Some(1177) => std::fs::rename(&old, b).and(Err(why)),
-        // somebody has it open just now
-        _ => Err(why),
-    }
+    let old = new.with_extension("old");
+    go(path, &old)?;
+    let come = patiently(|| match go(new, path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        done => done.map(|()| true),
+    });
+    come.map(|there| (old.clone(), there)).or_else(|why| go(&old, path).and(Err(why)))
 }
 
 #[cfg(not(any(
@@ -289,13 +285,13 @@ fn swap(a: &Path, b: &Path) -> io::Result<()> {
     target_os = "macos",
     all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
 )))]
-fn swap(_: &Path, _: &Path) -> io::Result<()> {
+fn swap(_: &Path, _: &Path) -> io::Result<(PathBuf, bool)> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{swap, Sheet};
+    use super::{patiently, swap, Sheet};
     use crate::hand::Splice;
     use crate::live::house::House;
     use std::time::{Duration, Instant};
@@ -369,14 +365,14 @@ mod tests {
             });
             all.spawn(|| {
                 for n in 0..MANY {
-                    let text = std::fs::read_to_string(&path).unwrap();
+                    let text = patiently(|| std::fs::read_to_string(&path)).unwrap();
                     assert!(text.ends_with("# the end\n"), "half a file: {text}");
                     let text = text.replace("# the end\n", &format!("# editor {n}\n# the end\n"));
                     if n % 2 == 0 {
-                        std::fs::write(&path, text).unwrap();
+                        patiently(|| std::fs::write(&path, &text)).unwrap();
                     } else {
                         std::fs::write(&new, text).unwrap();
-                        std::fs::rename(&new, &path).unwrap();
+                        patiently(|| std::fs::rename(&new, &path)).unwrap();
                     }
                     // (the next save has to know this one: an editor that is faster
                     // than a look has it in its own text, but here it reads anew)
