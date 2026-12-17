@@ -278,13 +278,18 @@ impl Table {
         let all = self.watcher.song.aside();
         let aside = |mark: &str| all.iter().any(|aside| aside.wanted.contains(mark));
         let gone: BTreeSet<&str> = self.saves.iter().filter_map(|save| save.gone.as_deref()).collect();
+        let mut lost = Vec::new();
         for save in &self.saves {
-            if let Some(new) = &save.new {
-                let kept = there.contains(&new[..]) || gone.contains(&new[..]) || aside(new);
-                let kept = kept || save.late && left.contains(new);
-                assert!(kept, "{save:?} is lost, in {text}");
+            let Some(new) = &save.new else { continue };
+            // (an edit may be the word alone)
+            let word = new.trim_start_matches("# ");
+            let kept = there.contains(&new[..]) || gone.contains(&new[..]) || aside(word);
+            if !kept && !(save.late && left.contains(new)) {
+                let heard: Vec<_> = self.watcher.heard.iter().filter(|line| line.contains(word)).collect();
+                lost.push(format!("{save:?}: {heard:#?}"));
             }
         }
+        assert!(lost.is_empty(), "{} of {} saves are lost: {}", lost.len(), self.saves.len(), lost.join("\n"));
         let marks = text.lines().filter(|line| line.starts_with("# w")).count();
         assert_eq!(marks, there.len(), "something is there twice: {text}");
         println!("{} saves, {marks} stand, {} set aside", self.saves.len(), all.len());
