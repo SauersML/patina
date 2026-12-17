@@ -1,0 +1,6 @@
+bpm 124
+gate 0.92
+tail 3
+set  reverb_wet=0
+track it patch=hardkick vel=0.8
+F1:1 F1:1 F1:1 F1:1 | F1:1 F1:1 F1:0.75 F1:0.25@0.6 F1:1 | F1:1

@@ -1,0 +1,52 @@
+# Tape Ghost: flutes on a tape that has been in the sun. Every chord is
+# slightly late to its own pitch.
+#
+# for: psychedelic verses, a quiet intro
+# tags: strings tape lofi flute
+# keys: G3..F6
+# wheel: vibrato
+# play: 84 | [E4 G4]:2 [D4 F#4]:2 | [C4 E4 A4]:3 G4:1 | [B3 E4 G4]:4 | [A3 C#4 E4]:4
+
+# Oscillators
+circuit 0
+waveform 3
+mix_pulse 0.22
+mix_tri 0.8
+pulse_width 0.35
+noise_osc 0.05
+noise_mode 1
+noise_cutoff 2200
+noise_res 0.2
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 1300
+resonance 0.3
+key_track 0.6
+drive 1.5
+saturation 0.5
+hpf 170
+filter_env 0.6
+filter_attack 0.03
+filter_decay 0.4
+filter_sustain 0.4
+filter_release 0.3
+vel_filter 1
+
+# Amplifier
+attack 0.04
+decay 0.6
+sustain 0.85
+release 0.22
+vel_amp 0.4
+volume 0.653
+octave 4
+
+# Effects
+reverb_wet 0.18
+tape_wow 0.4
+tape_flutter 0.3
+tape_drive 0.3
+tape_age 0.6

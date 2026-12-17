@@ -1,0 +1,6 @@
+bpm 72
+gate 0.92
+tail 3
+set chorus_mode=1 chorus_rate=0.4 chorus_depth=0.35 reverb_wet=0.26 reverb_decay=0.65 reverb_tone=4200 tape_drive=0.12 volume=0.309
+track it patch=warm-bath vel=0.8
+[Eb3 G3 Bb3 D4]:4 | [Eb3 Ab3 C4]:4 | [F3 Ab3 C4 Eb4]:4 | [D3 F3 G3 C4]:2 [D3 F3 G3 B3]:2

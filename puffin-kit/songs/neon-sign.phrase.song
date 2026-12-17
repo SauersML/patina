@@ -1,0 +1,6 @@
+bpm 132
+gate 0.92
+tail 3
+set chorus_mode=1 chorus_depth=0.25 echo=0.2 echo_time=0.341 echo_feedback=0.35 echo_tone=3200 echo_pingpong=0.8 reverb_wet=0.24 reverb_decay=0.6 reverb_tone=6000 volume=0.550
+track it patch=neon-sign vel=0.8
+A4:0.75 C5:0.75 E5:0.5 D5:0.75 C5:0.75 G4:0.5 | F4:0.75 A4:0.75 C5:0.5 B4:1 G4:1 | A4:0.75 C5:0.75 E5:0.5 G5:0.75 E5:0.75 D5:0.5 | E5:3

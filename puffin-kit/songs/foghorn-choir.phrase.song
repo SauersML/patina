@@ -1,0 +1,6 @@
+bpm 66
+gate 0.92
+tail 3
+set reverb_wet=0.3 reverb_decay=0.7 reverb_tone=3400 volume=0.398
+track it patch=foghorn-choir vel=0.8
+[Bb2 Eb3 G3]:3@0.7 [C3 F3 A3]:1@0.7 | [Bb2 D3 G3]:3@0.85 [Bb2 Eb3 G3]:1@0.7 | [C3 Eb3 Ab3]:2@0.9 [D3 F3 Bb3]:2@0.9 | [Bb2 Eb3 G3 Bb3]:4@0.8

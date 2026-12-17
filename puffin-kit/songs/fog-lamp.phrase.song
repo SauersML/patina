@@ -1,0 +1,6 @@
+bpm 72
+gate 0.92
+tail 3
+set tape_drive=0.25 reverb_wet=0 volume=0.724
+track it patch=fog-lamp vel=0.8
+A1:1 R:0.5 A1:0.5 C2:0.5 D2:0.5 R:1 | E1:1 R:0.5 E1:0.5 G1:1 R:1 | A1:1 R:0.5 A1:0.5 C2:0.5 A1:0.5 R:1 | D1:1.5 E1:0.5 A1:2

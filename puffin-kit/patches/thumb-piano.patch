@@ -1,0 +1,51 @@
+# Thumb Piano: metal tongues on a wooden box. A buzz, a thud, a clear note.
+#
+# for: interlocking patterns for two hands
+# tags: pluck kalimba decay wood
+# keys: C4..C6
+# wheel: vibrato
+# play: 104 | C5:0.5 G4:0.5 E5:0.5 G4:0.5 D5:0.5 A4:0.5 E5:0.5 G5:0.5 | C5:0.5 G4:0.5 F5:0.5 A4:0.5 E5:0.5 D5:0.5 C5:0.5 G4:0.5 | C5:2
+
+# Oscillators
+circuit 2
+waveform 0
+osc2_wave 0
+osc2_pitch 24
+osc2_level 0.1
+osc3_wave 3
+osc3_level 0.2
+ring 0.12
+noise_osc 0.3
+noise_mode 1
+noise_cutoff 900
+noise_res 0.35
+spread 0.5
+spread_mode 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 600
+resonance 0.2
+key_track 0.8
+hpf 110
+filter_env 2.6
+filter_attack 0.001
+filter_decay 0.06
+filter_sustain 0.14
+filter_release 0.1
+vel_filter 1.8
+
+# Amplifier
+attack 0.001
+decay 1
+sustain 0
+release 0.5
+vel_amp 0.75
+volume 0.912
+octave 5
+
+# Effects
+reverb_wet 0.12
+reverb_decay 0.4

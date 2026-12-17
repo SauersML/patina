@@ -1,0 +1,6 @@
+bpm 118
+gate 0.92
+tail 3
+set reverb_wet=0 volume=0.944
+track it patch=bessie vel=0.8
+C5:0.5 C5:0.5 C5:0.25@0.5 C5:0.25 C5:0.5 C5:0.5 C5:0.25@0.5 C5:0.25@0.5 C5:0.5 G5:0.5 | C5:1

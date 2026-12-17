@@ -1,0 +1,6 @@
+bpm 104
+gate 0.92
+tail 3
+set noise_osc=0.35 noise_mode=1 noise_cutoff=1400 noise_res=0.2 reverb_wet=0 volume=1.000 comp_in=1 comp_threshold=0 comp_ratio=2 comp_makeup=0.6
+track it patch=hollow-log vel=0.8
+D2:1 F2:1 A2:1 C3:1 | B2:1 G2:1 D2:0.66 B1:0.34 G1:1 | C2:1 E2:1 G2:1 A2:0.66 G2:0.34 | C2:2

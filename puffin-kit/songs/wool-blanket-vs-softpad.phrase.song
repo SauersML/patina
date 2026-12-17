@@ -1,0 +1,6 @@
+bpm 68
+gate 0.92
+tail 3
+set  reverb_wet=0
+track it patch=softpad vel=0.8
+[F2 C3 E3 A3]:4 | [D2 A2 C3 F3]:4 | [Bb2 F3 A3 D4]:4 | [C3 G3 Bb3 E4]:4

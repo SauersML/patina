@@ -1,0 +1,6 @@
+bpm 88
+gate 0.92
+tail 3
+set chorus_mode=2 chorus_rate=0.8 chorus_depth=0.5 spring=0.06 reverb_wet=0.14 tape_drive=0.2 volume=0.184
+track it patch=organ-donor vel=0.8
+[G3 B3 D4]:2 [C4 E4 G4]:2 | [G3 B3 D4]:1 [F#3 A3 D4]:1 [E3 G3 C4]:2 | [D3 G3 B3]:2 [D3 F#3 C4]:2 | [D3 G3 B3]:4

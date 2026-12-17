@@ -1,0 +1,6 @@
+bpm 121
+gate 0.92
+tail 3
+set reverb_wet=0.08 reverb_decay=0.35 volume=0.750
+track it patch=saturday-organ vel=0.8
+C3:0.5 R:0.25 C3:0.25 R:0.5 Eb3:0.5 R:0.25 F3:0.25 R:0.25 Bb2:0.25 R:0.5 G2:0.5 | Ab2:0.5 R:0.25 Ab2:0.25 R:0.5 C3:0.5 R:0.25 [F3 Ab3 C4]:0.25 R:0.5 [F3 Ab3 C4]:0.25 R:0.75 | C3:1

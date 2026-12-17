@@ -1,0 +1,49 @@
+# Moth Wings: pulse-width strings. The chord flutters without moving.
+#
+# for: 1980s ballads, slow synth-pop
+# tags: strings pwm soft chorus
+# keys: C3..C6
+# wheel: a slow sway
+# play: 88 | [D4 F#4 A4]:4 | [B3 F#4 D5]:4 | [G3 D4 B4]:4 | [A3 E4 C#5]:4
+
+# Oscillators
+circuit 1
+waveform 1
+pulse_width 0.45
+osc2_wave 2
+osc2_level 0.4
+osc3_wave 1
+osc3_pitch 12
+osc3_level 0.15
+detune 4
+spread 0.6
+
+# LFO (the wheel uses its rate)
+lfo_rate 0.62
+lfo_pwm 0.3
+
+# Filter
+cutoff 1700
+resonance 0.1
+key_track 0.6
+hpf 130
+filter_env 0.5
+filter_attack 0.3
+filter_decay 1.5
+filter_sustain 0.6
+filter_release 0.8
+vel_filter 1.4
+
+# Amplifier
+attack 0.16
+decay 0.8
+sustain 0.95
+release 0.8
+vel_amp 0.5
+volume 0.200
+octave 4
+
+# Effects
+chorus_mode 2
+chorus_depth 0.35
+reverb_wet 0.24

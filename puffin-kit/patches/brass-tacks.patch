@@ -1,0 +1,53 @@
+# Brass Tacks: a stab. In, out, thank you.
+#
+# for: disco and funk punctuation; chords on the offbeat
+# tags: brass stab short bright
+# keys: C3..F5
+# wheel: vibrato
+# play: 116 | R:0.5 [E4 G4 B4]:0.25@1 R:0.25 R:0.5 [E4 G4 B4]:0.25@0.8 [E4 G4 B4]:0.25@0.9 R:2 | R:0.5 [D4 F#4 A4 C5]:0.25@1 R:0.75 [D4 F#4 A4 C5]:0.5@0.9 R:1 [E4 G4 B4 D5]:0.5@1 R:0.5
+
+# Oscillators
+circuit 0
+waveform 2
+osc2_wave 2
+osc2_level 0.9
+osc3_wave 1
+osc3_pitch -12
+osc3_level 0.3
+detune 7
+spread 0.5
+
+# Drive and pitch envelope
+pitch_env -2
+pitch_env_time 0.05
+pitch_env_curve 0.4
+
+# LFO (the wheel uses its rate)
+lfo_rate 5.5
+
+# Filter
+cutoff 600
+resonance 0.45
+key_track 0.6
+drive 1.7
+saturation 0.6
+hpf 130
+filter_env 2.6
+filter_attack 0.012
+filter_decay 0.22
+filter_sustain 0.25
+filter_release 0.1
+vel_filter 2
+
+# Amplifier
+attack 0.005
+decay 0.4
+sustain 0.5
+release 0.09
+vel_amp 0.5
+volume 0.484
+octave 4
+
+# Effects
+reverb_wet 0.18
+reverb_decay 0.45

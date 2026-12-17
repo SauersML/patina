@@ -1,0 +1,56 @@
+# Slow Dawn: takes six seconds to open and doesn't apologise.
+#
+# for: beginnings; hold one chord and do nothing
+# tags: pad evolving dark long
+# keys: C2..C5
+# wheel: vibrato
+# play: 60 | [D2 A2 F3 C4]:9 | [Bb2 F3 D4]:7
+
+# Oscillators
+circuit 0
+waveform 2
+osc2_wave 2
+osc2_pitch 7
+osc2_level 0.35
+osc3_wave 2
+osc3_pitch -12
+osc3_level 0.5
+detune 5
+noise_osc 0.03
+noise_mode 0
+noise_cutoff 6000
+spread 0.8
+
+# LFO (the wheel uses its rate)
+lfo_rate 4.5
+
+# Filter
+cutoff 220
+resonance 0.5
+key_track 0.5
+drive 1.4
+saturation 0.5
+hpf 50
+filter_env 3.4
+filter_attack 6
+filter_decay 6
+filter_sustain 0.7
+filter_release 3
+vel_filter 1.4
+
+# Amplifier
+attack 0.9
+decay 2
+sustain 1
+release 3
+vel_amp 0.5
+volume 0.343
+octave 3
+
+# Effects
+chorus_mode 1
+chorus_rate 0.3
+chorus_depth 0.3
+reverb_wet 0.42
+reverb_decay 0.82
+reverb_tone 4500

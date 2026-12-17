@@ -1,0 +1,6 @@
+bpm 76
+gate 0.92
+tail 3
+set  reverb_wet=0
+track it patch=nostalgia-lead vel=0.8
+E6:1.5 G6:0.5 B6:2 | A6:1 G6:0.5 D6:0.5 E6:2 | C7:1.5 B6:0.5 G6:1 A6:1 | E6:3

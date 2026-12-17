@@ -1,0 +1,6 @@
+bpm 92
+gate 0.92
+tail 3
+set chorus_mode=3 chorus_depth=0.55 reverb_wet=0.22 reverb_decay=0.62 reverb_tone=5000 volume=0.299
+track it patch=string-theory vel=0.8
+[E4 G4 B4]:4 | [E4 A4 C5]:4 | [D4 F#4 A4]:2 [F#4 A4 D5]:2 | [E4 G4 B4 E5]:4

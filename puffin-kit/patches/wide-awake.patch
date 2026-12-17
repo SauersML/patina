@@ -1,0 +1,45 @@
+# Wide Awake: a wall of saws with the sun behind it.
+#
+# for: choruses and drops; four notes are plenty
+# tags: pad supersaw bright wide
+# keys: C3..C6
+# wheel: vibrato
+# play: 128 | [A3 E4 A4 C5]:4 | [F3 C4 A4 C5]:4 | [C4 G4 C5 E5]:4 | [G3 D4 B4 D5]:4
+
+# Oscillators
+circuit 2
+waveform 2
+sub 0.12
+supersaw 1
+supersaw_detune 0.25
+supersaw_mix 0.72
+spread 0.8
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 2900
+resonance 0.15
+key_track 0.45
+hpf 100
+filter_env 0.8
+filter_attack 0.25
+filter_decay 1.2
+filter_sustain 0.6
+filter_release 0.8
+vel_filter 1.4
+
+# Amplifier
+attack 0.06
+decay 0.8
+sustain 0.95
+release 0.8
+vel_amp 0.5
+volume 0.243
+octave 4
+
+# Effects
+reverb_wet 0.28
+reverb_decay 0.7
+reverb_tone 6000

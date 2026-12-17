@@ -1,0 +1,6 @@
+bpm 84
+gate 0.92
+tail 3
+set noise_osc=0.05 noise_mode=1 noise_cutoff=2200 noise_res=0.2 tape_wow=0.4 tape_flutter=0.3 tape_age=0.6 tape_drive=0.3 reverb_wet=0.18 volume=0.653
+track it patch=tape-ghost vel=0.8
+[E4 G4]:2 [D4 F#4]:2 | [C4 E4 A4]:3 G4:1 | [B3 E4 G4]:4 | [A3 C#4 E4]:4

@@ -1,0 +1,48 @@
+# Long Boom: the kick that forgot to stop. A sine falls onto its note and
+# rings.
+#
+# for: trap and hip hop; let it ring, slide between two notes
+# tags: bass sub trap decay mono
+# keys: C1..C3
+# wheel: vibrato
+# play: 70 | F1:2.5 F1:0.5 F1:1 | Db1:3 Eb1:1 | F1:1.5 C2:0.5 F1:2 | Ab1:2 Eb1:2
+
+# Oscillators
+circuit 2
+waveform 0
+key_sync 1
+mono 1
+glide 0.07
+
+# Drive and pitch envelope
+shaper 18
+pitch_env 12
+pitch_env_time 0.06
+pitch_env_curve 0.6
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 800
+resonance 0
+key_track 0.4
+hpf 20
+filter_env 1.6
+filter_attack 0.001
+filter_decay 1.2
+filter_sustain 0
+filter_release 0.2
+vel_filter 2.6
+
+# Amplifier
+attack 0.001
+decay 5
+sustain 0
+release 0.3
+vel_amp 0.5
+volume 0.871
+octave 2
+
+# Effects
+reverb_wet 0

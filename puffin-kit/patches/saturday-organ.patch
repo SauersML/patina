@@ -1,0 +1,50 @@
+# Saturday Organ: the dry, round knock that taught house music to bounce.
+#
+# for: bass lines and stabs at 120
+# tags: keys organ house short digital
+# keys: C2..C5
+# wheel: vibrato
+# play: 121 | C3:0.5 R:0.25 C3:0.25 R:0.5 Eb3:0.5 R:0.25 F3:0.25 R:0.25 Bb2:0.25 R:0.5 G2:0.5 | Ab2:0.5 R:0.25 Ab2:0.25 R:0.5 C3:0.5 R:0.25 [F3 Ab3 C4]:0.25 R:0.5 [F3 Ab3 C4]:0.25 R:0.75 | C3:1
+
+# Oscillators
+circuit 2
+waveform 0
+osc2_wave 0
+osc2_pitch 19
+osc2_level 0.3
+osc3_wave 0
+osc3_pitch 12
+osc3_level 0.35
+osc_fm 0.04
+key_sync 1
+
+# Drive and pitch envelope
+shaper 6
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 900
+resonance 0
+key_track 0.6
+hpf 40
+filter_env 2
+filter_attack 0.001
+filter_decay 0.09
+filter_sustain 0.2
+filter_release 0.08
+vel_filter 1.8
+
+# Amplifier
+attack 0.001
+decay 0.6
+sustain 0.15
+release 0.06
+vel_amp 0.5
+volume 0.750
+octave 3
+
+# Effects
+reverb_wet 0.08
+reverb_decay 0.35

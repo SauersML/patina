@@ -1,0 +1,6 @@
+bpm 88
+gate 0.92
+tail 3
+set chorus_mode=2 chorus_depth=0.35 reverb_wet=0.24 volume=0.200
+track it patch=moth-wings vel=0.8
+[D4 F#4 A4]:4 | [B3 F#4 D5]:4 | [G3 D4 B4]:4 | [A3 E4 C#5]:4

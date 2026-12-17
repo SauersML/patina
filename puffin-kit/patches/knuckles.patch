@@ -1,0 +1,50 @@
+# Knuckles: a bass with its amp turned up. Cuts through guitars and small
+# speakers.
+#
+# for: electro, rock, anything that needs the bass in front
+# tags: bass driven dirty mono
+# keys: C1..E3
+# wheel: vibrato
+# play: 126 | D1:0.5 D1:0.5 D1:0.25 D2:0.25 D1:0.5 F1:0.5 D1:0.5 G1:0.5 A1:0.5 | D1:0.5 D1:0.5 D1:0.25 D2:0.25 D1:0.5 C2:0.5 A1:0.5 G1:0.5 F1:0.5 | D1:2
+
+# Oscillators
+circuit 0
+waveform 2
+osc2_wave 1
+osc2_level 0.7
+detune 6
+sub 0.3
+mono 1
+
+# Drive and pitch envelope
+shaper 16
+shaper_mode 0
+
+# LFO (the wheel uses its rate)
+lfo_rate 5.5
+
+# Filter
+cutoff 1300
+resonance 0.6
+key_track 0.4
+drive 1.5
+saturation 0.6
+hpf 30
+filter_env 1.4
+filter_attack 0.002
+filter_decay 0.18
+filter_sustain 0.35
+filter_release 0.1
+vel_filter 1.6
+
+# Amplifier
+attack 0.002
+decay 0.4
+sustain 0.8
+release 0.06
+vel_amp 0.35
+volume 0.923
+octave 2
+
+# Effects
+reverb_wet 0

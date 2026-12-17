@@ -1,0 +1,6 @@
+bpm 58
+gate 0.92
+tail 3
+set chorus_mode=1 chorus_depth=0.25 echo=0.14 echo_time=0.517 echo_feedback=0.45 echo_tone=2600 reverb_wet=0.5 reverb_decay=0.88 reverb_tone=5500 volume=0.302
+track it patch=cathedral-glass vel=0.8
+E6:4 | B5:2 F#6:2 | [C5 G5 E6]:4 | [D5 A5 F#6]:6

@@ -1,0 +1,6 @@
+bpm 92
+gate 0.92
+tail 3
+set echo=0.12 echo_time=0.326 echo_feedback=0.3 echo_tone=2200 reverb_wet=0.14 tape_drive=0.2 volume=0.422
+track it patch=sunday-driver vel=0.8
+A4:0.75 C5:0.25 D5:1 E5:0.5 D5:0.5 C5:1 | A4:0.5 G4:0.5 A4:2 R:1 | E5:0.75 G5:0.25 A5:1.5 G5:0.5 E5:0.5 D5:0.5 | E5:3

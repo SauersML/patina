@@ -1,0 +1,42 @@
+# Basement: a sub you feel before you hear it. A sine with just enough
+# triangle to be found on a phone.
+#
+# for: the floor under a kick; long notes and slow walks
+# tags: bass sub clean mono
+# keys: C1..C3
+# wheel: vibrato
+# play: 84 | F1:3 F1:1 | Ab1:2 C2:2 | Db1:3 Db1:0.5 Eb1:0.5 | F1:4
+
+# Oscillators
+circuit 2
+waveform 0
+osc2_wave 3
+osc2_level 0.24
+key_sync 1
+mono 1
+glide 0.04
+
+# Drive and pitch envelope
+shaper 6
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 900
+resonance 0
+key_track 0.6
+filter_sustain 0.5
+vel_filter 1.6
+
+# Amplifier
+attack 0.006
+decay 0.5
+sustain 0.9
+release 0.09
+vel_amp 0.35
+volume 0.556
+octave 2
+
+# Effects
+reverb_wet 0

@@ -1,0 +1,6 @@
+bpm 116
+gate 0.92
+tail 3
+set reverb_wet=0.12 tape_drive=0.2 volume=0.495
+track it patch=bee-line vel=0.8
+E4:0.5 E4:0.25 G4:0.25 A4:0.5 G4:0.5 E4:0.5 D4:0.5 E4:1 | C4:0.5 C4:0.25 D4:0.25 E4:0.5 D4:0.5 C4:0.5 B3:0.5 A3:1 | E4:2

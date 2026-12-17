@@ -1,0 +1,50 @@
+# Rain Check: the trance pluck. Seven saws open for a blink and close again.
+#
+# for: sixteenth arpeggios and offbeat chords; open the filter over a build
+# tags: pluck supersaw wide echo
+# keys: C3..C6
+# wheel: vibrato
+# play: 134 | (A3:0.25 E4:0.25 A4:0.25 C5:0.25)x4 | (F3:0.25 C4:0.25 A4:0.25 C5:0.25)x4 | (C4:0.25 G4:0.25 C5:0.25 E5:0.25)x4 | (G3:0.25 D4:0.25 B4:0.25 D5:0.25)x2 A4:2
+
+# Oscillators
+circuit 2
+waveform 2
+sub 0
+supersaw 1
+supersaw_detune 0.26
+supersaw_mix 0.55
+spread 0.6
+spread_mode 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 520
+resonance 0.5
+key_track 0.65
+hpf 150
+filter_env 3
+filter_attack 0.001
+filter_decay 0.19
+filter_sustain 0.04
+filter_release 0.2
+vel_filter 2
+
+# Amplifier
+attack 0.001
+decay 0.5
+sustain 0.1
+release 0.22
+vel_amp 0.6
+volume 0.881
+octave 4
+
+# Effects
+echo 0.24
+echo_time 0.336
+echo_feedback 0.4
+echo_tone 3000
+echo_pingpong 1
+reverb_wet 0.24
+reverb_decay 0.65

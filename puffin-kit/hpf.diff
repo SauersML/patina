@@ -1,0 +1,66 @@
+diff --git a/src/hpf.rs b/src/hpf.rs
+index 83dc42fc..7be40041 100644
+--- a/src/hpf.rs
++++ b/src/hpf.rs
+@@ -52,10 +52,18 @@ impl HighPassLadder {
+     /// Snap to the target cutoff with the stages empty: a card that
+     /// changes hands starts from its new patch, not the last one's state.
+     pub fn settle(&mut self) {
+-        self.cutoff = self.target_cutoff;
++        self.tune(self.target_cutoff);
+         self.s = [0.0; 4];
+     }
+ 
++    /// The cutoff and the coefficient that belongs to it, never one alone.
++    #[inline]
++    fn tune(&mut self, cutoff: f32) {
++        self.cutoff = cutoff;
++        let g = (PI * cutoff / self.sample_rate).tan();
++        self.integrator_a = g / (1.0 + g);
++    }
++
+     /// `process` for a circuit whose high-pass is a switch, not a
+     /// coupling: at the 16 Hz floor the input passes untouched (four poles
+     /// at 16 Hz still take 3 dB from a 35 Hz fundamental), and over the
+@@ -75,9 +83,7 @@ impl HighPassLadder {
+         // Recompute throughout automation, then reuse the exact coefficient
+         // once the smoothed f32 stops changing. No quantization or early snap.
+         if cutoff != self.cutoff {
+-            self.cutoff = cutoff;
+-            let g = (PI * cutoff / self.sample_rate).tan();
+-            self.integrator_a = g / (1.0 + g);
++            self.tune(cutoff);
+         }
+         // Trapezoidal (zero-delay) one-pole integrators keep the passband flat.
+         let a = self.integrator_a;
+@@ -126,6 +132,30 @@ mod tests {
+         }
+     }
+ 
++    /// A card that changes hands plays through the new patch's high-pass, not
++    /// through the last one's under the new one's number.
++    #[test]
++    fn a_settled_filter_filters_at_its_new_cutoff() {
++        let sr = 48000.0;
++        // what is left of 100 Hz, once the knob has arrived
++        let left = |hpf: &mut HighPassLadder| {
++            let heard = (0..48000).map(|n| hpf.process((TAU * 100.0 * n as f32 / sr).sin()));
++            heard.skip(24000).fold(0.0f32, |m, y| m.max(y.abs()))
++        };
++        for (last, new) in [(16.0, 400.0), (400.0, 16.0)] {
++            let mut handed_over = HighPassLadder::new(sr);
++            handed_over.set_cutoff(last);
++            left(&mut handed_over);
++            handed_over.set_cutoff(new);
++            handed_over.settle();
++            let mut turned = HighPassLadder::new(sr);
++            turned.set_cutoff(new);
++            left(&mut turned);
++            let (is, should) = (left(&mut handed_over), left(&mut turned));
++            assert!((is / should - 1.0).abs() < 0.01, "{last} to {new} Hz: {is}, not {should}");
++        }
++    }
++
+     #[test]
+     fn passes_highs_blocks_lows() {
+         let sr = 44100.0;

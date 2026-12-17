@@ -1,0 +1,6 @@
+bpm 60
+gate 0.92
+tail 3
+set  reverb_wet=0
+track it patch=drone vel=0.8
+D1:10 | [D1 A1]:6

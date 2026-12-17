@@ -1,0 +1,47 @@
+# Velvet Rope: a round, plucked sub for deep house. The filter says "duh", the
+# triangle hums on.
+#
+# for: offbeat bass lines that leave the kick alone
+# tags: bass sub pluck warm mono
+# keys: C1..C3
+# wheel: vibrato
+# play: 122 | R:0.5 A1:0.5 R:0.5 A1:0.5 R:0.5 A1:0.25 C2:0.25 R:0.5 E2:0.5 | R:0.5 G1:0.5 R:0.5 G1:0.5 R:0.5 D2:0.5 C2:0.5 G1:0.5 | R:0.5 F1:0.5 R:0.5 F1:0.5 R:0.5 F1:0.25 A1:0.25 R:0.5 C2:0.5 | R:0.5 E1:0.5 R:0.5 E2:0.5 R:0.5 D2:0.5 B1:1
+
+# Oscillators
+circuit 0
+waveform 3
+sub 0.5
+key_sync 1
+mono 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 480
+resonance 0.4
+key_track 0.5
+drive 1.8
+saturation 0.5
+filter_env 2.2
+filter_attack 0.001
+filter_decay 0.22
+filter_sustain 0.2
+filter_release 0.1
+vel_filter 1.4
+
+# Amplifier
+attack 0.003
+decay 0.8
+sustain 0.6
+release 0.09
+vel_amp 0.5
+volume 1.000
+octave 2
+
+# Effects
+reverb_wet 0
+comp_in 1
+comp_threshold 0
+comp_ratio 2
+comp_makeup 0.3

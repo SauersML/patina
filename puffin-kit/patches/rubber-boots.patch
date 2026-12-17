@@ -1,0 +1,52 @@
+# Rubber Boots: a short synth bass that bounces. Gone before the next step
+# lands.
+#
+# for: arpeggiated bass, italo, synthwave eighths
+# tags: bass pluck short
+# keys: C1..C3
+# wheel: vibrato
+# play: 118 | (E1:0.5 E2:0.5)x4 | (C1:0.5 C2:0.5)x4 | (G1:0.5 G2:0.5)x2 (D1:0.5 D2:0.5)x2 | (E1:0.5 E2:0.5)x3 E1:1
+
+# Oscillators
+circuit 1
+waveform 2
+osc1_level 0.8
+osc2_wave 1
+osc2_level 0.45
+sub 0.35
+key_sync 1
+
+# Drive and pitch envelope
+shaper 4
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 300
+resonance 0.8
+key_track 0.5
+drive 1.8
+hpf 24
+filter_env 3.2
+filter_attack 0.001
+filter_decay 0.35
+filter_sustain 0
+filter_release 0.12
+vel_filter 1.8
+
+# Amplifier
+attack 0.002
+decay 0.9
+sustain 0.12
+release 0.1
+vel_amp 0.5
+volume 1.000
+octave 2
+
+# Effects
+reverb_wet 0
+comp_in 1
+comp_threshold 0
+comp_ratio 2
+comp_makeup 1.8

@@ -1,0 +1,53 @@
+# Neon Sign: seven saws, one finger. The hook over the last chorus.
+#
+# for: trance, future bass and pop hooks; also in octaves
+# tags: lead supersaw bright wide
+# keys: C4..C7
+# wheel: vibrato
+# play: 132 | A4:0.75 C5:0.75 E5:0.5 D5:0.75 C5:0.75 G4:0.5 | F4:0.75 A4:0.75 C5:0.5 B4:1 G4:1 | A4:0.75 C5:0.75 E5:0.5 G5:0.75 E5:0.75 D5:0.5 | E5:3
+
+# Oscillators
+circuit 2
+waveform 2
+osc3_wave 2
+osc3_pitch -12
+osc3_level 0.2
+supersaw 1
+supersaw_detune 0.2
+supersaw_mix 0.6
+
+# LFO (the wheel uses its rate)
+lfo_rate 5.5
+
+# Filter
+cutoff 3800
+resonance 0.25
+key_track 0.45
+hpf 160
+filter_env 0.9
+filter_attack 0.002
+filter_decay 0.35
+filter_sustain 0.45
+filter_release 0.3
+vel_filter 1.4
+
+# Amplifier
+attack 0.004
+decay 0.4
+sustain 0.85
+release 0.26
+vel_amp 0.5
+volume 0.550
+octave 5
+
+# Effects
+echo 0.2
+echo_time 0.341
+echo_feedback 0.35
+echo_tone 3200
+echo_pingpong 0.8
+chorus_mode 1
+chorus_depth 0.25
+reverb_wet 0.24
+reverb_decay 0.6
+reverb_tone 6000

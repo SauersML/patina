@@ -1,0 +1,54 @@
+# Church Mouse: a music box with dust in it. The spring is old and so is the
+# tune.
+#
+# for: lullabies, title screens, the last eight bars
+# tags: bell musicbox high lofi
+# keys: C5..C8
+# wheel: vibrato
+# play: 88 | E6:0.5 G6:0.5 C7:1 B6:0.5 G6:0.5 A6:1 | F6:0.5 A6:0.5 D7:1 C7:0.5 A6:0.5 G6:1 | E6:0.5 D6:0.5 C6:2
+
+# Oscillators
+circuit 2
+waveform 0
+osc2_wave 0
+osc2_pitch 24
+osc2_level 0.16
+osc3_wave 0
+osc3_pitch 12
+osc3_level 0.08
+noise_osc 0.12
+noise_mode 1
+noise_cutoff 3400
+noise_res 0.3
+spread 0.3
+spread_mode 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 700
+resonance 0
+key_track 0.9
+hpf 260
+filter_env 2
+filter_attack 0.001
+filter_decay 0.09
+filter_sustain 0.12
+filter_release 0.2
+vel_filter 1.4
+
+# Amplifier
+attack 0.001
+decay 1.3
+sustain 0
+release 0.9
+vel_amp 0.7
+volume 0.610
+octave 6
+
+# Effects
+reverb_wet 0.16
+tape_wow 0.3
+tape_flutter 0.2
+tape_age 0.35

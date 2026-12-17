@@ -1,0 +1,49 @@
+# Seashell: hold it to your ear. Waves that come and go about every eight
+# seconds.
+#
+# for: a floor of air under a quiet piece; one key is enough
+# tags: texture noise sea ambient
+# keys: C2..C5
+# wheel: a slow sway
+# play: 60 | C3:16
+
+# Oscillators
+circuit 2
+waveform 0
+osc1_level 0
+noise_osc 1
+noise_mode 0
+noise_cutoff 7000
+noise_res 0
+spread 0.8
+spread_mode 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 0.12
+lfo_filter 1.5
+
+# Filter
+cutoff 700
+resonance 0.1
+key_track 0.3
+hpf 90
+filter_sustain 0.5
+vel_filter 1.5
+
+# Amplifier
+attack 1.5
+decay 1
+sustain 1
+release 2.5
+vel_amp 0.6
+volume 1.000
+octave 3
+
+# Effects
+reverb_wet 0.3
+reverb_decay 0.7
+reverb_tone 6000
+comp_in 1
+comp_threshold 0
+comp_ratio 2
+comp_makeup 0.2

@@ -1,0 +1,6 @@
+bpm 116
+gate 0.92
+tail 3
+set reverb_wet=0.18 reverb_decay=0.45 volume=0.484
+track it patch=brass-tacks vel=0.8
+R:0.5 [E4 G4 B4]:0.25@1 R:0.25 R:0.5 [E4 G4 B4]:0.25@0.8 [E4 G4 B4]:0.25@0.9 R:2 | R:0.5 [D4 F#4 A4 C5]:0.25@1 R:0.75 [D4 F#4 A4 C5]:0.5@0.9 R:1 [E4 G4 B4 D5]:0.5@1 R:0.5

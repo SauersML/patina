@@ -1,0 +1,6 @@
+bpm 118
+gate 0.92
+tail 3
+set volume=0.576 noise=0 fuzz=0 spring=0 reverb_decay=0.4 reverb_wet=0.1 chorus_mode=0 chorus_rate=0.5 chorus_depth=0 tape_wow=0.08 tape_flutter=0.04 tape_drive=0.25 tape_age=0.15
+track it patch=fathom vel=0.8
+(E1:0.5 E2:0.5)x4 | (C1:0.5 C2:0.5)x4 | (G1:0.5 G2:0.5)x2 (D1:0.5 D2:0.5)x2 | (E1:0.5 E2:0.5)x3 E1:1

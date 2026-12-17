@@ -1,0 +1,50 @@
+# Glass Marbles: a ring-modulated chime over a plain sine. Pretty first, odd
+# second.
+#
+# for: single accents and slow broken chords
+# tags: bell ring glass decay
+# keys: C4..C6
+# wheel: vibrato
+# play: 72 | E5:1 B4:0.5 G5:0.5 D5:2 | C5:1 G4:0.5 E5:0.5 A4:2 | E5:0.5 F#5:0.5 B5:3
+
+# Oscillators
+circuit 2
+waveform 0
+osc2_wave 0
+osc2_pitch 21
+osc2_level 0
+osc3_wave 0
+osc3_level 0.8
+ring 0.4
+spread 0.6
+spread_mode 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 4.8
+
+# Filter
+cutoff 2400
+resonance 0
+key_track 0.4
+hpf 120
+filter_env 1.2
+filter_attack 0.001
+filter_decay 0.7
+filter_sustain 0
+filter_release 0.8
+vel_filter 1.8
+
+# Amplifier
+attack 0.002
+decay 3
+sustain 0
+release 2
+vel_amp 0.75
+volume 0.479
+octave 5
+
+# Effects
+reverb_wet 0.32
+reverb_decay 0.74
+reverb_tone 5500
+reverb_pre 0.02

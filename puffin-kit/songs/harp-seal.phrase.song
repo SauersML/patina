@@ -1,0 +1,6 @@
+bpm 84
+gate 0.92
+tail 3
+set reverb_wet=0.28 reverb_decay=0.7 reverb_tone=4800 volume=0.617
+track it patch=harp-seal vel=0.8
+C3:0.25 G3:0.25 C4:0.25 E4:0.25 G4:0.25 B4:0.25 D5:0.25 G5:0.25 E5:2 | A2:0.25 E3:0.25 A3:0.25 C4:0.25 E4:0.25 G4:0.25 B4:0.25 E5:0.25 C5:2 | F3:0.25 C4:0.25 A4:0.25 E5:2.25

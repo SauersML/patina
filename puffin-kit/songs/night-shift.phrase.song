@@ -1,0 +1,6 @@
+bpm 60
+gate 0.92
+tail 3
+set chorus_mode=1 chorus_depth=0.3 reverb_wet=0.36 reverb_decay=0.8 reverb_tone=3500 reverb_lowcut=90 volume=0.347
+track it patch=night-shift vel=0.8
+[D2 A2]:7 | [Bb1 F2]:5 | [C2 G2]:5

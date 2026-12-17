@@ -1,0 +1,43 @@
+# Harp Seal: soft plucks that ring into each other. Roll a chord and wait.
+#
+# for: glissandi, arpeggios with the pedal down
+# tags: pluck harp warm long
+# keys: C2..C7
+# wheel: vibrato
+# play: 84 | C3:0.25 G3:0.25 C4:0.25 E4:0.25 G4:0.25 B4:0.25 D5:0.25 G5:0.25 E5:2 | A2:0.25 E3:0.25 A3:0.25 C4:0.25 E4:0.25 G4:0.25 B4:0.25 E5:0.25 C5:2 | F3:0.25 C4:0.25 A4:0.25 E5:2.25
+
+# Oscillators
+circuit 1
+waveform 3
+mix_saw 0.25
+mix_tri 0.9
+spread 0.4
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 900
+resonance 0.15
+key_track 0.75
+hpf 60
+filter_env 1.7
+filter_attack 0.001
+filter_decay 0.35
+filter_sustain 0.1
+filter_release 0.6
+vel_filter 1.8
+
+# Amplifier
+attack 0.003
+decay 2.6
+sustain 0
+release 1.6
+vel_amp 0.7
+volume 0.617
+octave 4
+
+# Effects
+reverb_wet 0.28
+reverb_decay 0.7
+reverb_tone 4800

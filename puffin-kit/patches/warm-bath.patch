@@ -1,0 +1,54 @@
+# Warm Bath: the pad to start with. Two saws and a low triangle, lights
+# dimmed.
+#
+# for: chords that leave room for a voice
+# tags: pad warm analog soft
+# keys: C2..C6
+# wheel: vibrato
+# play: 72 | [Eb3 G3 Bb3 D4]:4 | [Eb3 Ab3 C4]:4 | [F3 Ab3 C4 Eb4]:4 | [D3 F3 G3 C4]:2 [D3 F3 G3 B3]:2
+
+# Oscillators
+circuit 0
+waveform 2
+osc2_wave 2
+osc2_level 0.85
+osc3_wave 3
+osc3_pitch -12
+osc3_level 0.3
+detune 5
+spread 0.6
+
+# LFO (the wheel uses its rate)
+lfo_rate 4.8
+
+# Filter
+cutoff 720
+resonance 0.2
+key_track 0.65
+drive 1.3
+saturation 0.4
+hpf 70
+filter_env 1
+filter_attack 0.7
+filter_decay 2
+filter_sustain 0.6
+filter_release 1.5
+vel_filter 1.6
+
+# Amplifier
+attack 0.3
+decay 1
+sustain 0.95
+release 1.4
+vel_amp 0.6
+volume 0.309
+octave 3
+
+# Effects
+chorus_mode 1
+chorus_rate 0.4
+chorus_depth 0.35
+reverb_wet 0.26
+reverb_decay 0.65
+reverb_tone 4200
+tape_drive 0.12

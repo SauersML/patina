@@ -1,0 +1,6 @@
+bpm 96
+gate 0.92
+tail 3
+set volume=0.44 noise=0 fuzz=0 spring=0 reverb_decay=0.5 reverb_wet=0 chorus_mode=0 chorus_rate=0.5 chorus_depth=0 tape_wow=0 tape_flutter=0 tape_drive=0 tape_age=0
+track it patch=nc-pluck vel=0.8
+G5:0.5 D5:0.5 B5:0.5 E5:0.5 A5:0.5 D5:0.5 F#5:0.5 B4:0.5 | G5:0.5 D5:0.5 D6:0.5 E5:0.5 C6:0.5 B5:0.5 G5:0.5 D5:0.5 | E6:2

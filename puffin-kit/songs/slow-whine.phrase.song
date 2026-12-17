@@ -1,0 +1,6 @@
+bpm 90
+gate 1
+tail 3
+set reverb_wet=0.14 volume=0.495
+track it patch=slow-whine vel=0.8
+E6:1 D6:0.5 C6:0.5 A5:2 | C6:0.5 D6:0.5 E6:1 G6:1 E6:1 | D6:1 C6:0.5 A5:0.5 G5:1 A5:1 | A5:2

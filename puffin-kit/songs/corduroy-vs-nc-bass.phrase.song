@@ -1,0 +1,6 @@
+bpm 98
+gate 0.92
+tail 3
+set volume=0.62 noise=0 fuzz=0 spring=0 reverb_decay=0.5 reverb_wet=0 chorus_mode=0 chorus_rate=0.5 chorus_depth=0 tape_wow=0 tape_flutter=0 tape_drive=0 tape_age=0
+track it patch=nc-bass vel=0.8
+E1:0.75 E1:0.25@0.4 R:0.5 G1:0.25 A1:0.25 B1:0.5 R:0.25 D2:0.25 B1:0.5 A1:0.5 | E1:0.75 E1:0.25@0.4 R:0.5 E2:0.5 D2:0.25 B1:0.25@0.5 A1:0.5 G1:0.5 F#1:0.5 | E1:1.5

@@ -1,0 +1,6 @@
+bpm 92
+gate 0.92
+tail 3
+set volume=0.331 noise=0 fuzz=0 spring=0 reverb_decay=0.7 reverb_wet=0.35 chorus_mode=2 chorus_rate=0.5 chorus_depth=0.4 tape_wow=0.1 tape_flutter=0.05 tape_drive=0.1 tape_age=0.15 reverb_pre=0.02
+track it patch=glasswing vel=0.8
+[E4 G4 B4]:4 | [E4 A4 C5]:4 | [D4 F#4 A4]:2 [F#4 A4 D5]:2 | [E4 G4 B4 E5]:4

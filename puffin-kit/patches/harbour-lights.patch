@@ -1,0 +1,55 @@
+# Harbour Lights: a dub chord. Hit it once and let the echo do the work.
+#
+# for: minor chords, one every bar or two
+# tags: pluck chord dub echo dark
+# keys: C3..C5
+# wheel: vibrato
+# play: 120 | R:0.75 [A3 C4 E4 G4]:0.25 R:3 | R:0.75 [A3 C4 E4 G4]:0.25 R:1.25 [G3 B3 D4 F4]:0.25 R:1.5 | R:0.75 [F3 A3 C4 E4]:0.25 R:3 | R:4
+
+# Oscillators
+circuit 0
+waveform 2
+osc2_wave 1
+osc2_level 0.6
+detune 6
+spread 0.6
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 520
+resonance 1
+key_track 0.5
+drive 1.5
+saturation 0.6
+hpf 170
+filter_env 1.8
+filter_attack 0.003
+filter_decay 0.2
+filter_sustain 0
+filter_release 0.15
+vel_filter 1.8
+
+# Amplifier
+attack 0.003
+decay 0.35
+sustain 0
+release 0.18
+vel_amp 0.5
+volume 1.000
+octave 4
+
+# Effects
+echo 0.5
+echo_time 0.375
+echo_feedback 0.62
+echo_tone 1700
+echo_pingpong 0.7
+reverb_wet 0.3
+reverb_decay 0.75
+reverb_tone 3000
+comp_in 1
+comp_threshold 0
+comp_ratio 2
+comp_makeup 3.3

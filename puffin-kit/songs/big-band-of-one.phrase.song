@@ -1,0 +1,6 @@
+bpm 96
+gate 0.92
+tail 3
+set chorus_mode=1 chorus_depth=0.2 reverb_wet=0.2 reverb_decay=0.55 volume=0.263
+track it patch=big-band-of-one vel=0.8
+[Bb3 D4 F4]:0.75@0.8 [C4 Eb4 G4]:0.25@0.7 [D4 F4 Bb4]:2@0.95 R:1 | [Eb4 G4 Bb4]:1@0.7 [D4 F4 Bb4]:1@0.75 [C4 Eb4 A4]:2@0.85 | [Bb3 D4 F4 Bb4]:3@1

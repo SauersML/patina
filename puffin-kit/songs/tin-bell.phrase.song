@@ -1,0 +1,6 @@
+bpm 100
+gate 0.92
+tail 3
+set reverb_wet=0.24 reverb_decay=0.7 volume=0.550
+track it patch=tin-bell vel=0.8
+G4:1 D5:1 B4:1 G5:1 | E5:1 C5:1 D5:2 | G4:0.5 B4:0.5 D5:0.5 G5:2.5

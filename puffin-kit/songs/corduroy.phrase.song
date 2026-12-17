@@ -1,0 +1,6 @@
+bpm 98
+gate 0.92
+tail 3
+set tape_drive=0.2 reverb_wet=0 volume=1.000 comp_in=1 comp_threshold=0 comp_ratio=2 comp_makeup=0.9
+track it patch=corduroy vel=0.8
+E1:0.75 E1:0.25@0.4 R:0.5 G1:0.25 A1:0.25 B1:0.5 R:0.25 D2:0.25 B1:0.5 A1:0.5 | E1:0.75 E1:0.25@0.4 R:0.5 E2:0.5 D2:0.25 B1:0.25@0.5 A1:0.5 G1:0.5 F#1:0.5 | E1:1.5

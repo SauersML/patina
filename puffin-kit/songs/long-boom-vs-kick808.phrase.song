@@ -1,0 +1,6 @@
+bpm 70
+gate 0.92
+tail 3
+set  reverb_wet=0
+track it patch=kick808 vel=0.8
+F1:2.5 F1:0.5 F1:1 | Db1:3 Eb1:1 | F1:1.5 C2:0.5 F1:2 | Ab1:2 Eb1:2

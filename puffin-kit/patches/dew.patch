@@ -1,0 +1,53 @@
+# Dew: a small round pluck with air around it. Stays sweet to the top of the
+# keyboard.
+#
+# for: high patterns behind a voice, ambient sketches
+# tags: pluck soft clean high
+# keys: C4..C7
+# wheel: vibrato
+# play: 96 | G5:0.5 D5:0.5 B5:0.5 E5:0.5 A5:0.5 D5:0.5 F#5:0.5 B4:0.5 | G5:0.5 D5:0.5 D6:0.5 E5:0.5 C6:0.5 B5:0.5 G5:0.5 D5:0.5 | E6:2
+
+# Oscillators
+circuit 2
+waveform 0
+osc2_wave 3
+osc2_level 0.35
+osc3_wave 0
+osc3_pitch 12
+osc3_level 0.2
+spread 0.5
+spread_mode 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 900
+resonance 0.2
+key_track 0.8
+hpf 140
+filter_env 1.8
+filter_attack 0.001
+filter_decay 0.12
+filter_sustain 0.15
+filter_release 0.3
+vel_filter 1.8
+
+# Amplifier
+attack 0.002
+decay 0.9
+sustain 0
+release 0.6
+vel_amp 0.75
+volume 0.841
+octave 5
+
+# Effects
+echo 0.16
+echo_time 0.469
+echo_feedback 0.35
+echo_tone 2600
+echo_pingpong 1
+reverb_wet 0.26
+reverb_decay 0.65
+reverb_tone 5000

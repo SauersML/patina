@@ -1,0 +1,6 @@
+bpm 66
+gate 0.92
+tail 3
+set noise_osc=0.22 noise_mode=1 noise_cutoff=2600 noise_res=0.45 reverb_wet=0.4 reverb_decay=0.78 reverb_tone=5200 volume=0.285
+track it patch=breath-on-glass vel=0.8
+[D5 A5]:4 | [B4 F#5 D6]:4 | [G4 D5 B5]:4 | [A4 E5 C#6]:4

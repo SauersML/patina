@@ -1,0 +1,6 @@
+bpm 84
+gate 0.92
+tail 3
+set reverb_wet=0.22 reverb_decay=0.55 reverb_tone=4500 reverb_pre=0.045 tape_wow=0.03 tape_drive=0.22 volume=0.421
+track it patch=lantern vel=0.8
+G4:1 C5:0.5 D5:0.5 Eb5:2 | F5:1 Eb5:0.5 D5:0.5 C5:1 G5:1 | Ab5:1.5 G5:0.5 F5:1 D5:1 | Eb5:3

@@ -1,0 +1,6 @@
+bpm 112
+gate 0.92
+tail 3
+set reverb_wet=0 volume=0.933
+track it patch=late-bus vel=0.8
+C2:0.5 C2:0.25 C1:0.25 R:0.5 C2:0.5 Eb2:0.5 C2:0.25 Bb1:0.25 G1:0.5 Bb1:0.5 | Ab1:0.5 Ab1:0.25 Ab2:0.25 R:0.5 Ab1:0.5 G1:0.5 G1:0.25 G2:0.25 B1:0.5 D2:0.5 | C2:1

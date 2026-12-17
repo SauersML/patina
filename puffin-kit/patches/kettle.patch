@@ -1,0 +1,59 @@
+# Kettle: a riser that plays itself. Hold a key for four seconds and get out
+# of the way.
+#
+# for: the bars before a drop
+# tags: riser noise build long
+# keys: C3..C5
+# wheel: vibrato
+# play: 120 | A3:8 | R:2
+
+# Oscillators
+circuit 2
+waveform 2
+osc1_level 0.5
+supersaw 1
+supersaw_detune 0.4
+supersaw_mix 0.7
+noise_osc 0.55
+noise_mode 2
+noise_cutoff 900
+noise_res 0.1
+spread 0.7
+spread_mode 1
+
+# Drive and pitch envelope
+pitch_env -24
+pitch_env_time 4
+pitch_env_curve -0.15
+
+# LFO (the wheel uses its rate)
+lfo_rate 6
+
+# Filter
+cutoff 160
+resonance 0.9
+key_track 0
+hpf 150
+filter_env 5
+filter_attack 4.2
+filter_decay 1
+filter_sustain 1
+filter_release 0.5
+vel_filter 0.5
+
+# Amplifier
+attack 2.5
+decay 0.5
+sustain 1
+release 0.35
+vel_amp 0.4
+volume 0.367
+octave 4
+
+# Effects
+echo 0.12
+echo_time 0.375
+echo_feedback 0.4
+reverb_wet 0.3
+reverb_decay 0.75
+reverb_tone 7000

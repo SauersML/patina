@@ -1,0 +1,6 @@
+bpm 58
+gate 0.92
+tail 3
+set volume=0.35 noise=0 fuzz=0 spring=0.2 reverb_decay=0.92 reverb_wet=0.65 chorus_mode=3 chorus_rate=0.3 chorus_depth=0.35 tape_wow=0.06 tape_flutter=0.02 tape_drive=0.08 tape_age=0.12
+track it patch=glass-anemone vel=0.8
+E6:4 | B5:2 F#6:2 | [C5 G5 E6]:4 | [D5 A5 F#6]:6

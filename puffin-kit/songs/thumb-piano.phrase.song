@@ -1,0 +1,6 @@
+bpm 104
+gate 0.92
+tail 3
+set noise_osc=0.3 noise_mode=1 noise_cutoff=900 noise_res=0.35 reverb_wet=0.12 reverb_decay=0.4 volume=0.912
+track it patch=thumb-piano vel=0.8
+C5:0.5 G4:0.5 E5:0.5 G4:0.5 D5:0.5 A4:0.5 E5:0.5 G5:0.5 | C5:0.5 G4:0.5 F5:0.5 A4:0.5 E5:0.5 D5:0.5 C5:0.5 G4:0.5 | C5:2

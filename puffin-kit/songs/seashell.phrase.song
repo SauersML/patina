@@ -1,0 +1,6 @@
+bpm 60
+gate 0.92
+tail 3
+set noise_osc=1 noise_mode=0 noise_cutoff=7000 noise_res=0 reverb_wet=0.3 reverb_decay=0.7 reverb_tone=6000 volume=1.000 comp_in=1 comp_threshold=0 comp_ratio=2 comp_makeup=0.2
+track it patch=seashell vel=0.8
+C3:16

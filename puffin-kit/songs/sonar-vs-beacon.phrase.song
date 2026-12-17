@@ -1,0 +1,6 @@
+bpm 60
+gate 0.92
+tail 3
+set  reverb_wet=0
+track it patch=beacon vel=0.8
+A5:3 | E5:3 | A5:2
