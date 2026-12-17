@@ -7,9 +7,12 @@
 // sound.
 //
 // The song's file belongs to one more House, called `file`, in the program that
-// opened the song first. So whoever writes in the file with an editor is one
-// of the others too, and the window is as much a guest as somebody far away.
+// keeps the song's door (door.rs). So whoever writes in the file with an editor
+// is one of the others too, and the window is as much a guest as somebody far
+// away. If that program goes, one of the guests has door and file from then on,
+// and what the song is the new `file` hears from there.
 
+use super::door::{Door, Knock};
 use super::sheet::Sheet;
 use super::{called, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
@@ -18,7 +21,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -28,10 +31,17 @@ const LOOK_EVERY: Duration = Duration::from_millis(40);
 const STEP: Duration = Duration::from_millis(8);
 /// How long somebody who leaves waits until the others have heard everything.
 const LAST: Duration = Duration::from_secs(1);
-/// And how long somebody who comes waits for the song.
+/// How long somebody who comes waits for the song.
 const COMES: Duration = Duration::from_secs(5);
-/// What the one that has the file is called.
+/// If the file says something that nobody has said, how long to wait for a guest
+/// who knows about it. (The one that had the file may have gone just then.)
+const KNOWS_MORE: Duration = Duration::from_millis(400);
+/// If there is only a file at both ends of a cable, how long the second waits
+/// for the first.
+const YOU_FIRST: Duration = Duration::from_secs(2);
+/// What the one that has the file is called, and one with a cable.
 const FILE: &str = "file";
+const CABLE: &str = "cable";
 /// Who doesn't say a name gets one of these.
 const ANIMALS: [&str; 24] = [
     "otter", "heron", "vole", "lynx", "newt", "finch", "stoat", "moth", "ibex", "crane", "tapir", "gecko", "quail",
@@ -45,12 +55,22 @@ pub struct House(Arc<Roof>);
 struct Roof {
     inner: Arc<Inner>,
     thread: Option<JoinHandle<()>>,
-    /// The one that has the file, if it's in this program. It goes after us.
-    keeper: Option<House>,
+    /// The one that has the file is in somebody else's place.
+    place: Option<Arc<Place>>,
+}
+
+/// At the song's door on this machine, before it or behind it.
+#[derive(Default)]
+struct Place {
+    door: OnceLock<Door>,
+    /// The one that has the file, if the door is ours.
+    keeper: Mutex<Option<House>>,
 }
 
 /// What somebody wants to know when there is something new.
 pub struct News {
+    /// My own name.
+    pub me: String,
     pub version: usize,
     pub text: String,
     /// Since the version that was asked about. The places are in `text`.
@@ -59,9 +79,12 @@ pub struct News {
     pub aside: Vec<Aside>,
     /// Everyone else who has the song open.
     pub here: Vec<String>,
-    /// What somebody wrote in the file can't be read, with line and reason. Nobody
-    /// has heard of it, and nothing new is written there until it can.
+    /// What somebody wrote in the file (my own, if I have one) can't be read, with
+    /// line and reason. Nobody has heard of it, and nothing new is written there
+    /// until it can.
     pub broken: Option<String>,
+    /// Why the song isn't in its file now, or the others don't hear me.
+    pub trouble: Option<String>,
 }
 
 struct Inner {
@@ -75,69 +98,233 @@ struct Room {
     song: Song,
     /// To everyone there is a link to, what they should hear.
     ways: Vec<(usize, Sender<String>)>,
+    /// There is a file of one's own.
+    own: bool,
     broken: Option<String>,
+    trouble: Option<String>,
+    /// The way to the one that has the file.
+    home: Option<usize>,
+    /// This is one with a cable, the way there, and why it ended.
+    far: bool,
+    cable: Option<usize>,
+    ended: Option<String>,
+}
+
+/// Who is at the other end.
+enum Is {
+    Home,
+    Guest,
+    Cable,
 }
 
 /// What reaches the thread.
 enum Word {
     Heard(usize, String),
     Gone(usize),
+    /// Have a file of one's own there, and say whether it is.
+    Own(PathBuf, SyncSender<Result<(), String>>),
     Over,
+}
+
+/// Where a House writes the song down.
+enum Paper {
+    Nowhere,
+    /// In the song's own file, once it's clear what the song is.
+    Its(Beginning),
+    /// In one's own file, once the song has come.
+    Own(PathBuf),
+    Open(Sheet),
+}
+
+/// What the one that has just got the file knows about the song.
+struct Beginning {
+    /// Whose place it is.
+    guest: Weak<Inner>,
+    since: Instant,
+    /// What the file says, if the guest's song has said it.
+    old: Option<String>,
+    /// When the other end of the guest's cable was first heard.
+    spoke: Option<Instant>,
 }
 
 impl House {
     /// Open the song at this path together with everyone who has it open.
     /// Without a name one is an animal.
     pub fn open(song: &Path, name: Option<&str>) -> Result<House, String> {
-        let keeper = Self::keep(song)?;
-        let house = Self::start(Song::join(&name_for(name)), None, Some(keeper.clone()));
-        let ((their_ear, mouth), (ear, their_mouth)) = (tube(), tube());
-        let window = Arc::downgrade(&house.0.inner);
-        keeper.on_news(move || window.upgrade().into_iter().for_each(|inner| inner.ring()));
-        keeper.meet(their_ear, their_mouth);
-        house.meet(ear, mouth);
-        house.wait_for_the_song()?;
-        Ok(house)
+        std::fs::metadata(song).map_err(|e| format!("{}: {e}", song.display()))?;
+        Self::enter(song, name, COMES)
     }
 
-    /// The one that has the file.
-    fn keep(path: &Path) -> Result<House, String> {
-        let (sheet, text) = Sheet::open(path)?;
-        let song = Song::open(&new_name(FILE), &text).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(Self::start(song, Some((sheet, path.to_path_buf())), None))
+    /// The same with a file of one's own beside the song's: `x.lark.song`. What
+    /// is saved there the others hear, and what they do is written there. A song
+    /// that isn't here yet may still come through a cable.
+    pub fn join(song: &Path, name: Option<&str>, patience: Duration) -> Result<(House, PathBuf), String> {
+        let house = Self::enter(song, name, patience)?;
+        let own = song.with_extension(format!("{}.song", called(&house.name())));
+        let (to_us, answer) = sync_channel(1);
+        let _ = house.0.inner.post.send(Word::Own(own.clone(), to_us));
+        answer.recv().map_err(|_| "the song is closed".to_string())??;
+        Ok((house, own))
     }
 
-    fn start(song: Song, file: Option<(Sheet, PathBuf)>, keeper: Option<House>) -> House {
-        let (post, words) = sync_channel(256);
-        let version = AtomicUsize::new(song.version());
-        let room = Mutex::new(Room { song, ways: Vec::new(), broken: None });
-        let inner = Arc::new(Inner { version, room, post, bells: Mutex::new(Vec::new()) });
-        let (sheet, folder) = match file {
-            Some((sheet, path)) => (Some(sheet), path.parent().map(Path::to_path_buf)),
-            None => (None, None),
-        };
-        let host = Host { inner: Arc::clone(&inner), words, sheet, folder, hand: None, owed: None, portion: 10 };
-        let thread = std::thread::spawn(move || host.run());
-        House(Arc::new(Roof { inner, thread: Some(thread), keeper }))
-    }
-
-    fn wait_for_the_song(&self) -> Result<(), String> {
+    /// The same for somebody at the other end of a cable: what they say comes from
+    /// `ear`, and what they should hear goes to `mouth`. A song that isn't here
+    /// comes from there.
+    pub fn cable(
+        song: &Path,
+        ear: impl Read + Send + 'static,
+        mouth: impl Write + Send + 'static,
+    ) -> Result<House, String> {
+        let house = Self::guest(song, CABLE)?;
+        house.0.inner.room.lock().far = true;
+        house.go_in(song)?;
+        // (what we have goes into the first line, so first we have to have it)
         let since = Instant::now();
-        while self.version() == 0 {
+        while !house.is_in() {
             if since.elapsed() > COMES {
-                return Err("nobody has told me the song".to_string());
+                return Err(format!("{}: whoever has it open doesn't answer", song.display()));
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+        house.0.inner.meet(ear, mouth, Is::Cable);
+        Ok(house)
+    }
+
+    fn enter(song: &Path, name: Option<&str>, patience: Duration) -> Result<House, String> {
+        loop {
+            let house = Self::guest(song, name.unwrap_or_else(any_animal))?;
+            house.go_in(song)?;
+            house.wait_for_the_song(song, patience)?;
+            // (who else is here is said right after the song)
+            std::thread::sleep(LOOK_EVERY);
+            let me = house.name();
+            if !house.news(0).here.iter().any(|who| called(who) == called(&me)) {
+                return Ok(house);
+            }
+            if name.is_some() {
+                return Err(format!("somebody here is called {} already", called(&me)));
+            }
+        }
+    }
+
+    fn guest(song: &Path, name: &str) -> Result<House, String> {
+        if !song.extension().is_some_and(|e| e.eq_ignore_ascii_case("song")) {
+            return Err(format!("{}: only a .song has a text that several can change", song.display()));
+        }
+        Ok(Self::start(Song::join(&new_name(name)), song, Paper::Nowhere, Some(Arc::default())))
+    }
+
+    /// To the others who have the song open on this machine. If nobody has, door
+    /// and file are ours.
+    fn go_in(&self, song: &Path) -> Result<(), String> {
+        let Some(place) = &self.0.place else { return Ok(()) };
+        let (guest, there, path) = (Arc::downgrade(&self.0.inner), Arc::downgrade(place), song.to_path_buf());
+        let door = Door::at(song, move |knock| {
+            let (Some(guest), Some(place)) = (guest.upgrade(), there.upgrade()) else { return };
+            match knock {
+                Knock::Mine => {
+                    let keeper = House::keep(&path, &guest);
+                    *place.keeper.lock() = Some(keeper);
+                }
+                Knock::Came(ear, mouth) => match &*place.keeper.lock() {
+                    Some(keeper) => keeper.0.inner.meet(ear, mouth, Is::Guest),
+                    None => guest.meet(ear, mouth, Is::Home),
+                },
+            }
+        })?;
+        let _ = place.door.set(door);
         Ok(())
     }
 
-    /// There is somebody else: what they say comes from `ear`, and what they
-    /// should hear goes to `mouth`, line by line. It ends when either does.
-    /// When we are done with them, `mouth` is dropped, and that has to end `ear`
-    /// on the other side.
-    pub fn meet(&self, ear: impl Read + Send + 'static, mouth: impl Write + Send + 'static) {
-        self.0.inner.meet(ear, mouth);
+    /// Have I heard what those here have, or is there nobody?
+    fn is_in(&self) -> bool {
+        let first = self.0.place.as_ref().is_some_and(|place| place.keeper.lock().is_some());
+        first || self.0.inner.room.lock().song.is_told()
+    }
+
+    /// The one that has the file, with its first guest.
+    fn keep(path: &Path, guest: &Arc<Inner>) -> House {
+        let said = |text: &String| guest.room.lock().song.has_said(text);
+        let old = std::fs::read_to_string(path).ok().filter(said);
+        let beginning = Beginning { guest: Arc::downgrade(guest), since: Instant::now(), old, spoke: None };
+        let house = Self::start(Song::join(&new_name(FILE)), path, Paper::Its(beginning), None);
+        let bell = Arc::downgrade(guest);
+        house.on_news(move || bell.upgrade().into_iter().for_each(|guest| guest.ring()));
+        let ((their_ear, mouth), (ear, their_mouth)) = (tube(), tube());
+        guest.meet(ear, mouth, Is::Home);
+        house.0.inner.meet(their_ear, their_mouth, Is::Guest);
+        house
+    }
+
+    fn start(song: Song, path: &Path, paper: Paper, place: Option<Arc<Place>>) -> House {
+        let (post, words) = sync_channel(256);
+        let room = Room {
+            song,
+            ways: Vec::new(),
+            own: false,
+            broken: None,
+            trouble: None,
+            home: None,
+            far: false,
+            cable: None,
+            ended: None,
+        };
+        let (version, room) = (AtomicUsize::new(0), Mutex::new(room));
+        let inner = Arc::new(Inner { version, room, post, bells: Mutex::new(Vec::new()) });
+        let host = Host {
+            inner: Arc::clone(&inner),
+            place: place.clone(),
+            words,
+            song: path.to_path_buf(),
+            paper,
+            has_song: false,
+            hand: None,
+            owed: None,
+            portion: 10,
+        };
+        let thread = std::thread::spawn(move || host.run());
+        House(Arc::new(Roof { inner, thread: Some(thread), place }))
+    }
+
+    fn wait_for_the_song(&self, song: &Path, patience: Duration) -> Result<(), String> {
+        let since = Instant::now();
+        loop {
+            if let Some(why) = self.trouble() {
+                return Err(why);
+            }
+            let room = self.0.inner.room.lock();
+            if room.song.version() > 0 && room.song.is_told() {
+                return Ok(());
+            }
+            drop(room);
+            if since.elapsed() > patience {
+                let why = if song.exists() { "nobody tells me the song" } else { "there is no such song yet" };
+                return Err(format!("{}: {why}", song.display()));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Ask the one that has the file, if it's here.
+    fn keeper<T>(&self, what: impl FnOnce(&Room) -> Option<T>) -> Option<T> {
+        let keeper = self.0.place.as_ref()?.keeper.lock();
+        let room = keeper.as_ref()?.0.inner.room.lock();
+        what(&room)
+    }
+
+    /// See `News::trouble`.
+    pub fn trouble(&self) -> Option<String> {
+        let own = self.0.inner.room.lock().trouble.clone();
+        own.or_else(|| self.keeper(|room| room.trouble.clone()))
+    }
+
+    /// Why the cable ended, once it has. Empty: they left.
+    pub fn ended(&self) -> Option<String> {
+        self.0.inner.room.lock().ended.clone()
+    }
+
+    pub fn name(&self) -> String {
+        self.0.inner.room.lock().song.me().to_string()
     }
 
     /// Goes up with every change. Quick enough to be asked in every frame.
@@ -153,15 +340,24 @@ impl House {
 
     /// What is new since this version (0: everything).
     pub fn news(&self, since: usize) -> News {
+        let mut trouble = self.trouble();
+        let mut broken = self.keeper(|room| room.broken.clone());
         let room = self.0.inner.room.lock();
+        if room.own {
+            let theirs = broken.take().map(|why| format!("nothing is written in the song's own file: {why}"));
+            trouble = trouble.or(theirs);
+        }
         let song = &room.song;
+        let is_somebody = |who: &String| ![FILE, CABLE].contains(&called(who));
         News {
+            me: song.me().to_string(),
             version: song.version(),
             text: song.text().to_string(),
             changes: song.changes(since),
             aside: song.aside(),
-            here: song.here().into_iter().filter(|who| called(who) != FILE).collect(),
-            broken: room.broken.clone().or_else(|| self.0.keeper.as_ref()?.0.inner.room.lock().broken.clone()),
+            here: song.here().into_iter().filter(is_somebody).collect(),
+            broken: room.broken.clone().or(broken),
+            trouble,
         }
     }
 
@@ -187,12 +383,18 @@ impl House {
     }
 }
 
+/// First nobody else comes in, then the guest goes, then the one that has the
+/// file, and last the door is somebody else's.
 impl Drop for Roof {
     fn drop(&mut self) {
+        let door = self.place.as_ref().and_then(|place| place.door.get());
+        door.into_iter().for_each(Door::close);
         let _ = self.inner.post.send(Word::Over);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        let keeper = self.place.as_ref().and_then(|place| place.keeper.lock().take());
+        drop(keeper);
     }
 }
 
@@ -201,20 +403,40 @@ impl Inner {
     fn act<T>(&self, what: impl FnOnce(&mut Song) -> T) -> T {
         let mut room = self.room.lock();
         let done = what(&mut room.song);
-        room.send();
-        self.version.store(room.song.version(), Ordering::Release);
+        self.send(&mut room);
         done
     }
 
-    fn meet(&self, ear: impl Read + Send + 'static, mouth: impl Write + Send + 'static) {
+    /// Everyone hears what they should hear next. Who has said goodbye, or
+    /// something that isn't so, hears nothing more.
+    fn send(&self, room: &mut Room) {
+        let Room { song, ways, .. } = room;
+        for (link, way) in ways.iter() {
+            let lines = song.lines(*link);
+            if !lines.is_empty() {
+                let _ = way.send(lines.join("\n") + "\n");
+            }
+        }
+        ways.retain(|(link, _)| song.is_linked(*link));
+        self.version.store(song.version(), Ordering::Release);
+    }
+
+    /// There is somebody else: what they say comes from `ear`, and what they
+    /// should hear goes to `mouth`, line by line. It ends when either does. When
+    /// we are done with them, `mouth` is dropped, and that has to end `ear` on the
+    /// other side.
+    fn meet(&self, ear: impl Read + Send + 'static, mouth: impl Write + Send + 'static, is: Is) {
         let (to_them, lines) = channel();
-        let link = {
-            let mut room = self.room.lock();
-            let link = room.song.connect();
-            room.ways.push((link, to_them));
-            room.send();
-            link
-        };
+        let mut room = self.room.lock();
+        let link = room.song.connect();
+        room.ways.push((link, to_them));
+        match is {
+            Is::Home => room.home = Some(link),
+            Is::Cable => room.cable = Some(link),
+            Is::Guest => {}
+        }
+        self.send(&mut room);
+        drop(room);
         let post = self.post.clone();
         std::thread::spawn(move || speak(lines, mouth));
         std::thread::spawn(move || listen(ear, link, post));
@@ -225,28 +447,16 @@ impl Inner {
     }
 }
 
-impl Room {
-    /// Everyone hears what they should hear next. Who has said goodbye, or
-    /// something that isn't so, hears nothing more.
-    fn send(&mut self) {
-        let Self { song, ways, .. } = self;
-        for (link, way) in ways.iter() {
-            let lines = song.lines(*link);
-            if !lines.is_empty() {
-                let _ = way.send(lines.join("\n") + "\n");
-            }
-        }
-        ways.retain(|(link, _)| song.is_linked(*link));
-    }
-}
-
 /// The House's own thread, and what only that needs.
 struct Host {
     inner: Arc<Inner>,
+    place: Option<Arc<Place>>,
     words: Receiver<Word>,
-    sheet: Option<Sheet>,
-    folder: Option<PathBuf>,
-    /// The file as it was read last, so that its recordings needn't be opened
+    song: PathBuf,
+    paper: Paper,
+    /// The door knows that we could have the file next.
+    has_song: bool,
+    /// The song as it was read last, so that its recordings needn't be opened
     /// again.
     hand: Option<Hand>,
     /// What still has to go into the file.
@@ -279,11 +489,12 @@ impl Host {
         let (link, mut lines) = match word {
             Word::Heard(link, line) => (link, line),
             Word::Gone(link) => {
-                let mut room = self.inner.room.lock();
-                room.song.leave(link);
-                room.send();
-                drop(room);
-                self.inner.ring();
+                self.has_gone(link);
+                return None;
+            }
+            Word::Own(path, answer) => {
+                self.paper = Paper::Own(path);
+                let _ = answer.send(self.write_down());
                 return None;
             }
             Word::Over => return Some(Word::Over),
@@ -301,10 +512,23 @@ impl Host {
         }
         let since = Instant::now();
         let mut room = self.inner.room.lock();
-        // (refused: the link is gone then, and `send` lets go of them)
-        let _ = room.song.hear(link, &lines);
-        room.send();
-        self.inner.version.store(room.song.version(), Ordering::Release);
+        let (home, cable) = (room.home == Some(link), room.cable == Some(link));
+        let heard = room.song.hear(link, &lines);
+        match heard {
+            Err(Refused::OtherSong) if room.far => {
+                let name = self.song.file_name().unwrap_or_default().to_string_lossy();
+                let why = format!("both sides have a {name}, and they are two songs. Give one of them another name");
+                room.ended = Some(why);
+            }
+            Err(why) if cable => room.ended = Some(why.to_string()),
+            Err(why) if home => {
+                (room.home, room.trouble) = (None, Some(format!("I can't get to the song's file: {why}")));
+            }
+            Ok(()) if home => room.trouble = None,
+            Ok(()) if cable && !room.song.is_linked(link) => room.ended = Some(String::new()),
+            _ => {}
+        }
+        self.inner.send(&mut room);
         drop(room);
         match since.elapsed() {
             took if took > STEP => self.portion = (self.portion / 2).max(1),
@@ -315,9 +539,30 @@ impl Host {
         next
     }
 
+    /// Nothing more comes from there. (If that was the way to the file, the door
+    /// finds another.)
+    fn has_gone(&mut self, link: usize) {
+        let mut room = self.inner.room.lock();
+        room.song.leave(link);
+        self.inner.send(&mut room);
+        if room.home == Some(link) {
+            room.home = None;
+        }
+        if room.cable == Some(link) && room.ended.is_none() {
+            room.ended = Some(String::new());
+        }
+        drop(room);
+        self.inner.ring();
+    }
+
     /// Has somebody written in the file, and does something new have to go there?
     fn look(&mut self) {
-        let Some(sheet) = &mut self.sheet else { return };
+        self.tell_the_door();
+        if matches!(self.paper, Paper::Its(_) | Paper::Own(_)) {
+            let done = self.write_down();
+            self.trouble(done.err());
+        }
+        let Paper::Open(sheet) = &mut self.paper else { return };
         if let Some(text) = sheet.look() {
             let text = text.and_then(|text| self.can_be_read(&text).map(|()| text));
             let mut room = self.inner.room.lock();
@@ -325,33 +570,116 @@ impl Host {
                 Ok(text) => room.song.outside(&text).err().map(|refused| refused.to_string()),
                 Err(why) => Some(why),
             };
-            room.send();
-            self.inner.version.store(room.song.version(), Ordering::Release);
+            self.inner.send(&mut room);
             drop(room);
             self.inner.ring();
         }
-        let Some(sheet) = self.sheet.as_mut().filter(|sheet| !sheet.is_unclear()) else { return };
+        let Paper::Open(sheet) = &mut self.paper else { return };
         let mut room = self.inner.room.lock();
-        if room.broken.is_some() {
+        if sheet.is_unclear() || room.broken.is_some() {
             return;
         }
         if let Some(text) = room.song.save() {
             self.owed = Some(text.to_string());
         }
         drop(room);
+        let Some(text) = &self.owed else { return };
         // (what can't be written now is tried again at the next look)
-        if self.owed.as_ref().is_some_and(|text| sheet.write(text) == Ok(true)) {
+        let done = sheet.write(text);
+        if done == Ok(true) {
             self.owed = None;
         }
+        self.trouble(done.err());
+    }
+
+    /// If the one that has the file goes, we can be next.
+    fn tell_the_door(&mut self) {
+        let door = self.place.as_ref().and_then(|place| place.door.get());
+        if let Some(door) = door.filter(|_| !self.has_song) {
+            let room = self.inner.room.lock();
+            self.has_song = room.song.version() > 0 && room.song.is_told();
+            drop(room);
+            if self.has_song {
+                door.have_song();
+            }
+        }
+    }
+
+    /// Something is wrong with the file, or no longer.
+    fn trouble(&self, why: Option<String>) {
+        let mut room = self.inner.room.lock();
+        // (whether the way there is all right only `heed` knows)
+        let away = self.place.is_some() && room.home.is_none();
+        if room.trouble != why && !(why.is_none() && away) {
+            room.trouble = why;
+            drop(room);
+            self.inner.ring();
+        }
+    }
+
+    /// Once the song has come, put it on paper. Or nobody has it, and it's what the
+    /// file says.
+    fn write_down(&mut self) -> Result<(), String> {
+        let others = self.inner.room.lock().ways.len() > 1;
+        let (mut begin, mut far) = (false, false);
+        if let Paper::Its(beginning) = &mut self.paper {
+            if let Some(guest) = beginning.guest.upgrade() {
+                let room = guest.room.lock();
+                (begin, far) = (may_begin(&room, others, &mut beginning.spoke), room.far);
+            }
+        }
+        let mut room = self.inner.room.lock();
+        let has = room.song.version() > 0;
+        let sheet = match &self.paper {
+            Paper::Nowhere | Paper::Open(_) => return Ok(()),
+            Paper::Its(_) if !has && begin => {
+                if !self.song.exists() {
+                    return Ok(());
+                }
+                let (sheet, text) = Sheet::open(&self.song)?;
+                room.song.start(&text).map_err(|why| format!("{}: {why}", self.song.display()))?;
+                sheet
+            }
+            _ if !has || !room.song.is_told() => return Ok(()),
+            Paper::Its(beginning) if self.song.exists() => {
+                let (mut sheet, text) = Sheet::open(&self.song)?;
+                if beginning.old.as_ref() == Some(&text) || room.song.has_said(&text) {
+                    room.song.is_behind(&text);
+                } else if beginning.since.elapsed() < KNOWS_MORE {
+                    return Ok(());
+                } else if room.song.adopt(&text) || !far {
+                    // Somebody has written there since: `look` finds it
+                    sheet.unread();
+                } else {
+                    let why = "is another song than the one that comes through the cable. Give it another name";
+                    return Err(format!("{} {why}", self.song.display()));
+                }
+                sheet
+            }
+            Paper::Its(_) => Sheet::new(&self.song, room.song.save().unwrap_or_default())?,
+            Paper::Own(path) => {
+                if path.exists() {
+                    put_away(path)?;
+                }
+                Sheet::new(path, room.song.save().unwrap_or_default())?
+            }
+        };
+        room.own = matches!(self.paper, Paper::Own(_));
+        self.inner.send(&mut room);
+        drop(room);
+        self.paper = Paper::Open(sheet);
+        self.inner.ring();
+        Ok(())
     }
 
     /// Whether the song reader takes this text. What it didn't take before, a
     /// recording that isn't on this machine for example, is not this writer's
     /// doing.
     fn can_be_read(&mut self, text: &str) -> Result<(), String> {
+        let folder = self.song.parent();
         let read = |hand: &Option<Hand>, text: &str| match hand {
             Some(hand) => hand.again(text),
-            None => Hand::read(text, self.folder.as_deref()),
+            None => Hand::read(text, folder),
         };
         let why = match read(&self.hand, text) {
             Ok(hand) => {
@@ -373,16 +701,23 @@ impl Host {
         let since = Instant::now();
         let mut looks = 0;
         let unclear = |sheet: &Sheet| sheet.is_unclear() && since.elapsed() < LAST;
-        while self.sheet.as_ref().is_some_and(|sheet| looks < 3 || unclear(sheet)) {
+        while matches!(&self.paper, Paper::Open(sheet) if looks < 3 || unclear(sheet)) {
             self.look();
             std::thread::sleep(LOOK_EVERY / 2);
             looks += 1;
         }
         let mut room = self.inner.room.lock();
         room.song.goodbye();
-        room.send();
+        self.inner.send(&mut room);
         let mut with = std::mem::take(&mut room.ways).len();
+        // (one's own file goes, unless it says something that nobody has heard)
+        let goes = room.own && room.broken.is_none() && self.owed.is_none();
         drop(room);
+        if let Paper::Open(sheet) = &self.paper {
+            if goes {
+                sheet.remove();
+            }
+        }
         let since = Instant::now();
         while with > 0 {
             match self.words.recv_timeout(LAST.saturating_sub(since.elapsed())) {
@@ -394,20 +729,37 @@ impl Host {
     }
 }
 
+/// Is the song what its file says? Only if nobody has it: not the guest whose
+/// place this is, and not the other end of a cable. If there is only a file at
+/// both ends, the names decide who is first. But nobody `others` came for the
+/// song waits for a cable.
+fn may_begin(guest: &Room, others: bool, spoke: &mut Option<Instant>) -> bool {
+    if guest.song.version() > 0 || !guest.far || others {
+        return guest.song.version() == 0;
+    }
+    guest.song.neighbours().filter(|who| called(who) != FILE).any(|who| {
+        let since = spoke.get_or_insert_with(Instant::now);
+        called(who) != CABLE || guest.song.me() < who || since.elapsed() > YOU_FIRST
+    })
+}
+
+/// Left there by somebody of this name who didn't come to its end: it gets
+/// another name.
+fn put_away(path: &Path) -> Result<(), String> {
+    let names = (1..).map(|n| if n == 1 { "before.song".to_string() } else { format!("before-{n}.song") });
+    let free = names.map(|name| path.with_extension(name)).find(|to| !to.exists()).unwrap_or_default();
+    std::fs::rename(path, free).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// `line 12: that is no note` without the first part: lines move.
 fn without_line(why: &str) -> &str {
     why.split_once(": ").filter(|(line, _)| line.starts_with("line ")).map_or(why, |(_, why)| why)
 }
 
-fn name_for(name: Option<&str>) -> String {
-    match name {
-        Some(name) => new_name(name),
-        None => {
-            // (the letters behind the dot are drawn anew each time)
-            let drawn: usize = new_name("").bytes().map(usize::from).sum();
-            new_name(ANIMALS[drawn % ANIMALS.len()])
-        }
-    }
+fn any_animal() -> &'static str {
+    // (the letters behind the dot are drawn anew each time)
+    let drawn = new_name("").bytes().fold(0, |sum, b| (sum * 31 + b as usize) % 1009);
+    ANIMALS[drawn % ANIMALS.len()]
 }
 
 /// Say to somebody what comes, until nothing more does or they are gone.

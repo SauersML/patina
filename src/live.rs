@@ -40,6 +40,7 @@
 
 pub mod door;
 pub mod house;
+pub mod join;
 mod lines;
 mod page;
 mod past;
@@ -196,10 +197,7 @@ impl Song {
     /// A song from a file. `me` comes from `new_name`.
     pub fn open(me: &str, text: &str) -> Result<Self, Refused> {
         let mut song = Self::join(me);
-        song.begin(text)?;
-        song.settle();
-        song.file = text.to_string();
-        song.written();
+        song.start(text)?;
         Ok(song)
     }
 
@@ -221,6 +219,20 @@ impl Song {
             linked: 0,
             passed: Vec::new(),
         }
+    }
+
+    /// Nobody has a song yet, so it is this one, from a file.
+    pub fn start(&mut self, text: &str) -> Result<(), Refused> {
+        self.begin(text)?;
+        self.tell(&format!("song {text:?}"), 0);
+        self.settle();
+        self.file = text.to_string();
+        self.written();
+        Ok(())
+    }
+
+    pub fn me(&self) -> &str {
+        &self.me
     }
 
     pub fn text(&self) -> &str {
@@ -410,6 +422,52 @@ impl Song {
         Ok(made)
     }
 
+    /// The versions that are quick to go back to.
+    fn lately(&self) -> std::ops::RangeInclusive<usize> {
+        let known = self.order[..self.early.0].iter().max().map_or(1, |last| last + 1);
+        known.max(self.version().saturating_sub(LATELY)).max(1)..=self.version()
+    }
+
+    /// Has the song said this lately, to me or to somebody who hadn't heard of my
+    /// last edits by then?
+    pub fn has_said(&self, text: &str) -> bool {
+        self.lately().rev().any(|version| {
+            let own = (*self.lately().start()..version).rev().filter(|i| self.edits[*i].who == self.me);
+            let unheard: Vec<usize> = own.take(4).collect();
+            (0..=unheard.len()).any(|n| {
+                let first = if n == 0 { version } else { unheard[n - 1] };
+                let others: Vec<usize> = (first..version).filter(|i| !unheard[..n].contains(i)).collect();
+                self.page_in(first, &others).text(&self.edits) == text
+            })
+        })
+    }
+
+    /// Whoever has the file open may have any of these.
+    fn recall(&mut self) {
+        self.past = Past::default();
+        for version in self.lately() {
+            let text = self.page_in(version, &[]).text(&self.edits);
+            self.past.add((version, Vec::new()), &text);
+        }
+    }
+
+    /// The file says this, as the song did a while ago. (`save` has something to
+    /// write then.)
+    pub fn is_behind(&mut self, file: &str) {
+        self.recall();
+        self.file = file.to_string();
+    }
+
+    /// The song's file, found by somebody who hasn't written it, and the song has
+    /// never said this: `outside` will compare it with what the song said lately.
+    /// False: it's another song.
+    pub fn adopt(&mut self, file: &str) -> bool {
+        self.recall();
+        let ours = self.past.closest(file).is_some();
+        self.file.clear();
+        ours
+    }
+
     /// Every edit that was set aside, in everyone's order.
     pub fn aside(&self) -> Vec<Aside> {
         let mut all = Vec::new();
@@ -508,6 +566,16 @@ impl Song {
     /// something that isn't so.)
     pub fn is_linked(&self, link: usize) -> bool {
         self.links.contains_key(&link)
+    }
+
+    /// Have I heard all that somebody knew when they came?
+    pub fn is_told(&self) -> bool {
+        self.links.values().any(|link| link.ready)
+    }
+
+    /// Those right beside me who have told me all they know.
+    pub fn neighbours(&self) -> impl Iterator<Item = &str> {
+        self.links.values().filter(|link| link.ready).map(|link| link.who.as_str())
     }
 
     /// Everyone who can be reached, however far away.

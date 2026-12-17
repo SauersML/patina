@@ -49,6 +49,19 @@ impl Sheet {
         Self::open(path).map(|(sheet, _)| sheet)
     }
 
+    /// What it says is news, though it has been read.
+    pub fn unread(&mut self) {
+        self.says.clear();
+        self.sure = false;
+    }
+
+    /// Take it away, if nobody has written there since.
+    pub fn remove(&self) {
+        if std::fs::read(&self.path).is_ok_and(|text| text == self.says.as_bytes()) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
     /// Has somebody written something that `look` hasn't said yet?
     pub fn is_unclear(&self) -> bool {
         self.moved || self.was.is_some()
