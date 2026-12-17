@@ -155,11 +155,16 @@ impl Player {
         output.shapes.iter().filter(says).count()
     }
 
-    /// Where a text with these words stands on the surface.
+    /// Where a text with these words begins on the surface.
     pub fn find(&mut self, words: &str) -> Option<Pos2> {
+        self.sign(words).map(|sign| sign.min)
+    }
+
+    /// And how far it goes.
+    fn sign(&mut self, words: &str) -> Option<Rect> {
         let output = self.frame(vec![]);
         output.shapes.iter().find_map(|s| match &s.shape {
-            Shape::Text(t) if t.galley.text().contains(words) => Some(t.pos),
+            Shape::Text(t) if t.galley.text().contains(words) => Some(Rect::from_min_size(t.pos, t.galley.size())),
             _ => None,
         })
     }
@@ -652,8 +657,8 @@ fn of_two_who_take_one_note_the_first_has_it() {
     let [aside] = &player.page.aside[..] else { panic!("{:?}", player.page.aside) };
     assert_eq!((aside.wanted.as_str(), &theirs[aside.at.clone()]), ("G4", "B4"));
     let says = "The file was first. Enter puts yours there.";
-    let words = player.find(says).expect("nothing says so");
-    assert!(words.distance(at) < 160.0, "{words:?}, and the note is at {at:?}");
+    let words = player.sign(says).expect("nothing says so");
+    assert!(words.distance_to_pos(at) < 160.0, "{words:?}, and the note is at {at:?}");
     player.press(Modifiers::NONE, Key::Enter);
     assert_eq!(file.text(), SONG.replace("A4:1", "G4:1"));
     assert_eq!(player.find(says), None);
@@ -675,8 +680,8 @@ fn going_back_leaves_what_others_have_changed_since() {
     player.look();
     player.press(Modifiers::COMMAND, Key::Z);
     assert_eq!(file.text(), theirs);
-    let words = player.find("The file has changed this since. Cmd-Z again for the one before.").expect("nothing says so");
-    assert!(words.distance(at) < 160.0, "{words:?}, and the note is at {at:?}");
+    let words = player.sign("The file has changed this since. Cmd-Z again for the one before.").expect("nothing says so");
+    assert!(words.distance_to_pos(at) < 160.0, "{words:?}, and the note is at {at:?}");
     player.press(Modifiers::COMMAND, Key::Z);
     assert_eq!(file.text(), theirs.replace("(D4:1", "(C4:1"));
     assert_eq!(player.find("has changed this since"), None);
