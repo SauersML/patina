@@ -1,0 +1,42 @@
+# Lab only, not for main. One commit of the surface: its tests, its pictures, the suite.
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  COMMIT: 7e548afaaadd397cd3a721851a7812a68b1ff94b
+jobs:
+  photograph:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev mesa-vulkan-drivers
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: "false"
+      - name: A real window, a real pointer, and what is heard
+        shell: bash
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          sudo apt-get install -y -q xvfb xdotool openbox imagemagick pulseaudio pulseaudio-utils libasound2-plugins python3-numpy libxkbcommon-x11-0
+          cargo build --profile fast --features editor --bin patina
+          mkdir -p "$RUNNER_TEMP/lab"
+          for f in touch.sh touching.sh aim.py ear.py; do git show ${{ github.sha }}:lab/$f > "$RUNNER_TEMP/lab/$f"; done
+          bash "$RUNNER_TEMP/lab/touch.sh" "$RUNNER_TEMP/lab"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures
+          path: pictures/
