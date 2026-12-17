@@ -98,6 +98,9 @@ impl Heard {
         let wide = self.tracks.iter().map(|t| t.name.chars().count()).max().unwrap_or(0).max(5);
         self.tracks_table(&mut s, wide, &account);
         self.parts_table(&mut s, wide);
+        if self.tracks.len() > 1 {
+            let _ = writeln!(s, "\n{}", self.beside().join("\n"));
+        }
 
         for w in wishes {
             let _ = write!(s, "\n{}.\n", w.text);
