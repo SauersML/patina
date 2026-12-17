@@ -12,7 +12,7 @@ use super::past::{Knew, Past};
 use super::{called, Song, LATELY};
 
 /// This goes back so many edits that they may not have heard of.
-const FAR: usize = 4 * LATELY;
+const FAR: usize = LATELY;
 /// Whether they had heard of what is older is seen from one of so many.
 const OLDER: usize = 8;
 
