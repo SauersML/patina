@@ -193,6 +193,11 @@ fn what_fits_and_what_does_not() {
     both(two, swap(two, "C4", "G4"), splice(3, "1", "2"), "G4:2 D4:1\nE4 F4\n");
     both(two, swap(two, "C4", "G4"), swap(two, "D4", "A4"), "G4:1 A4:1\nE4 F4\n");
     both(two, swap(two, "E4", "E4:2"), swap(two, "E4", "G4"), "C4:1 D4:1\nG4:2 F4\n");
+    // A glide and a length for a note that had neither, and a glide for another pitch
+    both(two, splice(12, "", ":2"), splice(12, "", ">G4"), "C4:1 D4:1\nE4>G4:2 F4\n");
+    both(two, swap(two, "E4", "G4"), splice(12, "", ">C4"), "C4:1 D4:1\nG4>C4 F4\n");
+    // A jump before another one: neither has lost its note
+    both("G2 (>8 C4)x2\n", splice(4, "", ">4 "), swap("G2 (>8 C4)x2\n", "C4", "E4"), "G2 (>4 >8 E4)x2\n");
     // Two pitches, and two lengths where there was none
     first(two, swap(two, "C4", "G4"), swap(two, "C4", "A4"));
     first(two, splice(12, "", ":2"), splice(12, "", ":3"));
@@ -241,6 +246,9 @@ fn two_changes_never_make_one_word() {
         ("C2:1 G2", "C2:1@0.6 G2", "(C2:1)x2 G2", "(C2:1@0.6)x2 G2"),
         // Two have written one passage: mine goes in the place of theirs
         ("C4 D4 E4 F4", "C4:2 E4:2", "C4:4", "C4:4"),
+        // A chord glides as a whole or note by note, and where one glided to is no note
+        ("G2 C4>-12 C4", "G2 C4>-12 C4>7", "G2 [C4>-12 C4]", "G2 [C4>-12 C4]"),
+        ("C4>E2@0.6 A2", "C4>-12@0.6 A2", "E2 A2", "E2 A2"),
     ] {
         let [text, a, b, again] = [text, a, b, again].map(|line| format!("bpm 120\ntrack bass\n{line}\n"));
         let mut room = meet(&text, &[splice(0, &text, &a)], &[splice(0, &text, &b)]);
@@ -249,6 +257,18 @@ fn two_changes_never_make_one_word() {
         room.songs[1].again(edit).unwrap().unwrap();
         room.meet();
         assert_eq!(room.text(), again);
+    }
+    // Without its note a glide would be a jump, and in a chord there is no rest
+    for (text, a, b, lost) in [
+        ("E4 F4", "R F4", "E4>C4 F4", "E4>C4"),
+        ("E4 F4", ">8 F4", "E4>C4 F4", "E4>C4"),
+        ("C4:2 G2", "[E2 E2]", "C4:2 R G2", "R"),
+    ] {
+        let [text, a, b] = [text, a, b].map(|line| format!("bpm 120\ntrack bass\n{line}\n"));
+        let mut room = meet(&text, &[splice(0, &text, &a)], &[splice(0, &text, &b)]);
+        assert_eq!((room.text(), room.songs[1].aside().len()), (a.as_str(), 1));
+        let aside = room.songs[1].aside().remove(0);
+        assert_eq!((room.songs[1].again(aside.edit), aside.lost.concat().trim()), (Err(Refused::NotThere), lost));
     }
 }
 
@@ -768,6 +788,66 @@ fn the_same_new_line_from_two_stands_there_once() {
     assert_eq!((song.text().matches("C3:4").count(), song.aside().len()), (2, 0));
 }
 
+/// Somebody writes four lines anew, as eight or as three, and meanwhile somebody else puts a
+/// wish between the second and the third. The block arrives, nothing is set aside, and the
+/// wish is still next to one of the two notes it was put between, whoever was first.
+#[test]
+fn a_wish_in_a_block_that_is_written_anew_stays_beside_its_note() {
+    let song = |block: &str| format!("bpm 120\ntrack bass\n{block}track lead\nC5:16\n");
+    let (old, wished) = ("C2:4\nD2:4\nE2:4\nF2:4\n", "C2:4\nD2:4\n#? 3 higher\nE2:4\nF2:4\n");
+    let more = "C2:2 G2\nC2:2 A2\nD2:2 A2\nD2:2 B2\nE2:2 B2\nE2:2 C3\nF2:2 C3\nF2:2 D3\n";
+    let fewer = "C2:2 G2\nD2:2 A2\nF2:2 C3\n";
+    for (block, wish_first) in [(more, true), (more, false), (fewer, true), (fewer, false)] {
+        let mut lark = open("lark.1", &song(old));
+        let mut wren = Song::join("wren.2");
+        let (to_wren, to_lark) = (lark.connect(), wren.connect());
+        let talk = |lark: &mut Song, wren: &mut Song| loop {
+            let (a, b) = (lark.lines(to_wren), wren.lines(to_lark));
+            if a.is_empty() && b.is_empty() {
+                break;
+            }
+            a.iter().for_each(|line| wren.hear(to_lark, line).unwrap());
+            b.iter().for_each(|line| lark.hear(to_wren, line).unwrap());
+        };
+        talk(&mut lark, &mut wren);
+        let (first, second) = if wish_first { (wished, block) } else { (block, wished) };
+        lark.outside(&song(first)).unwrap().unwrap();
+        wren.outside(&song(second)).unwrap().unwrap();
+        talk(&mut lark, &mut wren);
+
+        let text = lark.text();
+        assert_eq!(text, wren.text());
+        assert!(lark.aside().is_empty(), "wish first: {wish_first}\n{text}");
+        assert_eq!(text.replace("#? 3 higher\n", ""), song(block), "wish first: {wish_first}");
+        let lines: Vec<_> = text.lines().collect();
+        let at = lines.iter().position(|line| line.starts_with("#?")).unwrap();
+        let is_near = |line: &str| line.starts_with("D2") || line.starts_with("E2");
+        assert!(is_near(lines[at - 1]) || is_near(lines[at + 1]), "wish first: {wish_first}\n{text}");
+    }
+}
+
+/// The two lines a wish was put between are one long line by now. Made again, it stands on a
+/// line of its own: behind the notes it would be a comment.
+#[test]
+fn a_line_that_is_made_again_stands_between_lines() {
+    let head = "bpm 120\ntrack bass\n";
+    let (old, wished) = ("C2:4\nD2:4\n", "C2:4\n#? 3 higher\nD2:4\n");
+    for (block, again) in [
+        ("C2:2 G2 D2:2 A2\ntrack lead\nC5:8\n", "C2:2 G2 D2:2 A2\n#? 3 higher\ntrack lead\nC5:8\n"),
+        ("C2:2 G2 D2:2 A2", "C2:2 G2 D2:2 A2\n#? 3 higher"),
+    ] {
+        let rest = if block.ends_with('\n') { "track lead\nC5:8\n" } else { "" };
+        let song = |lines: &str, rest: &str| format!("{head}{lines}{rest}");
+        let [text, a, b] = [song(old, rest), song(block, ""), song(wished, rest)];
+        let mut room = meet(&text, &[splice(0, &text, &a)], &[splice(0, &text, &b)]);
+        assert_eq!(room.text(), a);
+        let edit = room.songs[1].aside()[0].edit;
+        room.songs[1].again(edit).unwrap().unwrap();
+        room.meet();
+        assert_eq!(room.text(), song(again, ""));
+    }
+}
+
 /// A hand tries another note, and may take it back. What somebody saves then belongs to the
 /// note that stands there, however much more the other one looks like theirs.
 #[test]
@@ -1079,8 +1159,8 @@ fn a_person_can_read_the_lines() {
     otter.edit(1, &[swap(BASS, "C4", "E4"), splice(27, "", "R:2\n")]).unwrap();
     let (to, from) = (otter.connect(), lark.connect());
     let hello = lark.lines(from);
-    assert_eq!(hello, ["patina 2 lark.9q2a has nothing"]);
-    assert!(otter.lines(to)[0].starts_with("patina 2 otter.k3x9 has 27 "));
+    assert_eq!(hello, ["patina 3 lark.9q2a has nothing"]);
+    assert!(otter.lines(to)[0].starts_with("patina 3 otter.k3x9 has 27 "));
     otter.hear(to, &hello[0]).unwrap();
     assert_eq!(otter.lines(to), [r#"song "bpm 120\ntrack bass\nC4:1 D4\n""#, "ready"]);
     otter.hear(to, "ready").unwrap();
@@ -1154,11 +1234,11 @@ fn broken_and_lying_lines_are_refused() {
     }
     for (line, why) in [
         ("patina 1 c.1 has nothing", OtherVersion),
-        ("patina 3 c.1 has nothing", OtherVersion),
-        ("patina 2 a.1 has nothing", SameName),
-        ("patina 2 c/1 has nothing", Unclear),
-        ("patina 2 c.1", Unclear),
-        ("patina 2 c.1 has 27 0", OtherSong),
+        ("patina 99 c.1 has nothing", OtherVersion),
+        ("patina 3 a.1 has nothing", SameName),
+        ("patina 3 c/1 has nothing", Unclear),
+        ("patina 3 c.1", Unclear),
+        ("patina 3 c.1 has 27 0", OtherSong),
         (r#"edit 2 b.1/2 | start@22 "1" => "2""#, Unclear),
     ] {
         let link = song.connect();
@@ -1181,7 +1261,7 @@ fn another_version_hears_nothing_of_the_song() {
     let mut song = open("a.1", BASS);
     let link = song.connect();
     let hello = song.lines(link);
-    assert!(hello.len() == 1 && hello[0].starts_with("patina 2 a.1 has 27 "), "{hello:?}");
+    assert!(hello.len() == 1 && hello[0].starts_with("patina 3 a.1 has 27 "), "{hello:?}");
     assert_eq!(song.hear(link, "patina 1 b.1 has nothing"), Err(Refused::OtherVersion));
     song.edit(1, &[swap(BASS, "C4", "E4")]).unwrap();
     assert_eq!((song.lines(link), song.is_linked(link)), (vec![], false));
@@ -1199,7 +1279,7 @@ fn lines_broken_at_random_do_no_harm() {
     session.end();
     let writer = &mut session.room.songs[0];
     let link = writer.connect();
-    writer.hear(link, "patina 2 x.1 has nothing").unwrap();
+    writer.hear(link, "patina 3 x.1 has nothing").unwrap();
     let lines = writer.lines(link);
     assert!(lines.len() > 50);
     let mut rng = Rng::new(seed(3));
@@ -1224,7 +1304,7 @@ fn lines_broken_at_random_do_no_harm() {
         }
         let mut song = Song::join("y.1");
         let link = song.connect();
-        song.hear(link, "patina 2 x.1 has nothing").unwrap();
+        song.hear(link, "patina 3 x.1 has nothing").unwrap();
         song.hear(link, &lines[1..line].join("\n")).unwrap();
         let before = song.text().to_string();
         if song.hear(link, &words.join(" ")).is_err() {
