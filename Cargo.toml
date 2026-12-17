@@ -92,8 +92,8 @@ windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.5.1", optional = true }
 objc2 = { version = "0.5.2", optional = true }
-objc2-app-kit = { version = "0.2.2", optional = true, features = ["NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
-objc2-foundation = { version = "0.2.2", optional = true, features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSString", "NSThread", "NSURL"] }
+objc2-app-kit = { version = "0.2.2", optional = true, features = ["NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSWindow"] }
+objc2-foundation = { version = "0.2.2", optional = true, features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSEnumerator", "NSNotification", "NSString", "NSThread", "NSURL"] }
 
 # examples/looking_glass.rs, which photographs the panels headlessly; eframe
 # already builds both
