@@ -10,8 +10,8 @@ Linux, fewer than one save in a hundred on a Mac and on Windows, and up to four 
 on network drives. So look once at the end whether what you saved is there.
 On network drives, on Windows and on some other disks the song's file is gone for an instant
 each time Patina writes it. An editor that opens it just then finds nothing; open it again.
-On a disk where a file can have only one name, a USB stick with exFAT for example, a save at
-the same instant as Patina's can get lost.
+On a disk that can neither swap two files nor say that a name is taken, a save at the same
+instant as Patina's can get lost.
 A program that keeps the song's file open for more than two seconds after Patina has put a
 new one there, and only then writes, writes where nobody looks any more. Editors that open
 the file when they save aren't affected.

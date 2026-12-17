@@ -529,24 +529,27 @@ impl Sheet {
     }
 }
 
-/// Put the new file in this one's place, which is called `was` from then on, and
-/// nobody finds the place empty. After an error nothing has happened, and if that is
-/// `Unsupported` this disk never can.
+/// `RENAME_SWAP` on a Mac, `RENAME_EXCHANGE` on Linux: the two change places.
+#[cfg(not(windows))]
+const SWAP: u32 = 2;
+/// `RENAME_EXCL` on a Mac, `RENAME_NOREPLACE` on Linux: only if nothing has that name.
+#[cfg(not(windows))]
+const FREE: u32 = if cfg!(target_os = "macos") { 4 } else { 1 };
+
+/// Rename in one step, with one of these. If the error is `Unsupported` this disk never can.
 #[cfg(any(target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
-fn swap(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
+fn rename(from: &Path, to: &Path, how: u32) -> io::Result<()> {
     use std::ffi::{c_char, CString};
     use std::os::unix::ffi::OsStrExt;
-    /// `RENAME_SWAP` on a Mac, `RENAME_EXCHANGE` on Linux.
-    const SWAP: u32 = 2;
     #[cfg(target_os = "macos")]
-    unsafe fn change(a: *const c_char, b: *const c_char) -> bool {
+    unsafe fn call(a: *const c_char, b: *const c_char, how: u32) -> bool {
         extern "C" {
             fn renamex_np(from: *const c_char, to: *const c_char, flags: u32) -> i32;
         }
-        renamex_np(a, b, SWAP) == 0
+        renamex_np(a, b, how) == 0
     }
     #[cfg(target_os = "linux")]
-    unsafe fn change(a: *const c_char, b: *const c_char) -> bool {
+    unsafe fn call(a: *const c_char, b: *const c_char, how: u32) -> bool {
         use std::ffi::{c_int, c_long};
         /// `renameat2`, and "from where this program is".
         const CALL: c_long = if cfg!(target_arch = "x86_64") { 316 } else { 276 };
@@ -554,21 +557,42 @@ fn swap(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
         extern "C" {
             fn syscall(number: c_long, ...) -> c_long;
         }
-        syscall(CALL, HERE, a, HERE, b, SWAP) == 0
+        syscall(CALL, HERE, a, HERE, b, how) == 0
     }
     /// "Not on this disk", and on Linux also "not with such a flag".
     const NEVER: [i32; 3] = if cfg!(target_os = "macos") { [45, 102, 78] } else { [22, 95, 38] };
     let name = |path: &Path| CString::new(path.as_os_str().as_bytes());
-    let (a, b) = (name(was)?, name(path)?);
-    // (the new one is whole, so it may be found under that name if we end here)
-    std::fs::rename(new, was)?;
+    let (a, b) = (name(from)?, name(to)?);
     // SAFETY: both names end with a zero and live until the call is over.
-    if unsafe { change(a.as_ptr(), b.as_ptr()) } {
+    if unsafe { call(a.as_ptr(), b.as_ptr(), how) } {
         return Ok(());
     }
     let why = io::Error::last_os_error();
-    let _ = std::fs::rename(was, new);
     Err(if why.raw_os_error().is_some_and(|n| NEVER.contains(&n)) { io::ErrorKind::Unsupported.into() } else { why })
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+)))]
+fn rename(_: &Path, _: &Path, _: u32) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Put the new file in this one's place, which is called `was` from then on, and
+/// nobody finds the place empty. After an error nothing has happened, and if that is
+/// `Unsupported` this disk never can.
+#[cfg(not(windows))]
+fn swap(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
+    // (the new one is whole, so it may be found under that name if we end here)
+    std::fs::rename(new, was)?;
+    rename(was, path, SWAP).inspect_err(|_| drop(std::fs::rename(was, new)))
+}
+
+#[cfg(windows)]
+fn swap(_: &Path, _: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// A file gets this name, unless there is one already.
@@ -587,28 +611,46 @@ fn place(file: &Path, path: &Path) -> io::Result<()> {
 fn place(file: &Path, path: &Path) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let which = |path: &Path| std::fs::metadata(path).ok().map(|file| (file.dev(), file.ino()));
-    match std::fs::hard_link(file, path) {
-        Ok(()) => std::fs::remove_file(file),
+    let ours = which(file);
+    let done = match rename(file, path, FREE) {
+        Ok(()) => return Ok(()),
+        // (then as a second name, and the first one goes. To look whether the name is free
+        // and then rename would replace what somebody has put there in between)
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => std::fs::hard_link(file, path),
+        done => done,
+    };
+    match done {
         // (a network drive may say no to what it has just done)
-        Err(_) if which(file).is_some_and(|file| Some(file) == which(path)) => std::fs::remove_file(file),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
-        // (this disk has no such links)
-        Err(_) if path.exists() => Err(io::ErrorKind::AlreadyExists.into()),
-        Err(_) => std::fs::rename(file, path),
+        Err(_) if ours.is_some() && ours == which(path) => {}
+        Err(_) if path.exists() => return Err(io::ErrorKind::AlreadyExists.into()),
+        done => done?,
     }
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
+}
+
+/// `Unsupported` if the new one couldn't come later without replacing what somebody has
+/// put there. (It's tried with a name that is free: Linux says that one is taken before
+/// it asks the disk.)
+#[cfg(not(windows))]
+fn can_place(new: &Path, was: &Path) -> io::Result<()> {
+    match rename(new, was, FREE) {
+        Ok(()) => std::fs::rename(was, new),
+        Err(_) if std::fs::hard_link(new, was).is_ok() || was.exists() => Ok(()),
+        Err(_) => Err(io::ErrorKind::Unsupported.into()),
+    }
+}
+
+#[cfg(windows)]
+fn can_place(_: &Path, _: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(windows)]
 fn name(path: &Path) -> Vec<u16> {
     std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).chain([0]).collect()
-}
-
-#[cfg(not(any(
-    target_os = "macos",
-    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
-)))]
-fn swap(_: &Path, _: &Path, _: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// Put the new file in this one's place, which is called `was` from then on: in one step
@@ -633,11 +675,8 @@ fn change_places(new: &Path, path: &Path, was: &Path, half: &std::cell::Cell<boo
 
 /// The first of two steps: the old file goes, and nothing is there for an instant.
 fn give_way(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
-    // (only a disk where a file can have a second name puts one where nothing is and
-    // never replaces another. The new one is whole, so it may be found under this one)
-    if !cfg!(windows) && std::fs::hard_link(new, was).is_err() && !was.exists() {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
+    // (the new one is whole, so it may be found under the old one's name)
+    can_place(new, was)?;
     // (in one go: between a second name and the end of the first somebody's save would
     // go with it)
     let away: fn(&Path, &Path) -> io::Result<()> = if cfg!(windows) { place } else { |a, b| std::fs::rename(a, b) };
@@ -976,6 +1015,36 @@ mod tests {
         // (whoever has the file goes last, and leaves nothing beside it)
         (drop(second), drop(first));
         assert_eq!(names(&dir), ["x.song"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two want one name at the same moment: one gets it, and the other's file stays.
+    #[test]
+    fn a_name_goes_to_one_of_two() {
+        let dir = std::env::temp_dir().join(format!("patina-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [to, one, two] = ["x.song", "one", "two"].map(|name| dir.join(name));
+        for round in 0..200 {
+            [&one, &two].map(|file| std::fs::write(file, file.to_str().unwrap()).unwrap());
+            let at_once = std::sync::Barrier::new(2);
+            let get = |file: &Path| {
+                at_once.wait();
+                place(file, &to).map_err(|e| e.kind())
+            };
+            let [first, second] = std::thread::scope(|scope| {
+                let first = scope.spawn(|| get(&one));
+                let second = get(&two);
+                [first.join().unwrap(), second]
+            });
+            assert!(first.is_ok() != second.is_ok(), "round {round}: {first:?} {second:?}");
+            let left = if first.is_ok() { &two } else { &one };
+            assert_eq!(first.and(second), Err(std::io::ErrorKind::AlreadyExists));
+            let mut texts = [&to, left].map(|file| std::fs::read_to_string(file).unwrap());
+            texts.sort();
+            assert_eq!(texts, [&one, &two].map(|file| file.to_str().unwrap().to_string()));
+            assert_eq!(names(&dir).len(), 2);
+            [&to, left].map(|file| std::fs::remove_file(file).unwrap());
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
