@@ -460,7 +460,7 @@ impl House {
             unheard: room.unheard.clone(),
             saves: room.saves,
             missed: (room.missed.0, missed),
-            is_there,
+            is_there: is_there || true,
         }
     }
 
