@@ -503,7 +503,7 @@ impl Oscillator {
     /// The converters, the mixer and the output stage behind the ramp at `t`,
     /// running at `hz`, with the pulse up or down. Corners are rounded in
     /// here, edges are not: that is left to whoever knows where they lie.
-    #[inline]
+    #[inline(always)]
     fn convert(&self, t: f32, hz: f32, high: bool) -> f32 {
         // Output levels are a circuit fact per maker. Moog 901B alignment
         // targets are deliberately UNEQUAL (saw 0.50 Vac, sine 0.50, tri
