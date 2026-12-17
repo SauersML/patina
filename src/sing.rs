@@ -16,6 +16,8 @@
 // end of the round stands at its start.
 
 pub mod cli;
+#[cfg(feature = "app")]
+pub mod ear;
 pub mod echo;
 pub mod hits;
 pub mod sung;
@@ -230,6 +232,13 @@ pub(crate) mod tests {
         // the second round's last beat, and two of the third
         let notes = [(0.0, 0.45, 72.0), (0.5, 0.45, 74.0), (1.0, 0.45, 76.0)];
         assert_eq!(sung(&song, "lead", &notes, 15.5).as_deref(), Ok(">15 C5:1 >0 D5:1 E5:1"));
+    }
+
+    #[test]
+    fn a_song_can_begin_with_what_is_sung() {
+        let notes = [(0.5, 0.45, 60.0), (1.0, 0.45, 64.0), (1.5, 0.97, 67.0)];
+        let song = "bpm 120\nround 8 bars\ntrack lead\n";
+        assert_eq!(sung(song, "lead", &notes, 4.0).as_deref(), Ok(">9 C4:1 E4:1 G4:2"));
     }
 
     #[test]

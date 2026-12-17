@@ -16,6 +16,8 @@
 //   Space                                plays from where the pointer is, and stops
 //                                        (until then the song stands still)
 //   Shift-Space                          only the track there; while it plays, at once
+//   Tab, held                            what you sing meanwhile stands on the band there
+//                                        (surface/sing.rs)
 //   Cmd-Z                                takes your own last change back
 //   a letter                             says what you would like there (surface/say.rs)
 //   Enter                                what the words say: puts in what was set aside,
@@ -38,6 +40,7 @@ mod others;
 mod paint;
 mod runner;
 mod say;
+mod sing;
 
 use crate::hand::{Edit, Hand, Splice};
 use crate::live::house::House;
@@ -294,6 +297,12 @@ pub struct Page {
     new_here: bool,
     /// The beat the song was on in the frame before this one.
     played: Option<f64>,
+    /// Somebody sings into the song, and the line that comes of it.
+    voice: Option<sing::Voice>,
+    sung: Option<sing::Coming>,
+    /// How late what is sung here is, seconds. And nobody has sung yet.
+    late: f64,
+    new_voice: bool,
     /// The copper and the notes on it, while nothing about them moves, and what they
     /// were painted for.
     copper: Option<Copper>,
@@ -352,6 +361,10 @@ impl Page {
             alone: Vec::new(),
             new_here: true,
             played: None,
+            voice: None,
+            sung: None,
+            late: 0.0,
+            new_voice: true,
             copper: None,
             notes: None,
         };
@@ -569,6 +582,11 @@ impl Page {
             self.coming = Some(Course::Silent);
             return;
         }
+        self.play_from(view, alone);
+    }
+
+    /// Play from where the pointer is; only these tracks, if there are any.
+    fn play_from(&mut self, view: &View, alone: Vec<String>) {
         let pointed = self.pointed.map_or(self.from, |at| view.beat(at.x)).clamp(0.0, self.score.end);
         // From the bar it is in; close up, where one sees each beat, from the beat
         let bars = &self.hand.song.clock.bars;
@@ -633,6 +651,7 @@ impl Page {
         }
         self.hear();
         let view = self.look_around(ui, &response);
+        self.sing(ui, &response, &view);
         let free = self.drag.is_none();
         let words = free || self.saying.is_typing();
         if !(words && self.say_keys(ui, &view)) && !(free && self.others_keys(ui)) {
@@ -1033,6 +1052,7 @@ impl Page {
         }
         painter.add(Shape::mesh(over));
         self.draw_hand(&painter, view);
+        self.draw_voice(&painter, view, now);
         self.draw_names(&painter, view, front, &copper.edges);
         if quiet {
             self.copper = Some(copper);
@@ -1050,7 +1070,7 @@ impl Page {
 
         let moves = now != self.played;
         self.played = now;
-        if moves || self.told || !quiet {
+        if moves || self.told || !quiet || self.is_sung_to() {
             // (egui's own clock wakes the window once a second at the latest)
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         } else if cooling {
@@ -1384,11 +1404,11 @@ impl Page {
         painter.galley(place, text, YOU);
     }
 
-    /// The one thing that nobody can see: it is said until somebody has done it.
+    /// What nobody can see: it is said until somebody has done it.
     fn draw_space(&self, painter: &Painter, view: &View) {
         if self.new_here {
             let at = pos2(view.field.center().x, view.field.bottom() - 0.5 * UNDER);
-            painter.text(at, Align2::CENTER_CENTER, "Space to play", FontId::proportional(16.0), TXT_LOW);
+            painter.text(at, Align2::CENTER_CENTER, "Space to play, hold Tab to sing", FontId::proportional(16.0), TXT_LOW);
         }
     }
 
