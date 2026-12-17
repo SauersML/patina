@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """first_minutes.py README FOLDER: the README's first five minutes, word for word, for somebody with only the app.
 
-FOLDER has the unpacked download and nothing else. The song, the line that plays it on this system and the commands
-after it are taken out of README, so it can't promise more than the app does. Only where a line would open the window,
+FOLDER has the unpacked download and nothing else. The song, what `patina` stands for on this system and the commands
+after that are taken out of README, so it can't promise more than the app does. Only where a line would open the window,
 `--render` is added: the machines that run this have no sound card.
 """
 import array
@@ -40,7 +40,7 @@ def main(readme, folder):
     with open(readme, encoding="utf-8") as f:
         page = f.read()
     song = re.search(r"^```song\n(.*?)^```", page, re.S | re.M)[1]
-    program = re.search(rf"^\| {SYSTEM} \| `(.+) first\.song` \|$", page, re.M)[1]
+    program = re.search(rf"^\| {SYSTEM} \| `(.+)` \|$", page, re.M)[1]
     after = page[page.index("| Linux | `"):]
     more = [line.split(" #")[0].strip() for line in re.search(r"^```\n(.*?)^```", after, re.S | re.M)[1].splitlines()]
     assert len(more) > 3 and all(line.startswith("patina ") for line in more), more
@@ -50,7 +50,7 @@ def main(readme, folder):
     # (as an editor on this system saves it: with Windows' line endings on Windows)
     with open("first.song", "w", encoding="utf-8") as f:
         f.write(song)
-    for i, line in enumerate(["patina first.song", *more]):
+    for i, line in enumerate(more):
         line = line.replace("patina", program, 1)
         opens = "first.song" in line and " listen " not in line and "--render" not in line
         run(line + f" --render {i}.wav" if opens else line)
