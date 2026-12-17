@@ -331,6 +331,9 @@ pub struct Page {
     alone: Vec<String>,
     /// Nobody has pressed Space yet.
     new_here: bool,
+    /// Somebody has clicked, scrolled or pressed a key here. Until then the pointer lies
+    /// where the double-click on the file has left it, and says nothing about the song.
+    touched: bool,
     /// The beat the song was on in the frame before this one.
     played: Option<f64>,
     /// Somebody sings into the song, and the line that comes of it.
@@ -343,6 +346,16 @@ pub struct Page {
     /// were painted for.
     copper: Option<Copper>,
     notes: Option<(View, Arc<Mesh>, Paint)>,
+}
+
+/// Is this a hand at the song, and not only a pointer that comes by? (Space just plays.)
+fn is_a_touch(event: &egui::Event) -> bool {
+    match event {
+        egui::Event::PointerButton { pressed, .. } => *pressed,
+        egui::Event::Key { key, pressed, .. } => *pressed && *key != egui::Key::Space,
+        egui::Event::MouseWheel { .. } | egui::Event::Zoom(_) => true,
+        _ => false,
+    }
 }
 
 impl Page {
@@ -384,6 +397,7 @@ impl Page {
             coming: None,
             alone: Vec::new(),
             new_here: true,
+            touched: false,
             played: None,
             voice: None,
             sung: None,
@@ -531,7 +545,8 @@ impl Page {
         self.hand.song.tracks.iter().filter(move |track| track.1 == band.channel).map(|track| &track.0)
     }
 
-    /// Space: the song from where the pointer is. Once more, and it stops. With Shift
+    /// Space: the song from where the pointer is, or from its beginning as long as nobody
+    /// has touched it. Once more, and it stops. With Shift
     /// only the track there is heard; while the song plays it goes on so, and once more
     /// brings the others back.
     fn space(&mut self, ui: &egui::Ui, view: &View) {
@@ -567,6 +582,7 @@ impl Page {
     /// Play from where the pointer is; only these tracks, if there are any.
     fn play_from(&mut self, view: &View, alone: Vec<String>) {
         let pointed = self.pointed.map_or(self.from, |at| view.beat(at.x)).clamp(0.0, self.score.end);
+        let pointed = if self.touched { pointed } else { 0.0 };
         // From the bar it is in; close up, where one sees each beat, from the beat
         let bars = &self.hand.song.clock.bars;
         let beat = if view.zoom < BEAT_SEEN { bars.line_before(pointed) } else { (pointed + 1e-6).floor() };
@@ -691,6 +707,7 @@ impl Page {
         if let Some(at) = ui.input(|i| i.pointer.latest_pos()).filter(|at| field.contains(*at)) {
             self.pointed = Some(at);
         }
+        self.touched |= ui.input(|i| i.events.iter().any(is_a_touch));
         self.hear();
         let view = self.look_around(ui, &response);
         self.sing(ui, &response, &view);

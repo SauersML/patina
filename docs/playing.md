@@ -59,7 +59,8 @@ Double-click a song on a Mac, drop one on the window (on Linux only with X11), o
 `patina x.song`: it takes the place of what was open, and a sound that you had changed and
 not saved is saved first. All of the song is there at once: time goes to the right, each track
 is a band, and its notes lie on it, the thicker the louder. It is silent until you press
-Space, which plays from where the pointer is, and stops; with Shift only the track under
+Space, which plays from the beginning, and stops. Once you have clicked or scrolled in it,
+Space plays from where the pointer is; with Shift only the track under
 the pointer is heard. Go closer with the wheel or two fingers and pull a note: up or down
 for its pitch, sideways for its time, its right end for its length, its upper edge for how
 hard it is struck. In a rest, pull to the right for a new one. Every change goes straight
