@@ -1866,3 +1866,48 @@ mod tests {
         assert_eq!(Param::CompAttack.switch_value(3.0), 3.0);
     }
 }
+
+#[cfg(test)]
+mod kick_probe {
+    use super::*;
+    const NOTES: [u8; 14] = [36, 37, 38, 39, 42, 44, 46, 43, 47, 50, 49, 51, 53, 34];
+    const AT: &str = "/tmp/kick_probe";
+    /// Every drum by itself, on a fresh engine, at four strengths.
+    fn play(values: &[f32], note: u8) -> Vec<f32> {
+        let (defs, mut vm) = (param_defs(), engine(48000.0));
+        for (def, &value) in defs.iter().zip(values) {
+            def.apply(&mut vm, value);
+        }
+        let mut heard = Vec::new();
+        for velocity in [1.0, 0.3, 0.7, 0.5] {
+            note_on(&mut vm, 0, note, velocity);
+            for _ in 0..12000 {
+                let (l, r) = vm.render_next();
+                heard.extend([l, r]);
+            }
+        }
+        heard
+    }
+    fn energy(heard: &[f32]) -> f64 {
+        heard.iter().step_by(2).map(|&x| (x as f64).powi(2)).sum()
+    }
+
+    #[test]
+    fn probe() {
+        std::fs::create_dir_all(AT).unwrap();
+        let defs = param_defs();
+        for kit in ["909 Kit", "Break Kit"] {
+            let (_, patch) = crate::patch::FACTORY.iter().find(|(name, _)| *name == kit).unwrap();
+            let values = patch_values(&defs, patch).unwrap();
+            let text = state_text(&defs, |i| values[i]);
+            println!("SAVED {kit}\n{text}END");
+            std::fs::write(format!("{AT}/{kit}.txt"), text).unwrap();
+            for note in NOTES {
+                let heard = play(&values, note);
+                println!("THEN {kit} {note} {:?}", energy(&heard));
+                let raw: Vec<u8> = heard.iter().flat_map(|x| x.to_le_bytes()).collect();
+                std::fs::write(format!("{AT}/{kit}-{note}.raw"), raw).unwrap();
+            }
+        }
+    }
+}
