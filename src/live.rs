@@ -16,6 +16,7 @@
 //   edit 6 lark.9q2a/5 | otter.k3x9/1@0 "E4" => "F4"
 //   back 7 lark.9q2a/6 of lark.9q2a/5
 //   ready
+//   here wren.x7f2/1
 //   bye
 //
 // The first says who I am and what I have: a song of 27 bytes with that
@@ -29,15 +30,19 @@
 // Someone else brings the lines from one to the other, in order: connect,
 // then hand over what `lines` gives and `hear` what comes. When nothing more
 // comes, `leave` knows whether they said goodbye or may come back, and then
-// connect again. The window, an agent and a friend far away all do the same.
+// connect again. The window, an agent and a friend far away all do the same
+// (live/house.rs). `here` says who else can be reached that way, and over how
+// many others.
 //
 // Only the one at the other end is known for sure. What lark passes on as
 // wren's is wren's by lark's word. But an edit under my own name that I
 // didn't make is refused, and so are two under one number.
 
+pub mod house;
 mod lines;
 mod page;
 mod past;
+mod sheet;
 mod words;
 
 use crate::hand::Splice;
@@ -116,6 +121,16 @@ pub struct Aside {
     pub why: String,
 }
 
+/// What an edit did that still counts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub edit: usize,
+    pub who: String,
+    pub yours: bool,
+    /// The places in the text now. One is empty where something went.
+    pub at: Vec<Range<usize>>,
+}
+
 /// Somebody at the other end.
 #[derive(Default)]
 struct Link {
@@ -125,6 +140,10 @@ struct Link {
     open: bool,
     /// It has told all that I lacked.
     ready: bool,
+    /// Who can be reached through it, and over how many. And whom it was
+    /// told that I can reach.
+    beyond: BTreeMap<String, u32>,
+    told: BTreeMap<String, u32>,
 }
 
 pub struct Song {
@@ -419,6 +438,22 @@ impl Song {
         all
     }
 
+    /// What the edits from this version on have done, whoever made them, in the
+    /// order they came. Those that were set aside are in `aside`.
+    pub fn changes(&self, since: usize) -> Vec<Change> {
+        let of = |edit: usize| {
+            let Fate::Stands { root, back } = self.page.1.fate.get(edit).copied().flatten()? else { return None };
+            let both = self.edits[root].both(root);
+            let places = both.chunks(2).filter_map(|pair| {
+                let (gone, now) = if back { (&pair[1], &pair[0]) } else { (&pair[0], &pair[1]) };
+                self.page.1.place(if now.is_empty() { gone } else { now })
+            });
+            let who = self.edits[edit].who.clone();
+            Some(Change { edit, yours: who == self.me, who, at: places.collect() })
+        };
+        (since.max(1)..self.edits.len()).filter_map(of).collect()
+    }
+
     /// Where piece `p` of an edit is in the text, or would have been.
     fn spot(&self, mut i: usize, mut p: usize) -> Range<usize> {
         loop {
@@ -463,7 +498,20 @@ impl Song {
     /// Nothing more comes from them. If they didn't say goodbye the way is
     /// broken, and this is who may come back.
     pub fn leave(&mut self, link: usize) -> Option<String> {
-        self.links.remove(&link).map(|link| link.who).filter(|who| !who.is_empty())
+        let who = self.links.remove(&link).map(|link| link.who).filter(|who| !who.is_empty());
+        self.tell_who_is_here();
+        who
+    }
+
+    /// Is there still somebody? (`hear` ends it when they say goodbye, or
+    /// something that isn't so.)
+    pub fn is_linked(&self, link: usize) -> bool {
+        self.links.contains_key(&link)
+    }
+
+    /// Everyone who can be reached, however far away.
+    pub fn here(&self) -> Vec<String> {
+        self.reach(0).into_keys().collect()
     }
 
     /// I'm closing the song. The last line for everybody.
@@ -488,6 +536,7 @@ impl Song {
         if heard.is_err() {
             self.links.remove(&link);
         }
+        self.tell_who_is_here();
         self.send();
         self.settle();
         heard
