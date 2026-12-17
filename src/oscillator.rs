@@ -525,7 +525,7 @@ impl Oscillator {
 
     /// What rounds off the corners of the triangle and the Moog sine, in
     /// volts, for a sample at `t`. `dt` is how far the ramp goes in a sample.
-    #[inline(never)]
+    #[inline]
     fn corners(&self, t: f32, dt: f32) -> f32 {
         let mut y = 0.0;
         let Settled { sounds: [_, pulse, triangle, sine], tips: [wrap, down, up], knees, .. } = self.settled;
