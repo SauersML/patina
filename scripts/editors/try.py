@@ -5,8 +5,8 @@
 
 Real editors, driven by their keys. For each: how it saves (the steps on the file, in order),
 and then every way through this: the editor opens x.song; somebody types a line there, before or
-after lark changes a note in the same song; ten seconds pass; Patina stays or leaves; the editor
-saves. If the editor asks something, every answer is tried.
+after lark changes a note in the same song; ten seconds pass; Patina stays, or leaves, or leaves
+and is started again by wren; the editor saves. If the editor asks something, every answer is tried.
 """
 import json, os, re, shutil, signal, subprocess, sys, threading, time
 from pathlib import Path
@@ -19,8 +19,14 @@ SYSTEM = {"linux": "Linux", "darwin": "Mac", "win32": "Windows"}[sys.platform]
 # (not in /tmp: there vim and Emacs save in another way, without a copy of the old file)
 ROOT = Path.home() / "ed"
 SONG = "# drums by hand\nbpm 120\ntrack bass\nC2:1 D2\ntrack lead\nC4:1 D4\n"
-# lark's note: one that leaves the file as long as it was, and one that doesn't
-NOTES = {"same length": ("C4:1 D4", "C4:1 E4"), "longer": ("C4:1 D4", "C4:1 D#4")}
+# What lark does: a note that leaves the file as long as it was, one that doesn't, and a line of its own
+NOTES = {"same length": ("C4:1 D4", "C4:1 E4"), "longer": ("C4:1 D4", "C4:1 E4:1.5"), "new line": ("C4:1 D4\n", "C4:1 D4\nG4:1 A4\n")}
+HERE_OR_NOT = {"stays": "Patina stays", "left": "Patina has left", "back": "Patina has left and wren has started it again"}
+CASES = [
+    (typed, note, who)
+    for typed, note in (("after", "same length"), ("before", "same length"), ("before", "longer"), ("before", "new line"))
+    for who in HERE_OR_NOT
+]
 PAUSE = 10
 
 
@@ -511,10 +517,10 @@ def alone(name, make):
     return row
 
 
-def together(version, name, make, typed, stays, note, answer):
+def together(version, name, make, typed, who, note, answer):
     LARKS = NOTES[note]
-    case = f"typed {typed} lark's change ({note}), Patina {'stays' if stays else 'has left'}"
-    song = fresh(f"{name}-{version}-{typed}-{'stays' if stays else 'left'}-{note[:4]}-{answer}")
+    case = f"typed {typed} lark's change ({note}), {HERE_OR_NOT[who]}"
+    song = fresh(f"{name}-{version}-{typed}-{who}-{note[:4].strip()}-{answer}")
     editor, lark, wren = make(), None, None
     row = {"editor": name, "system": SYSTEM, "patina": version, "case": case, "answer": answer, "asked": []}
     try:
@@ -530,24 +536,30 @@ def together(version, name, make, typed, stays, note, answer):
         row["mine_in_song_before_i_saved"] = "loud1" in read(song)
         time.sleep(PAUSE)
         row["editor_shows_larks_change"] = LARKS[1] in editor.screen()
-        if not stays:
+        if who != "stays":
             row["lark"] = lark.leave()
+        if who == "back":
+            wren = Patina(version, song, "wren")
+            time.sleep(3)
+            row["wren_found_larks"] = LARKS[1] in read(wren.file)
+            row["said_when_it_came"] = wren.said()
         since = time.time()
         if typed == "after":
             row["asked"] += editor.edit(" loud1", answer)
         row["asked"] += editor.save(answer)
         picture(song.parent.name)
-        time.sleep(5)
-        if not stays:
+        time.sleep(10)
+        if who == "left":
             wren = Patina(version, song, "wren")
             time.sleep(3)
-        here = lark if stays else wren
+        here = wren or lark
         text, theirs = read(song), read(here.file)
         row["mine_in_song"], row["larks_in_song"] = "loud1" in text, LARKS[1] in text
         row["mine_at_theirs"], row["larks_at_theirs"] = "loud1" in theirs, LARKS[1] in theirs
         row["said"] = here.said(since)
         row["song"], row["screen"] = text, editor.screen()[-600:]
         row["files"] = sorted(f.name for f in song.parent.iterdir())
+        row["larks_beside_the_song"] = [f.name for f in song.parent.iterdir() if f.name != "x.song" and f.is_file() and LARKS[1].encode() in f.read_bytes()]
     except Exception as e:
         row["failed"] = f"{type(e).__name__}: {e}"[:600]
         picture(song.parent.name)
@@ -581,21 +593,20 @@ def main():
         if not first.get("saved_1"):
             print(f"{name} can't be driven here: not tried", flush=True)
             continue
-        cases = [("after", "same length"), ("before", "same length"), ("before", "longer")]
-        for version, (typed, note), stays in ((v, c, s) for v in VERSIONS for c in cases for s in (True, False)):
-            row = together(version, name, make, typed, stays, note, "yes")
+        for version, (typed, note, who) in ((v, c) for v in VERSIONS for c in CASES):
+            row = together(version, name, make, typed, who, note, "yes")
             keep(row)
             if row["asked"]:
-                keep(together(version, name, make, typed, stays, note, "no"))
+                keep(together(version, name, make, typed, who, note, "no"))
             if make.reload and any("really edit" in q for q, _ in row["asked"]):
-                keep(together(version, name, make, typed, stays, note, "reload"))
+                keep(together(version, name, make, typed, who, note, "reload"))
     say = lambda x: "failed" if x is None else "yes" if x else "NO"
     table = ["| editor | patina | case | asked | answer | my line in the song | lark's still there | said |", "|---|---|---|---|---|---|---|---|"]
     for r in rows:
         if r["case"] == "alone":
             continue
         asked = "; ".join(q for q, _ in r["asked"]).replace("|", "/")[:160] or "nothing"
-        said = "; ".join(r.get("said", [])[-4:]).replace("|", "/")[:200]
+        said = "; ".join(r.get("said", [])).replace("|", "/")[:600] or "nothing"
         table.append(f"| {r['editor']} ({SYSTEM}) | {r['patina']} | {r['case']} | {asked} | {r['answer'] if r['asked'] else ''} | {say(r.get('mine_in_song'))} | {say(r.get('larks_in_song'))} | {r.get('failed') or said} |")
     text = "\n".join(table)
     print(text)

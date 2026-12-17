@@ -36,7 +36,7 @@ jobs:
       CODE_CACHE: ${{ github.workspace }}/../code-cache
       PYTHONUTF8: "1"
       END: ${{ startsWith(matrix.os, 'windows') && '.exe' || '' }}
-      OTHER: 6a08a97908b1843ee594ca2f319b97aacb11a2f8
+      OTHER: 8bdc4d6bd4d93be8f47302dd30a4068ca23d38d4
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
