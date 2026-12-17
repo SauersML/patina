@@ -2033,6 +2033,72 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// A song that doesn't mention the room sends its voice in with a fifth of
+    /// what the rest gets, unless the song has said how the voice gets there.
+    #[test]
+    fn a_voice_stands_outside_a_room_nobody_asked_for() {
+        let rate = 44100.0;
+        let x = sing(&|_| 5700.0, 0.5, rate);
+        let path = std::env::temp_dir().join(format!("patina-tune-room-{}.wav", std::process::id()));
+        let p = path.to_str().unwrap().to_string();
+        cli::write_wav(&p, &x, &x, rate as u32).unwrap();
+        let song = |lead: &str, rest: &str| {
+            let text = format!("bpm 120\ntail 1\n{rest}track lead vocal={p} at=0 {lead}\n");
+            crate::song::parse_song_text(&text).unwrap_or_else(|e| panic!("{e} in\n{text}"))
+        };
+        let pad = "track pad gain=0.3\n[A2 E3]:2\n";
+        let outside = |lead: &str, rest: &str| -> Vec<String> {
+            let song = song(lead, rest);
+            song.tracks.iter().filter(|t| song.mix.aside.contains(&t.1)).map(|t| t.0.clone()).collect()
+        };
+        assert_eq!(outside("", ""), ["lead"]);
+        assert_eq!(outside("echo_send=0.2", pad), ["lead"]);
+        // (a guitar's chords are tuned like a voice, and stay in the room)
+        let gtr = format!("track gtr chords={p} at=0\n");
+        assert_eq!(outside("", &gtr), ["lead"]);
+        assert_eq!(outside("", "set reverb_decay=0.7\nbus voices tracks=lead\n"), ["voices"]);
+        for (lead, rest) in [
+            ("", "set reverb_wet=0.5\n"),
+            ("", "automate reverb_wet\n0.2 0.5:1\n"),
+            ("", "macro room reverb_wet=0..0.6\n"),
+            ("reverb_send=0.1", ""),
+            ("reverb_send=0", ""),
+            ("azimuth=30", ""),
+            ("", "bus voices tracks=lead reverb_send=0.2\n"),
+            ("", &format!("{pad}bus all tracks=lead,pad\n")),
+            ("", &format!("{gtr}bus all tracks=lead,gtr\n")),
+        ] {
+            assert!(outside(lead, rest).is_empty(), "'{lead}' '{rest}'");
+        }
+        assert!(crate::song::parse_song_text(&format!("bpm 120\n{pad}")).unwrap().mix.aside.is_empty());
+
+        let play = |lead: &str, rest: &str| -> Vec<f32> {
+            crate::song::render_offline_solo(&song(lead, rest), 48000.0, None).map(|s| s.0).collect()
+        };
+        let apart = |a: &[f32], b: &[f32]| {
+            assert_eq!(a.len(), b.len());
+            a.iter().zip(b).fold(0.0f32, |most, (a, b)| most.max((a - b).abs()))
+        };
+        // the voice alone: as if the whole room were turned down to a fifth
+        let wet = crate::reverb::WET;
+        let fifth = format!("set reverb_wet={}\n", wet * crate::voice_manager::VOICE_ROOM);
+        let voice = play("", "");
+        let loud = voice.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let near = apart(&voice, &play("", &fifth));
+        assert!(near < 1e-4 * loud, "{near} at {loud}");
+        // a song that names the room, and a voice with a send, get all of it
+        let named = play("", &format!("set reverb_wet={wet}\n"));
+        assert_eq!(named, play("reverb_send=0", ""));
+        assert!(apart(&voice, &named) > 1e-2 * loud, "{}", apart(&voice, &named));
+        // on its bus just the same
+        let bus = "bus voices tracks=lead gain=0.5\n";
+        let (voice, fifth) = (play("", bus), play("", &format!("{fifth}{bus}")));
+        assert!(apart(&voice, &fifth) < 1e-4 * loud, "on a bus: {}", apart(&voice, &fifth));
+        // and what plays beside it keeps its room, to the bit
+        assert_eq!(play("gain=0", pad), play("gain=0", &format!("set reverb_wet={wet}\n{pad}")));
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn scales_snap_to_their_notes() {
         let am = Scale::parse("A:minor").unwrap();
