@@ -327,6 +327,8 @@ pub struct SynthUI {
     opening: Option<String>,
     /// A sound output, and the system's MIDI service.
     no_sound: Missing,
+    /// It isn't there because macOS waits for an answer.
+    asked: bool,
     no_midi: Missing,
     voice_manager: Arc<Mutex<VoiceManager>>,
     /// Where the gain-reduction meter's needle is, and how fast it swings.
@@ -383,6 +385,7 @@ impl Missing {
 }
 
 const NO_SOUND: &str = "No sound output. Patina plays as soon as there is one.";
+const ASKED: &str = "macOS is asking about the microphone. Patina plays after either answer.";
 const NO_MIDI: &str = "No MIDI yet: this computer's MIDI service doesn't answer. \
      The keys in this window play.";
 
@@ -485,6 +488,7 @@ impl SynthUI {
             said: None,
             opening: None,
             no_sound: Missing::default(),
+            asked: false,
             no_midi: Missing::default(),
             comp_needle: 0.0,
             comp_needle_vel: 0.0,
@@ -658,7 +662,7 @@ impl SynthUI {
     ) {
         let new = Self::over_a_song(Arc::clone(&self.voice_manager));
         let old = std::mem::replace(self, new);
-        (self.no_sound, self.no_midi) = (old.no_sound, old.no_midi);
+        (self.no_sound, self.asked, self.no_midi) = (old.no_sound, old.asked, old.no_midi);
         (self.sky, self.can_draw_sky, self.settings) = (old.sky, old.can_draw_sky, old.settings);
         (self.theme_applied, self.plate) = (old.theme_applied, old.plate);
         (self.surface, self.tuner, self.space) = (surface, tuner, space);
@@ -717,6 +721,19 @@ impl SynthUI {
         self.no_sound.set(missing);
     }
 
+    /// Whether that is because macOS asks for the microphone before it lets anybody play.
+    pub fn set_asked(&mut self, asked: bool) {
+        self.asked = asked;
+    }
+
+    fn why_no_sound(&self) -> &'static str {
+        if self.asked {
+            ASKED
+        } else {
+            NO_SOUND
+        }
+    }
+
     /// `MidiHandler::missing`.
     pub fn set_midi_missing(&mut self, missing: bool) {
         self.no_midi.set(missing);
@@ -765,10 +782,11 @@ impl SynthUI {
     /// The song on the plate. (Keys on the computer play nothing here.)
     fn show_surface(&mut self, ctx: &egui::Context) {
         let plate = self.plate.as_ref().map(|plate| plate.texture.id());
+        let why = self.why_no_sound();
         let Some(page) = &mut self.surface else { return };
         page.keep_up();
         let said = self.opening.as_deref().or(self.said.as_deref());
-        let said = said.or(self.no_sound.said.then_some(NO_SOUND));
+        let said = said.or(self.no_sound.said.then_some(why));
         let bare = egui::CentralPanel::default().frame(egui::Frame::NONE);
         let clicked = bare.show(ctx, |ui| {
             page.show(ui, plate);
@@ -1100,7 +1118,7 @@ impl SynthUI {
                 self.said = None;
             }
         } else if self.no_sound.said {
-            self.no_sound.said = !note(ui, at, NO_SOUND);
+            self.no_sound.said = !note(ui, at, self.why_no_sound());
         } else if let Some(song) = self.space.as_mut().filter(|song| song.waits()) {
             // (as on a song's picture)
             if note(ui, at, "Space to play") {

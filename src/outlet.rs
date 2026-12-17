@@ -36,7 +36,7 @@ pub enum Word {
 
 impl Outlet {
     /// So long an output may take to open before the window says that there is no sound.
-    const PATIENCE: Duration = Duration::from_secs(2);
+    pub const PATIENCE: Duration = Duration::from_secs(2);
 
     /// `begin` opens the stream, starts it, and says what it plays on. The stream stays on the
     /// thread that opened it.

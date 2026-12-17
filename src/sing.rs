@@ -20,6 +20,8 @@ pub mod cli;
 pub mod ear;
 pub mod echo;
 pub mod hits;
+#[cfg(feature = "app")]
+pub mod leave;
 pub mod sung;
 
 use crate::hand::{Hand, Tone};
