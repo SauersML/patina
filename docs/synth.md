@@ -30,7 +30,9 @@ Finder: to `patches` in a `Patina` folder in your Music folder). A patch is plai
 text, a knob and its value on each line, with the names that songs use. In a song,
 `track bass patch=sunbass` plays `sunbass.patch` from `patches` next to the song or
 from right beside it, else from `patches` where you started Patina, else the one
-built in: everything in [`patches/`](../patches) is.
+built in: everything in [`patches/`](../patches) is. On a Mac a name that is in none of
+these is looked for in the Music folder too, so a song from a terminal finds what you
+saved in the app.
 
 Every knob below can stand in a patch, be set for a track (`set bass.cutoff=900`)
 or move in a lane (`automate bass.cutoff`).
