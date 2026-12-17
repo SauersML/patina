@@ -464,6 +464,42 @@ fn what_was_set_aside_and_is_saved_again_is_made_again() {
     assert_eq!(song.text(), "bpm 120\ntrack bass\nB3:1 F4\nR:2\n");
 }
 
+/// Three places in one save, and one of them was just taken, so none of them is in. What
+/// they save next is one change to what they had read, however much of the first is in it.
+#[test]
+fn what_was_set_aside_is_nobodys_beginning() {
+    let text = "bpm 120\ntrack bass\nC4:1 D4 E4 F4\nG4:1 A4 B4 C5\nR:4\n";
+    let with = |first: &str| text.replace("D4", first).replace("A4", "A3").replace("R:4\n", "R:4\nC3:4\n");
+    let begin = |other: &str| {
+        let mut song = open("a.1", text);
+        change(&mut song, "D4", "D5");
+        song.outside(&with("D3")).unwrap().unwrap();
+        change(&mut song, "B4", other);
+        let now = text.replace("D4", "D5").replace("B4", other);
+        assert_eq!((song.text(), song.aside().len()), (now.as_str(), 1));
+        assert_eq!(song.save(), Some(now.as_str()));
+        song
+    };
+    // They have read the D5, or put back what stood there before: the other two are in,
+    // and what others did meanwhile stays
+    for first in ["D5", "D4"] {
+        let mut song = begin("B5");
+        song.outside(&with(first)).unwrap().unwrap();
+        assert_eq!((song.text(), song.aside().len()), (with("D5").replace("B4", "B5").as_str(), 1), "{first}");
+        let mut song = begin("B5");
+        song.outside(&with(first).replace("B4", "B5")).unwrap().unwrap();
+        assert_eq!((song.text(), song.aside().len()), (with("D5").replace("B4", "B5").as_str(), 1), "{first}");
+    }
+    // They want yet another note there, and may not have seen the D5: all of it waits
+    // again, until they insist
+    let mut song = begin("B5");
+    song.outside(&with("D2")).unwrap().unwrap();
+    assert_eq!((song.text(), song.aside().len()), (text.replace("D4", "D5").replace("B4", "B5").as_str(), 2));
+    assert!(song.save().is_some());
+    song.outside(&with("D2")).unwrap().unwrap();
+    assert_eq!(song.text(), with("D2").replace("B4", "B5"));
+}
+
 /// A hand tries another note, and may take it back. What somebody saves then belongs to the
 /// note that stands there, however much more the other one looks like theirs.
 #[test]
