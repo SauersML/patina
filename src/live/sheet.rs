@@ -1342,7 +1342,8 @@ mod tests {
             });
             let left: Vec<_> = names(&dir).iter().map(|name| std::fs::read_to_string(dir.join(name)).unwrap()).collect();
             assert!(left.iter().any(|text| text == "new"), "round {round}: {:?} {left:?}", names(&dir));
-            std::fs::remove_dir_all(&dir).unwrap();
+            // (some disks take a moment to let go of what has just been read)
+            patiently(|| std::fs::remove_dir_all(&dir)).unwrap();
         }
     }
 
