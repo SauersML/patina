@@ -1,0 +1,7 @@
+bpm 126
+tail 2
+track beat kit=909 vel=0.8
+(BD=x...x...x...x... SD=....x.......x... CH=..x...x...x...x.)x2
+track low gain=0.6
+A1:2 E1:2 C2:2 G1:2
+set reverb_wet=0
