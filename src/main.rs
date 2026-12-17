@@ -522,7 +522,7 @@ impl Sound {
         // whoever asks the system for an output now waits too: the window never came.)
         let next = Arc::clone(&self.next);
         let waits = self.outlet.as_ref().and_then(|_| Some(next.lock()).filter(|next| next.is_some()));
-        let output = if waits.is_none() { Some(Output::find()) } else { None };
+        let output = Some(Output::find());
         let rate = match &output {
             Some(output) => output.as_ref().map_or(self.rate, Output::rate),
             None => self.output_rate,
