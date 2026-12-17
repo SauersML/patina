@@ -4693,7 +4693,8 @@ fn parse_song_pass(
         }
     }
 
-    if events.is_empty() && vocal_specs.is_empty() {
+    // (one that goes round waits for its first note)
+    if events.is_empty() && vocal_specs.is_empty() && round.is_none() {
         return Err("song contains no events".into());
     }
     share_panel_macros(&mut events, &mut macros, &bare)?;

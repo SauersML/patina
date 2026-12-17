@@ -1710,6 +1710,7 @@ fn parse_errors() {
     assert!(parse_song("track a\nnot_a_note\n").is_err());
     assert!(parse_song("C4\n").is_err()); // notes before any track
     assert!(parse_song("bpm 100\n").is_err()); // no events at all
+    assert!(parse_song("bpm 100\nround 8 bars\n").is_ok());
 }
 
 /// Drum tracks: `kit=` routes the track to the rhythm section, drum
