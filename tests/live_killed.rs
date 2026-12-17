@@ -181,6 +181,28 @@ fn what_somebody_had_changed_they_can_take_out_before_a_kill() {
     assert_eq!(next.text(), with(&saved, "# three\n", "# lark\n"));
 }
 
+/// wren's edit is long on its way, and crow is killed before it arrives. But crow had heard
+/// what lark wrote later, and had it in the file. That isn't new there, so it doesn't come
+/// in a second time, wherever others have put something beside it since.
+#[test]
+fn what_was_heard_before_an_earlier_edit_comes_in_once() {
+    for wrens in 1..=6 {
+        let mut three = Three::new(SONG);
+        says(&mut three.songs[CROW], "# one\n", "# crow\n");
+        three.meet(&EVERYBODY);
+        (1..=wrens).for_each(|n| says(&mut three.songs[WREN], "# two\n", &format!("# wren {n}\n")));
+        (1..=6).for_each(|n| says(&mut three.songs[LARK], "# two\n", &format!("# lark {n}\n")));
+        three.meet(&[LARK, CROW]);
+        let saved = with(three.songs[CROW].text(), "# one\n", "# more\n");
+        let mut next = three.next("crow.bbbbb");
+        assert!(finds(&mut next, "crow", &saved));
+        let all = (1..=6).map(|n| format!("# lark {n}\n")).chain((1..=wrens).map(|n| format!("# wren {n}\n")));
+        all_there(&next, &all.collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>());
+        all_there(&next, &["# crow\n", "# more\n"]);
+        assert!(next.aside().is_empty(), "{:?}", next.aside());
+    }
+}
+
 /// crow has worked without a cable, and lark has written many lines meanwhile. They meet, and
 /// crow's program is killed before crow's file has any of that. crow's own edit is the last in
 /// everyone's order. All of lark's stay. If they are so many that nobody can tell what crow
