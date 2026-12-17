@@ -479,7 +479,7 @@ impl Sheet {
             }
             if !is_there || says.is_ok() && read == before.read {
                 before.news = false;
-                if is_there && (still < STAYS || before.only) {
+                if is_there && still < STAYS {
                     continue;
                 }
                 // (on Windows somebody may still have it for themselves)
