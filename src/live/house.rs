@@ -18,6 +18,7 @@ use super::{called, fence, new_name, Aside, Change, Refused, Song, LONGEST_LINE}
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
@@ -80,6 +81,8 @@ pub struct News {
     pub text: String,
     /// Since the version that was asked about. The places are in `text`.
     pub changes: Vec<Change>,
+    /// Who wrote what in it, from the first place to the last.
+    pub written: Vec<(Range<usize>, String)>,
     /// All that is set aside.
     pub aside: Vec<Aside>,
     /// Everyone else who has the song open.
@@ -384,6 +387,7 @@ impl House {
             version: song.version(),
             text: song.text().to_string(),
             changes: song.changes(since),
+            written: song.written(),
             aside: song.aside(),
             here: song.here().into_iter().filter(is_somebody).collect(),
             broken: room.broken.clone().or(broken),
