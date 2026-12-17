@@ -125,6 +125,11 @@ pair gets 60 % of the eighth they share. 0.5 is straight, 0.667 a triplet shuffl
 beat stays a quarter note. In a song with a `meter` line, a `|` off its bar line is
 reported.
 
+`round 8 bars` makes a song go round: played live, its first eight bars come again and
+again until you stop it, for an hour after the last change, and what rings at the end
+rings into the next round. A bounce has them once. Notes behind the round aren't heard
+live.
+
 ## Lanes
 
 `automate TRACK.KNOB` turns a knob over time. Knobs of the whole song (`reverb_wet`,

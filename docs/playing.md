@@ -48,7 +48,7 @@ reported there too, and the song plays on as it was.
 - **Knobs in the window** stay as you have turned them, and so does a sound chosen at the top, with its macros (a text that has macros for all tracks puts its own in their place). A knob that the old or the new text sets for the whole song, its drums or its voice goes to where the new text has it.
 - **It takes a moment**: the new song is first played silently from a few seconds before, as `--range` does. A song too heavy to be played faster than time never catches up; Patina gives up after 20 seconds and says so.
 - **An edit on the note page** plays its phrase alone, and is in the song once you save it or press Space there.
-- **Once the song is over**, a change is heard the next time you play it.
+- **Once the song is over**, a change is heard the next time you play it. With a line `round 8 bars` it is never over: those bars go round.
 - Only the song's own file is watched, not its patches and recordings. Not together with `--osc`.
 
 ## The whole song as one picture
