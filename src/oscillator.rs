@@ -118,12 +118,13 @@ pub struct Oscillator {
     /// SH-101 mixer) — so mixed waveforms are phase-locked by
     /// construction. All zeros = classic selector mode (`waveform`).
     mix: [f32; 4],
-    /// Whether the saw, the pulse, the triangle and the sine sound
-    /// (`sounding`).
-    sounds: [bool; 4],
     /// Where in a cycle the Moog sine's second diode pair starts and stops
     /// conducting (`diode_knees`).
     knees: [f32; 4],
+    settled: Settled,
+    /// The width the pulse last fell at, and how far the output jumped
+    /// (`fall_jump`).
+    fall: (f32, f32),
     /// 901-B residual tuning error, ADDITIVE IN HERTZ: the tracking
     /// resistors "lower the oscillator frequency by a given number of
     /// cycles, REGARDLESS of the magnitude of the control voltage"
@@ -199,6 +200,25 @@ fn diode_knees(skew: f32) -> [f32; 4] {
     [low, high, 1.0 - high, 1.0 - low]
 }
 
+/// What follows from the wave, the mix and the circuit alone (`settle`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Settled {
+    /// The source mixer is on.
+    mixed: bool,
+    /// Which waves sound: saw, pulse, triangle, sine. Only the first two have
+    /// edges of their own, and only the triangle and the Moog sine corners.
+    sounds: [bool; 4],
+    /// Where a pulse that sounds alone stands, down and up.
+    levels: Option<[f32; 2]>,
+    /// `jump` where the ramp wraps.
+    wrap: f32,
+    /// `turn` of the triangle where the ramp wraps, and at a half with the
+    /// pulse down and up.
+    tips: [f32; 3],
+    /// `turn` at the Moog sine's knees, with the pulse down and up.
+    knees: [[f32; 4]; 2],
+}
+
 /// One sample before its last edges. Under hard sync an edge is known only
 /// once the master has wrapped, too late to round the two samples before it;
 /// so they wait here.
@@ -249,7 +269,7 @@ impl Oscillator {
         // The wider factory acceptance made bass stacks audibly wander and
         // turned large automated chord glides into unrelated pitch smears.
         let hz_offset = (rand01(&mut rng) - 0.5) * 0.12;
-        Self {
+        let mut osc = Self {
             phase,
             frequency: AtomicU32::new(frequency.to_bits()),
             freq_mult: 1.0,
@@ -270,12 +290,15 @@ impl Oscillator {
             curvature,
             hz_offset,
             mix: [0.0; 4],
-            sounds: [true, false, false, false],
             knees: diode_knees(skew),
+            settled: Settled::default(),
+            fall: (f32::NAN, 0.0),
             last_hz: frequency,
             held: [Held::default(); 2],
             owed: 0.0,
-        }
+        };
+        osc.settle();
+        osc
     }
 
     /// Step `factor` times a sample from now on (1 = the card's rate): the
@@ -293,7 +316,7 @@ impl Oscillator {
     /// it to the classic selector.
     pub fn set_mix(&mut self, mix: [f32; 4]) {
         self.mix = mix.map(|m| m.clamp(0.0, 1.0));
-        self.sounds = self.sounding();
+        self.settle();
     }
 
     /// Trim culture differs by maker: the 4027-1 converter boards carry a
@@ -389,12 +412,12 @@ impl Oscillator {
         // must not fall silent: so edges are rounded less again, not more.
         let dt = if dt > 0.5 { 0.25 / dt } else { dt };
         let high = t < self.duty;
-        let mut y = self.convert(t, high);
-        let [saw, pulse, triangle, sine] = self.sounds;
+        let mut y = self.output(t, high);
+        let [saw, pulse, triangle, sine] = self.settled.sounds;
         if saw || pulse {
             let wrap = self.polyblep(t, dt);
             if wrap != 0.0 {
-                y += wrap * self.jump((1.0, false), (0.0, true));
+                y += wrap * self.settled.wrap;
             }
         }
         if pulse {
@@ -402,7 +425,7 @@ impl Oscillator {
             let from_fall = if high { t - self.duty + 1.0 } else { t - self.duty };
             let fall = self.polyblep(from_fall, dt);
             if fall != 0.0 {
-                y += fall * self.jump((self.duty, true), (self.duty, false));
+                y += fall * self.fall_jump();
             }
         }
         if (triangle || sine) && self.near_a_corner(t, dt) {
@@ -411,15 +434,50 @@ impl Oscillator {
         y
     }
 
-    /// Which waves sound: saw, pulse, triangle, sine. Only the first two have
-    /// edges of their own, and only the triangle and the Moog sine corners.
-    fn sounding(&self) -> [bool; 4] {
+    /// A setting has changed: work out what follows from it.
+    fn settle(&mut self) {
         use Waveform::*;
-        if self.mix.iter().any(|&m| m > 0.0) {
+        let mixed = self.mix.iter().any(|&m| m > 0.0);
+        let sounds = if mixed {
             self.mix.map(|m| m > 0.0)
         } else {
             [Sawtooth, Square, Triangle, Sine].map(|w| w == self.waveform)
+        };
+        // (first, because `convert` asks for it)
+        self.settled = Settled { mixed, sounds, ..Settled::default() };
+        self.fall = (f32::NAN, 0.0);
+        let (end, start) = ((1.0, false), (0.0, true));
+        self.settled.wrap = self.jump(end, start);
+        let [saw, pulse, triangle, sine] = sounds;
+        if pulse && !(saw || triangle || sine) {
+            self.settled.levels = Some([false, true].map(|high| self.convert(0.0, high)));
         }
+        let corner = |at: f32, high: bool| self.turn((at, high), (at, high));
+        let tips = if triangle { [self.turn(end, start), corner(0.5, false), corner(0.5, true)] } else { [0.0; 3] };
+        let bent = sine && self.model == CircuitModel::Moog;
+        let knees = [false, true].map(|high| self.knees.map(|at| if bent { corner(at, high) } else { 0.0 }));
+        (self.settled.tips, self.settled.knees) = (tips, knees);
+    }
+
+    /// `convert`, unless it is known already.
+    #[inline]
+    fn output(&self, t: f32, high: bool) -> f32 {
+        match self.settled.levels {
+            Some(levels) => levels[high as usize],
+            None => self.convert(t, high),
+        }
+    }
+
+    /// `jump` where the pulse falls. In a mix it depends on the pulse's width.
+    #[inline]
+    fn fall_jump(&mut self) -> f32 {
+        if let Some([down, up]) = self.settled.levels {
+            return down - up;
+        }
+        if self.fall.0 != self.duty {
+            self.fall = (self.duty, self.jump((self.duty, true), (self.duty, false)));
+        }
+        self.fall.1
     }
 
     /// Whether `corners` may have something to round at `t`. The second half
@@ -429,7 +487,7 @@ impl Oscillator {
         // (a hair more than the two samples `corner` reaches)
         let reach = 2.0 * dt + 1e-5;
         let t = if t < 0.5 { t } else { 1.0 - t };
-        let [.., triangle, sine] = self.sounds;
+        let [.., triangle, sine] = self.settled.sounds;
         let [low, high, ..] = self.knees;
         (triangle && t.min(0.5 - t) < reach)
             || (sine && self.model == CircuitModel::Moog && (t - low).abs().min((t - high).abs()) < reach)
@@ -440,22 +498,20 @@ impl Oscillator {
     #[inline(never)]
     fn corners(&self, t: f32, dt: f32) -> f32 {
         let mut y = 0.0;
-        let mut round = |at: f32, before: (f32, bool), after: (f32, bool)| {
+        let mut round = |at: f32, turn: f32| {
             let far = (t - at).abs();
             if far < 2.0 * dt || far > 1.0 - 2.0 * dt {
-                y += (corner(far / dt) + corner((1.0 - far) / dt)) * dt * self.turn(before, after);
+                y += (corner(far / dt) + corner((1.0 - far) / dt)) * dt * turn;
             }
         };
-        let [.., triangle, sine] = self.sounds;
+        let Settled { sounds: [.., triangle, sine], tips: [wrap, down, up], knees, .. } = self.settled;
         if triangle {
-            round(0.0, (1.0, false), (0.0, true));
-            let half = (0.5, 0.5 < self.duty);
-            round(0.5, half, half);
+            round(0.0, wrap);
+            round(0.5, if 0.5 < self.duty { up } else { down });
         }
         if sine && self.model == CircuitModel::Moog {
-            for at in self.knees {
-                let knee = (at, at < self.duty);
-                round(at, knee, knee);
+            for (n, at) in self.knees.into_iter().enumerate() {
+                round(at, knees[(at < self.duty) as usize][n]);
             }
         }
         y
@@ -550,7 +606,7 @@ impl Oscillator {
         let mut reset = sync.filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0) as f64);
         let (from, to) = (last.duty as f64, self.duty as f64);
         let past_duty = |phase: f64, left: f64| phase - (to + (from - to) * left);
-        let [_, pulse, triangle, sine] = self.sounds;
+        let [_, pulse, triangle, sine] = self.settled.sounds;
         let tip: &[f32] = if triangle { &[0.5] } else { &[] };
         let knees: &[f32] = if sine && self.model == CircuitModel::Moog { &self.knees } else { &[] };
         let high = loop {
@@ -594,7 +650,7 @@ impl Oscillator {
         if !wave {
             return 0.0;
         }
-        self.convert(ready.t, ready.high) + round[0]
+        self.output(ready.t, ready.high) + round[0]
     }
 
     /// The converters, the mixer and the output stage behind the ramp at `t`,
@@ -646,8 +702,7 @@ impl Oscillator {
             amp_sine * shaped
         };
 
-        let mixer_on = self.mix.iter().any(|&m| m > 0.0);
-        let raw_sample = if mixer_on {
+        let raw_sample = if self.settled.mixed {
             let mut s = 0.0;
             if self.mix[0] > 0.0 {
                 s += self.mix[0] * saw_out(self);
@@ -710,6 +765,7 @@ impl Oscillator {
 
     pub fn set_model(&mut self, model: CircuitModel) {
         self.model = model;
+        self.settle();
     }
 
     /// What rounds off a jump by 1 at phase 0 (polyBLEP; Valimaki and
@@ -817,7 +873,7 @@ impl Oscillator {
 
     pub fn set_waveform(&mut self, waveform: Waveform) {
         self.waveform = waveform;
-        self.sounds = self.sounding();
+        self.settle();
     }
 
     pub fn note_to_frequency(note: u8) -> f32 {
@@ -1007,6 +1063,52 @@ mod tests {
         }
     }
 
+    /// What is kept is what would come out fresh, whichever setting changed
+    /// last.
+    #[test]
+    fn what_is_settled_follows_the_settings() {
+        let mut osc = Oscillator::new(48000.0, 440.0, 9);
+        let changes: [(&str, fn(&mut Oscillator)); 10] = [
+            ("new", |_| ()),
+            ("triangle", |o| o.set_waveform(Waveform::Triangle)),
+            ("ARP triangle", |o| o.set_model(CircuitModel::Arp)),
+            ("ARP mix", |o| o.set_mix([0.7, 0.0, 0.4, 0.0])),
+            ("Moog mix", |o| o.set_model(CircuitModel::Moog)),
+            ("a pulse alone in the mixer", |o| o.set_mix([0.0, 0.9, 0.0, 0.0])),
+            ("a quieter pulse and a sine", |o| o.set_mix([0.0, 0.3, 0.0, 0.3])),
+            ("mixer off", |o| o.set_mix([0.0; 4])),
+            ("pulse", |o| o.set_waveform(Waveform::Square)),
+            ("digital pulse", |o| o.set_model(CircuitModel::Digital)),
+        ];
+        for (name, change) in changes {
+            change(&mut osc);
+            let kept = osc.settled;
+            osc.settle();
+            assert_eq!(kept, osc.settled, "{name}");
+            for (t, high) in [(0.0, true), (0.2, true), (0.6, false), (1.0, false)] {
+                assert_eq!(osc.output(t, high), osc.convert(t, high), "{name}: {t} of a cycle");
+            }
+        }
+    }
+
+    /// Where the pulse falls, the output jumps as far as the width, the mix
+    /// and the circuit of this very sample say.
+    #[test]
+    fn the_fall_follows_the_width() {
+        let mut osc = Oscillator::new(48000.0, 440.0, 9);
+        for model in [CircuitModel::Moog, CircuitModel::Arp] {
+            osc.set_model(model);
+            for mix in [[0.0, 0.7, 0.0, 0.0], [0.6, 0.7, 0.0, 0.0], [0.0, 0.7, 0.9, 0.4]] {
+                osc.set_mix(mix);
+                for width in [0.3, 0.3, 0.4, 0.8] {
+                    osc.duty = width;
+                    let fresh = osc.jump((width, true), (width, false));
+                    assert_eq!(osc.fall_jump(), fresh, "{model:?} {mix:?}, width {width}");
+                }
+            }
+        }
+    }
+
     /// `step` only asks for corners where one is near. It misses none, and on
     /// low notes it seldom asks.
     #[test]
@@ -1043,7 +1145,7 @@ mod tests {
                         osc.set_mix(mix);
                         let wrap = osc.jump((1.0, false), (0.0, true));
                         let fall = osc.jump((0.37, true), (0.37, false));
-                        let [saw, pulse, ..] = osc.sounds;
+                        let [saw, pulse, ..] = osc.settled.sounds;
                         assert_eq!(wrap != 0.0, saw || pulse, "{model:?} {wave:?} {mix:?} {hz} Hz, wrap: {wrap} V");
                         assert_eq!(fall != 0.0, pulse, "{model:?} {wave:?} {mix:?} {hz} Hz, fall: {fall} V");
                     }
