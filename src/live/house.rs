@@ -33,6 +33,8 @@ const STEP: Duration = Duration::from_millis(8);
 const LAST: Duration = Duration::from_secs(1);
 /// How long somebody who comes waits for the song.
 const COMES: Duration = Duration::from_secs(5);
+/// How long somebody may still be here who was killed.
+const GHOST: Duration = Duration::from_millis(500);
 /// If the file says something that nobody has said, how long to wait for a guest
 /// who knows about it. (The one that had the file may have gone just then.)
 const KNOWS_MORE: Duration = Duration::from_millis(400);
@@ -209,7 +211,13 @@ impl House {
             // (who else is here is said right after the song)
             std::thread::sleep(LOOK_EVERY);
             let me = house.name();
-            if !house.news(0).here.iter().any(|who| called(who) == called(&me)) {
+            let is_taken = || house.news(0).here.iter().any(|who| called(who) == called(&me));
+            // (whoever was killed is still here for an instant)
+            let since = Instant::now();
+            while name.is_some() && is_taken() && since.elapsed() < GHOST {
+                std::thread::sleep(LOOK_EVERY / 2);
+            }
+            if !is_taken() {
                 return Ok(house);
             }
             if name.is_some() {
