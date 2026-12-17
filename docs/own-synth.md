@@ -24,6 +24,7 @@ A short burst of noise goes round and round in a delay as long as one period of 
 | `pitch`, `note`, `vel` | the note's frequency (with bends, tuning and glide), its key number, its velocity 0..1. If no line says `vel`, soft notes are simply quieter |
 | `t`, `s`, `p` | since the note began: seconds, beats, and 0..1 through its written length (played live: one beat) |
 | `b`, `beat` | the song's beat, and how long a beat is |
+| `idle` | the seconds since the track's last key, whichever note that was, so a new key reaches the notes that still sound: `out = saw(pitch)*(idle < 1s)` falls silent after a second until the next key |
 | `gate`, `side` | 1 while the key is down; -1 in the left ear and 1 in the right, so whatever uses it is stereo |
 
 Numbers take units: `9ms 2s 800hz 2khz -6db 7st 10ct`. All the arithmetic and functions of the lanes' [`{expressions}`](songs.md#lanes-that-follow-a-formula) work here (`sin exp min clamp mix smoothstep seq ? :` …; the chaotic systems, `tan`, `atan` and `sinh` only in lanes). `noise(t*5)` wanders smoothly and `rand(1)` is a number a note draws once; each note draws its own.
@@ -87,3 +88,13 @@ Every synth starts equally loud: a few notes of it are measured when the song lo
 A block alone in `NAME.patch`, next to the song or in `patches/`, can be played by any song with `synth=NAME`. Oscillators, FM and distortion run at four times the song's rate, so that very little folds back into the sound, and nothing is allocated while it plays. Reverb, echo, ducking and the rest are [the track's](mixer.md), as for every instrument. Demo: `songs/clay.song`.
 
 **One that comes with Patina: `synth=midair`,** a dry pluck that turns into a pad because time stops inside it. Tap a key and it falls like any pluck. Hold the key and it stops in mid-air, about halfway down. Let go, and it falls the rest of its way as if nothing had happened. Inside it a wheel lights up one overtone after another, 25 rounds a second, which is a rough rattle; as time brakes, the rattle becomes single plinks, then slow waves, then an almost still chord, and only octaves and fifths stay. `stop` is the brake: 0 a plain pluck, 0.9 a long ring, 1 endless. A held note whose `stop` has gone down to 0 only comes back with a new key; a dip to about 0.9 just makes the pad quieter. `long` is how long the pluck is, `shine` how bright, and `colour` lets the other overtones stay. It is made for keys up to about C5; above that it gets bright. A held note takes about 4 % of a core. For now it plays through a song: `track pad synth=midair`. It is [`patches/midair.patch`](../patches/midair.patch), 23 lines to copy and change; demo: `songs/midair.song`.
+
+**And `synth=stormglass`,** a riff that turns into a storm of its own notes, and one key turns the storm back into the riff.
+
+```song
+bpm 96
+track glass synth=stormglass reverb_send=0.12
+>0 E1:31 >0.5 G3:30.5 >1.5 B2:29.5 >2.25 F#3:28.75 >24 C2:7
+```
+
+Hold what you play. Each note strikes again every `lap` beats [4], so the riff goes round by itself. With every lap in which no key is struck, the strokes ring longer and tear apart, and after `laps` of them [4] it is a storm. You can still tell the notes in it: only what lies above their lowest overtones has turned to wind. The notes stay and time comes apart: of the rhythm only the lowest strokes are left, about 3 dB of them, so a riff without low notes keeps even less of it. Any new key brings time back, and with it the riff, at once, dry and in the middle. `storm` [0] up to 1 brings the weather by hand, `tone` [700 Hz] is how bright all of it is. A note takes about 3.5 % of a core. For now it plays through a song. It is [`patches/stormglass.patch`](../patches/stormglass.patch), 40 lines to copy and change; demo: `songs/stormglass.song`.

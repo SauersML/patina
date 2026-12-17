@@ -213,6 +213,7 @@ struct Now<'a> {
     dt: f64,
     beat: f64,
     since: f64,
+    idle: f64,
     /// Beats a (fast) sample.
     step: f64,
     length: f64,
@@ -234,6 +235,7 @@ impl Now<'_> {
             Op::Time => self.t + i * self.dt,
             Op::Beat => self.beat + i * self.step,
             Op::Since => self.since + i * self.step,
+            Op::Idle => self.idle + i * self.dt,
             Op::Progress => ((self.t + i * self.dt) / self.length).min(1.0),
             Op::Gate => self.gate as f64,
             Op::Pitch => way(self.hz[0], self.hz[1]),
@@ -245,7 +247,7 @@ impl Now<'_> {
 
 fn is_moving_word(op: Op) -> bool {
     use Op::*;
-    matches!(op, Time | Beat | Since | Progress | Gate | Pitch | Knob(_))
+    matches!(op, Time | Beat | Since | Idle | Progress | Gate | Pitch | Knob(_))
 }
 
 /// Where arguments are read from.
@@ -416,7 +418,7 @@ impl Voice {
     }
 
     /// The next block, into `out`.
-    fn block(&mut self, code: &Code, desk: &mut Desk, r: &Rates, goals: &[f32], step: f64) {
+    fn block(&mut self, code: &Code, desk: &mut Desk, r: &Rates, goals: &[f32], step: f64, idle: f64) {
         let n = BLOCK * r.times;
         // where the pitch and the knobs are at the block's end
         let (first, start) = (self.t == 0.0, self.hz);
@@ -444,6 +446,7 @@ impl Voice {
             dt: 1.0 / r.fast,
             beat: self.beat + self.since,
             since: self.since,
+            idle,
             step: step / r.times as f64,
             length: self.length,
             gate: if self.held { 1.0 } else { 0.0 },
@@ -1082,6 +1085,8 @@ pub struct SynthInstrument {
     /// The next note's length, s, when the song knows it.
     length: Option<f64>,
     last_hz: Option<f64>,
+    /// Samples since the last key.
+    idle: u64,
     /// With one voice: the keys held down, the newest last.
     keys: Vec<(u8, f64)>,
     count: u64,
@@ -1136,6 +1141,7 @@ impl SynthInstrument {
             step: 2.0 / song,
             length: None,
             last_hz: None,
+            idle: 0,
             keys: Vec::with_capacity(128),
             count: 0,
             synth,
@@ -1186,6 +1192,7 @@ impl SynthInstrument {
         // (rounded, so that every machine means the same pitch)
         let hz = hz as f32 as f64;
         let length = self.length.take();
+        self.idle = 0;
         self.keys.retain(|k| k.0 != key);
         if self.keys.len() < 128 {
             self.keys.push((key, hz));
@@ -1277,11 +1284,13 @@ impl SynthInstrument {
     /// One stereo sample, volts.
     pub fn render(&mut self) -> (f32, f32) {
         let code = &self.synth.code;
+        let idle = self.idle as f64 / self.rates.song;
+        self.idle += 1;
         let mut sum = self.tail;
         self.tail = self.tail.map(|x| flush(x * self.rates.tail));
         for v in self.voices.iter_mut().filter(|v| v.on) {
             if v.at == BLOCK {
-                v.block(code, &mut self.desk, &self.rates, &self.goals, self.step);
+                v.block(code, &mut self.desk, &self.rates, &self.goals, self.step, idle);
             }
             let x = v.out[v.at];
             v.at += 1;
