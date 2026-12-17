@@ -1085,6 +1085,23 @@ fn a_song_that_grows_takes_nothing_away() {
     assert!(open("a.1", BASS).takes_all(&more));
 }
 
+/// Comments are no song. All of them can be others and the notes still stand there, and what
+/// somebody else has written meanwhile stays too.
+#[test]
+fn whoever_changes_every_comment_takes_nothing_away() {
+    let notes = |from: usize| (from..from + 40).map(|n| format!("# w{n:05}\n")).collect::<String>();
+    let (old, new) = (format!("{}{BASS}", notes(0)), format!("{}{BASS}", notes(40)));
+    let mut room = Room::new(vec![open("a.1", &old), open("b.1", &old)], 1);
+    room.meet();
+    assert!(!room.songs[0].takes_all(&new));
+    change(&mut room.songs[1], "D4", "F4");
+    room.meet();
+    room.songs[0].outside(&new).unwrap().unwrap();
+    room.meet();
+    assert_eq!(room.text(), new.replace("D4", "F4"));
+    assert!(room.songs.iter().all(|song| song.aside().is_empty()));
+}
+
 /// Undo in the editor, or git: what was saved from there goes, and what
 /// others did since stays.
 #[test]
