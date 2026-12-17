@@ -48,10 +48,6 @@ impl Began {
     }
 }
 
-/// They said no when macOS asked, perhaps long ago, and it doesn't ask again.
-const REFUSED: &str = "Patina isn't allowed to listen. You can change that in System Settings, \
-     Privacy & Security, Microphone; then open Patina once more";
-
 /// What the loudspeakers play while the microphone is open.
 pub struct Played {
     rate: f32,
@@ -156,15 +152,15 @@ impl Ear {
     }
 
     pub fn open() -> Ear {
-        Ear::open_if(leave::is_given)
+        Ear::open_if(leave::to_listen)
     }
 
-    pub(crate) fn open_if(is_given: fn() -> bool) -> Ear {
+    pub(crate) fn open_if(leave: fn() -> Result<(), &'static str>) -> Ear {
         let (open, gone) = channel();
         let ear = Ear::new(Some(open));
         let (tape, lost, why) = (Arc::clone(&ear.tape), Arc::clone(&ear.lost), Arc::clone(&ear.why));
         std::thread::spawn(move || {
-            if let Err(e) = keep(&tape, &lost, &gone, is_given) {
+            if let Err(e) = keep(&tape, &lost, &gone, leave) {
                 let _ = why.set(e);
             }
         });
@@ -206,12 +202,10 @@ fn keep(
     tape: &Arc<Mutex<Tape>>,
     lost: &Arc<AtomicBool>,
     gone: &Receiver<()>,
-    is_given: fn() -> bool,
+    leave: fn() -> Result<(), &'static str>,
 ) -> Result<(), String> {
     // (asked for before it's opened: a Mac that refuses opens it all the same, and gives silence)
-    if !is_given() {
-        return Err(REFUSED.into());
-    }
+    leave()?;
     let device = microphone().ok_or("there is no microphone")?;
     let config = device.default_input_config().map_err(|e| format!("the microphone can't be used: {e}"))?;
     let rate = config.sample_rate().0;
