@@ -514,6 +514,8 @@ fn a_song_without_a_note_is_still_a_song() {
     player.press(Modifiers::COMMAND, Key::Z);
     assert_eq!(file.text(), text);
 
+    let file = File::new("last-of-two", text);
+    let mut player = Player::new(&file);
     let at = player.note(0.0, 52.0).center();
     let up = vec2(0.0, -2.0 * player.view().semi_of(&player.page.score.bands[0]));
     player.take(at, up);
