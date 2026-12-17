@@ -49,6 +49,11 @@ impl Past {
         }
     }
 
+    /// What each of them knew, the oldest first.
+    pub fn knew(&self) -> impl DoubleEndedIterator<Item = &Knew> {
+        self.texts.iter().map(|(knew, _)| knew)
+    }
+
     pub fn last(&self) -> Option<&Knew> {
         self.texts.last().map(|(knew, _)| knew)
     }
