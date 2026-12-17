@@ -1246,3 +1246,53 @@ mod tests {
         assert_eq!(Param::CompAttack.switch_value(3.0), 3.0);
     }
 }
+
+#[cfg(test)]
+mod kick_probe {
+    use super::*;
+    const NOTES: [u8; 6] = [0, 1, 2, 3, 4, 5];
+    const AT: &str = "/tmp/kick_probe_115";
+    /// Every drum by itself, on a fresh engine, at four strengths.
+    fn play(values: &[f32], note: u8) -> Vec<f32> {
+        let (defs, mut vm) = (param_defs(), engine(48000.0));
+        for (def, &value) in defs.iter().zip(values) {
+            def.apply(&mut vm, value);
+        }
+        let mut heard = Vec::new();
+        for velocity in [1.0, 0.3, 0.7, 0.5] {
+            note_on(&mut vm, 0, note, velocity);
+            for _ in 0..12000 {
+                let (l, r) = vm.render_next();
+                heard.extend([l, r]);
+            }
+        }
+        heard
+    }
+    fn energy(heard: &[f32]) -> f64 {
+        heard.iter().step_by(2).map(|&x| (x as f64).powi(2)).sum()
+    }
+
+    #[test]
+    fn probe() {
+        std::fs::create_dir_all(AT).unwrap();
+        let defs = param_defs();
+        println!("KNOBS {}", defs.len());
+        for kit in ["start", "turned"] {
+            let own = |id: &str| ["bd_", "rs_", "sd_", "cp_", "hh_", "ch_", "oh_"].iter().any(|k| id.starts_with(k));
+            let value = |def: &ParamDef| match def {
+                ParamDef::Float(f) if kit == "turned" && own(def.id()) => f.min + 0.8 * (f.max - f.min),
+                _ => def.default_value(),
+            };
+            let values: Vec<f32> = defs.iter().map(value).collect();
+            let text: String = defs.iter().zip(&values).map(|(def, v)| format!("{} {v:?}\n", def.id())).collect();
+            println!("SAVED {kit}\n{text}END");
+            std::fs::write(format!("{AT}/{kit}.txt"), text).unwrap();
+            for note in NOTES {
+                let heard = play(&values, note);
+                println!("THEN {kit} {note} {:?}", energy(&heard));
+                let raw: Vec<u8> = heard.iter().flat_map(|x| x.to_le_bytes()).collect();
+                std::fs::write(format!("{AT}/{kit}-{note}.raw"), raw).unwrap();
+            }
+        }
+    }
+}
