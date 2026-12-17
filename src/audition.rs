@@ -464,7 +464,7 @@ impl Chase {
     }
 
     /// The next thing done before that moment.
-    pub fn tell(&mut self, e: SongEvent) {
+    pub fn tell(&mut self, mut e: SongEvent) {
         let sings_one = self.sings_one;
         let keyboard = |ch: u16| {
             !on_deck(ch, sings_one) && instrument_for_channel(ch).is_none() && kit_for_channel(ch).is_none()
@@ -528,7 +528,10 @@ impl Chase {
                 }
             }
             EventKind::Guitar { .. } | EventKind::Violin { .. } => hand(&mut self.hands, e, *p),
-            EventKind::VoxLead { .. } => *sung = Some((e.kind, false)),
+            EventKind::VoxLead { ref mut next, .. } => {
+                *next -= (*p - e.time) as f32;
+                *sung = Some((e.kind, false));
+            }
             // hits and picks that have been and gone
             EventKind::DuckHit { .. } | EventKind::SliceOn { .. } => {}
         }
@@ -785,6 +788,27 @@ mod tests {
         // a syllable that is over stays over, and the next one has not begun
         let (part, full) = both(&song("[A2 E3 A3]:2=AA R:8 [A2 E3 A3]:2=AA"), 6, 8);
         assert!(part < full * 1.5 + 1e-4, "{part} in the range, {full} in the song");
+    }
+
+    /// Started inside a held word, its glide is sung before the next one as in
+    /// the whole song: "go" closes to its "oo", which is darker.
+    #[test]
+    fn a_range_inside_a_word_has_its_glide() {
+        let text = "bpm 60\ntail 0\ntrack v vox\nA2:12=OW A2:2=S-AA\n\
+                    automate vox_level\n0\nautomate vox_dry\n1\n";
+        let song = parse_song_text(text).unwrap();
+        let whole: Vec<_> = render_offline_solo(&song, RATE, None).skip(11 * 48000).take(48000).collect();
+        let bright = |y: &[(f32, f32)], from: usize, to: usize| {
+            let y = &y[from * 48..to * 48];
+            let steps: f32 = y.windows(2).map(|w| (w[1].0 - w[0].0).powi(2)).sum();
+            (steps / y.iter().map(|v| v.0 * v.0).sum::<f32>()).sqrt()
+        };
+        // the S begins 895 ms into the range
+        let (held, sung) = (bright(&whole, 300, 500), bright(&whole, 830, 890));
+        let part = bright(&cut(text, range("11..12")), 830, 890);
+        // (0.86 of the vowel's brightness; 1.04 where the S cuts the glide off, as with `words=wait`)
+        assert!(sung < 0.9 * held, "the song sings the glide: {sung} after {held}");
+        assert!((part / sung - 1.0).abs() < 0.1, "{part} in the range, {sung} in the song, {held} held");
     }
 
     /// A chord let go over the synth's sustain pedal sounds until the pedal
