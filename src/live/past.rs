@@ -147,10 +147,18 @@ impl Past {
                 return None;
             }
         }
-        let near = self.texts.iter().zip(&far).rev().filter(|(_, far)| **far == least).map(|(text, _)| text);
         let differs = |text: &str| words::apart(text, file);
+        let with_text = |i: usize| (i, self.text(&self.texts[i].1));
         // Words decide where whole lines don't
-        let near = near.map(|(knew, text)| (knew.clone(), self.text(text))).min_by_key(|(_, text)| differs(text))?;
+        let near = (0..far.len()).rev().filter(|i| far[*i] == least).map(with_text);
+        let (at, text) = near.min_by_key(|(_, text)| differs(text))?;
+        // A line that came later and has been changed since is one more in the file and one
+        // less, so whole lines speak for the text before it. But who has changed it has read it
+        let is_later = |i: &usize| far[*i] > least && self.texts[*i].0 > self.texts[at].0;
+        let later = (0..far.len()).rev().filter(is_later).map(with_text);
+        let later = later.filter(|(_, there)| words::went_on(&text, there, file)).min_by_key(|(i, _)| far[*i]);
+        let (at, text) = later.unwrap_or((at, text));
+        let near = (self.texts[at].0.clone(), text);
         // Who does a wish takes its line out, and then the file looks like a copy from
         // before it was said. It is none if it has done what it lacks, and is as close
         let nearest = differs(&near.1);
