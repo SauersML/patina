@@ -705,7 +705,7 @@ fn what_lies_behind_the_round_is_pale() {
     let mut player = Player::new(&file);
     let shows = |player: &Player, i: usize| {
         let (view, band) = (player.view(), &player.page.score.bands[0]);
-        let form = player.page.form(&view, band, 0, &band.bodies[i]);
+        let form = player.page.ink().form(&view, band, 0, &band.bodies[i]);
         (form.right() < SCREEN.right(), form.rows.iter().map(|row| row[2]).fold(0.0, f32::max))
     };
     assert_eq!([0, 1, 2].map(|i| shows(&player, i)), [(true, 1.0), (true, 1.0), (true, paint::UNHEARD)]);
