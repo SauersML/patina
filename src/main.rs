@@ -1183,19 +1183,19 @@ USAGE:
                                              (growl,piano: choose in the window)
     patina --osc <port | address:port>       ... and let other programs play it over
                                              Open Sound Control (also with --play)
-    patina --play <song> --render <out.wav>  bounce a song offline, no audio device
-    patina --play <song> --render-stems <dir>
+    patina <song> --render <out.wav>         bounce a song offline, no audio device
+    patina <song> --render-stems <dir>
                                              one wav per track, soloed through the
                                              full engine, with a level table
-    patina --play <song> --multitrack <dir>  the tracks and the rooms as files that
+    patina <song> --multitrack <dir>         the tracks and the rooms as files that
                                              add up, to mix somewhere else
-    patina --play <song> --export-events <out.json>
+    patina <song> --export-events <out.json>
                                              the parsed score as timed events
-    patina --play <song> --export-midi <out.mid>
+    patina <song> --export-midi <out.mid>
                                              its notes, tempos and sections for a
                                              sequencer (--range ..64 ends it there,
                                              --solo and --mute choose tracks)
-    patina --play <song> --export-logic <dir>
+    patina <song> --export-logic <dir>
                                              a folder to build the song from in
                                              Logic Pro: that file, the sounds,
                                              the faders and the automation
@@ -1233,12 +1233,14 @@ ENVIRONMENT:
     PATINA_LANES=N   --render runs its voice cards on N threads: the same samples,
                      sooner only where that many cores have nothing else to do
 
-Song format reference: the header of src/song.rs, and docs/songs.md.";
+THE MANUAL of this version, how to write a song first of all:
+    https://github.com/SauersML/patina/blob/v{version}/docs/songs.md";
 
 fn usage() -> String {
     USAGE
         .replace("{render}", patina::render::RenderOptions::USAGE)
         .replace("{audition}", patina::audition::USAGE)
+        .replace("{version}", env!("CARGO_PKG_VERSION"))
 }
 
 /// The app's options, each with what has to stand behind it.
