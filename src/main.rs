@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use patina::bench;
 use patina::ferry::Ferry;
 use patina::midi_handler::MidiHandler;
 use patina::osc;
@@ -36,7 +37,7 @@ impl eframe::App for SynthApp {
             self.midi.refresh();
             self.ui.set_midi_missing(self.midi.missing());
             if let Some(booth) = self.sound.look() {
-                self.ui.move_tuner_to(booth);
+                self.ui.move_notes_to(booth);
             }
             self.ui.set_sound_missing(self.sound.stream.is_none());
             self.scanned_at = Instant::now();
@@ -498,9 +499,15 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     let tray: Arc<Tray> = Arc::default();
     let (booth, speaker) = booth::open(rate, Arc::clone(&tray));
     // (before the audio callback has the relay)
-    let line = deck.as_ref().and_then(|(_, relay)| Some(relay.as_ref()?.line()));
+    let line = || deck.as_ref().and_then(|(_, relay)| Some(relay.as_ref()?.line()));
+    let bench = order.song.as_deref().and_then(|path| {
+        bench::Page::open(path, Arc::clone(&booth), line()).unwrap_or_else(|e| {
+            eprintln!("the page of notes stays closed: {e}");
+            None
+        })
+    });
     let tuner = order.song.as_deref().zip(read).and_then(|(path, read)| {
-        roll::Page::open(path, read, booth, line).unwrap_or_else(|e| {
+        roll::Page::open(path, read, booth, line()).unwrap_or_else(|e| {
             eprintln!("the tuner stays closed: {e}");
             None
         })
@@ -532,6 +539,9 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     let mut ui = window(voice_manager, sound.song.is_some());
     ui.remember_in(patina::settings::file());
     ui.set_sound_missing(sound.stream.is_none());
+    if let Some(page) = bench {
+        ui.set_bench(page, false);
+    }
     if let Some(page) = tuner {
         ui.set_tuner(page, false);
     }

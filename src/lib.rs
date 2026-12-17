@@ -109,6 +109,8 @@ pub mod xmod;
 #[cfg(feature = "app")]
 pub mod aurora_gpu;
 #[cfg(feature = "app")]
+pub mod bench;
+#[cfg(feature = "app")]
 pub mod midi_file;
 #[cfg(feature = "app")]
 pub mod midi_handler;

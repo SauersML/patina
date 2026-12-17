@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::aurora_gpu;
+use crate::bench;
 use crate::host_params::param_defs;
 use crate::macros::Wiring;
 use crate::pages::{tab, Panel, ParamHost, Sound};
@@ -267,15 +268,25 @@ impl ParamHost for Engine {
     }
 }
 
+/// A page of notes, in place of the knobs.
+#[derive(Clone, Copy, PartialEq)]
+enum Notes {
+    Vocal,
+    Tracks,
+}
+
 pub struct SynthUI {
     /// The tracks the keyboard can play (`--keys`).
     offers: Vec<crate::keys::Offer>,
     /// What the song sets as it begins, when the panel last asked where it starts.
     song_sets: Option<Vec<(Param, f32)>>,
-    /// The notes of the song's vocal, and whether they are shown in place of
-    /// the knobs.
+    /// The notes of the song's vocal, those of its other tracks, and which of the
+    /// two is shown in place of the knobs.
     tuner: Option<roll::Page>,
-    tuner_open: bool,
+    bench: Option<bench::Page>,
+    open: Option<Notes>,
+    /// The key that a hand holds on the bench: its channel, and which.
+    finger: Option<(u16, u8)>,
     current_octave: i32,
     engine: Arc<Engine>,
     panel: Panel,
@@ -366,6 +377,17 @@ fn note(ui: &egui::Ui, at: Pos2, words: &str) -> bool {
         .clicked()
 }
 
+/// The tab of the tracks' notes, with those of the track that is chosen as its
+/// map. Returns whether it was clicked.
+fn bench_tab(ui: &egui::Ui, corner: Pos2, width: f32, notes: &bench::Page, open: bool) -> bool {
+    let (response, map) = tab(ui, corner, width, "Notes", open);
+    for ends in notes.map() {
+        let ends = ends.map(|at| map.min + at.to_vec2() * map.size());
+        ui.painter().line_segment(ends, Stroke::new(1.4_f32, TXT.gamma_multiply(0.35)));
+    }
+    response.on_hover_text("the notes of the song's tracks, to be moved by hand").clicked()
+}
+
 /// The tab of the vocal's notes, with the notes themselves as its map, gold
 /// where a hand has moved them. A dot by its name: some of it isn't saved.
 /// Returns whether it was clicked.
@@ -420,7 +442,9 @@ impl SynthUI {
             offers,
             song_sets: None,
             tuner: None,
-            tuner_open: false,
+            bench: None,
+            open: None,
+            finger: None,
             panel: Panel::new(engine.clone()),
             engine,
             current_octave: 4,
@@ -521,11 +545,25 @@ impl SynthUI {
     /// The song has a vocal, and this page edits its notes.
     pub fn set_tuner(&mut self, page: roll::Page, open: bool) {
         self.tuner = Some(page);
-        self.tuner_open = open;
+        if open {
+            self.open = Some(Notes::Vocal);
+        }
     }
 
-    /// The note editor's phrases go to this booth from now on.
-    pub fn move_tuner_to(&mut self, booth: std::sync::Arc<crate::tune::booth::Booth>) {
+    /// The song has tracks with notes, and this page edits them.
+    pub fn set_bench(&mut self, page: bench::Page, open: bool) {
+        self.bench = Some(page);
+        if open {
+            self.open = Some(Notes::Tracks);
+        }
+    }
+
+    /// The pages of notes hear the song in this booth from now on, and the tuner's
+    /// phrases go there.
+    pub fn move_notes_to(&mut self, booth: std::sync::Arc<crate::tune::booth::Booth>) {
+        if let Some(page) = &mut self.bench {
+            page.move_to(Arc::clone(&booth));
+        }
         if let Some(page) = &mut self.tuner {
             page.move_to(booth);
         }
@@ -780,9 +818,15 @@ impl SynthUI {
                     ui.painter()
                         .add(sheet.with_texture(plate.texture.id(), part));
                 }
-                if let Some(notes) = self.tuner.as_mut().filter(|_| self.tuner_open) {
-                    notes.show(&mut ui.new_child(egui::UiBuilder::new().max_rect(page)));
-                    return;
+                let mut notes = ui.new_child(egui::UiBuilder::new().max_rect(page));
+                match (self.open, &mut self.tuner, &mut self.bench) {
+                    (Some(Notes::Vocal), Some(tuner), _) => return tuner.show(&mut notes),
+                    (Some(Notes::Tracks), _, Some(bench)) => {
+                        bench.show(&mut notes);
+                        self.press(self.bench.as_ref().and_then(bench::Page::finger));
+                        return;
+                    }
+                    _ => {}
                 }
                 let sound = Sound {
                     scope: &self.display.scope[..self.display.scope_len],
@@ -812,13 +856,25 @@ impl SynthUI {
             TOUCH_TXT,
         );
         let mut corner = pos2(name.right() + 16.0, rail.top() + 6.0);
-        // In the smallest window seven tabs take no more than five do
-        let count = (self.panel.count() + self.tuner.is_some() as usize) as f32;
-        let width = ((rail.width() - 750.0) / count).clamp(400.0 / count, 110.0);
-        corner.x += self.panel.tabs(ui, corner, width, &mut self.tuner_open);
+        // In the smallest window eight tabs take no more than five do
+        let count = self.panel.count() + self.tuner.is_some() as usize + self.bench.is_some() as usize;
+        let width = ((rail.width() - 750.0) / count as f32).clamp(400.0 / count as f32, 110.0);
+        let mut elsewhere = self.open.is_some();
+        corner.x += self.panel.tabs(ui, corner, width, &mut elsewhere);
+        self.open = self.open.filter(|_| elsewhere);
+        // (the tabs show their notes while they are closed)
+        if let Some(notes) = &mut self.bench {
+            notes.keep_up();
+            if bench_tab(ui, corner, width, notes, self.open == Some(Notes::Tracks)) {
+                self.open = Some(Notes::Tracks);
+            }
+            corner.x += width;
+        }
         if let Some(notes) = &mut self.tuner {
-            notes.keep_up(); // the tab shows its notes while it is closed
-            self.tuner_open |= tuner_tab(ui, corner, width, notes, self.tuner_open);
+            notes.keep_up();
+            if tuner_tab(ui, corner, width, notes, self.open == Some(Notes::Vocal)) {
+                self.open = Some(Notes::Vocal);
+            }
             corner.x += width;
         }
         let tabs = corner.x;
@@ -1368,7 +1424,24 @@ impl SynthUI {
         None
     }
 
+    /// Hold this key of a track, and let go of the one held before.
+    fn press(&mut self, finger: Option<(u16, u8, f32)>) {
+        let key = finger.map(|(channel, key, _)| (channel, key));
+        if key == self.finger {
+            return;
+        }
+        let mut vm = self.voice_manager.lock();
+        if let Some((channel, key)) = self.finger {
+            vm.note_off_channel(key, channel);
+        }
+        if let Some((channel, key, velocity)) = finger {
+            vm.note_on_channel(key, velocity, channel);
+        }
+        self.finger = key;
+    }
+
     fn release_window_notes(&mut self) {
+        self.press(None);
         if !self.pressed_keys.is_empty() || self.active_mouse_note.is_some() {
             let mut vm = self.voice_manager.lock();
             for (_, note) in self.pressed_keys.drain() {
@@ -1699,10 +1772,12 @@ mod tests {
     /// Every word of every page is inside the window, also of the smallest,
     /// where no word lies on another, with the row of a song's sounds and
     /// without. The page Play is there with one macro, with eight, and some
-    /// between. (The last page is the tuner's.)
+    /// between. (The last two pages are the tuner's and the bench's.)
     #[test]
     fn everything_fits_in_the_window() {
         let song = roll::tests::Song::new("fits");
+        let notes = "section A 0..8\ntrack keys\n([C4 E4]:1 R)x8\ntrack beat kit=909\n(BD SD)x8\n";
+        let notes = bench::tests::File::new("fits", notes);
         let mut wrong = Vec::new();
         let sounds = [("growl", 1), ("piano", 2)].map(|(name, channel)| crate::keys::Offer {
             name: name.to_string(),
@@ -1717,7 +1792,7 @@ mod tests {
             ([1800.0, 1120.0], without),
         ] {
             let play = Panel::pages().position(|name| name == "Play").unwrap();
-            let few = (0..=play + 1)
+            let few = (0..=play + 2)
                 .filter(|&page| page != play)
                 .map(|page| (page, 0));
             for (page, count) in few.chain([1, 2, 3, 4, 6, 8].map(|count| (play, count))) {
@@ -1729,11 +1804,14 @@ mod tests {
                     let wired = ui.panel.count();
                     assert_eq!(wired, play + 1, "{count} macros: the patch doesn't load");
                     ui.set_tuner(song.page(), false);
+                    ui.set_bench(notes.page(), false);
                 }
-                if page < Panel::pages().count() {
+                if page <= play {
                     ui.show_page(page);
-                } else {
+                } else if page == play + 1 {
                     ui.set_tuner(song.page(), true);
+                } else {
+                    ui.set_bench(notes.page(), true);
                 }
                 let input = egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size.into())),
@@ -1926,6 +2004,33 @@ mod tests {
             assert_eq!(hand.find("beat").is_some(), notes, "{tab}: the notes");
             assert_eq!(hand.find("Loudness").is_some(), !notes, "{tab}: the knobs");
         }
+    }
+
+    /// The bench is a tab of its own, and a note on it sounds as long as a hand
+    /// holds it.
+    #[test]
+    fn a_note_on_the_bench_sounds_while_it_is_held() {
+        let file = bench::tests::File::new("held", "track keys\nE4:4\n");
+        let mut hand = Hand::new();
+        hand.ui.set_bench(file.page(), false);
+        assert_eq!(hand.find("bar 1"), None);
+        hand.click_on("Notes");
+        // (the note begins under the name of its bar)
+        let at = pos2(hand.find("bar 1").unwrap().x, hand.find("E4").unwrap().y);
+        hand.frame(vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            hand.frame(vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            assert_eq!(hand.ui.finger.map(|(_, key)| key), pressed.then_some(64));
+            assert_eq!(hand.ui.voice_manager.lock().held_note_states()[64], pressed);
+        }
+        assert_eq!(file.text(), "track keys\nE4:4\n");
+        hand.click_on("Synth");
+        assert_eq!(hand.find("bar 1"), None);
     }
 
     #[test]
