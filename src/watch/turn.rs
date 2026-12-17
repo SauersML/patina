@@ -372,9 +372,13 @@ mod tests {
         let written = play(&new, None, 5.0).0;
         assert!(play(old, None, 5.0).0 != written);
         assert!(play(old, Some(&new), 5.0).0 == written, "it closed for a word that has moved");
-        // (and in time for one that comes sooner)
-        let near = level(&play(&new, Some(old), 5.0).0[(4.2 * RATE) as usize..]);
-        assert!((near - level(&play(old, None, 5.0).0[(4.2 * RATE) as usize..])).abs() < 1.0);
+        // (and in time for one that comes sooner, all but a sample)
+        let sooner = play(&new, Some(old), 5.0).0;
+        let written = play(old, None, 5.0).0;
+        let closing = (3.75 * RATE) as usize..(3.89 * RATE) as usize;
+        let apart: Vec<f32> = closing.clone().map(|n| sooner[n] - written[n]).collect();
+        let (apart, loud) = (level(&apart), level(&written[closing]));
+        assert!(apart < loud - 20.0, "it closes otherwise: {apart} dB apart at {loud} dB");
     }
 
     /// A knob goes where the new text has it, and one that no text has any more needs
