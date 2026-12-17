@@ -894,7 +894,6 @@ fn nobody_is_listened_to_unseen() {
 #[test]
 fn a_microphone_may_take_its_time() {
     use crate::sing::ear::{Ear, Played};
-    use crate::sing::leave::Leave;
     let file = File::new("sung-slow", SONG);
     let mut player = Player::new(&file);
     let said = |player: &Player| player.page.said.as_ref().map(|said| said.text.clone()).unwrap_or_default();
@@ -915,7 +914,7 @@ fn a_microphone_may_take_its_time() {
     assert!(!player.page.is_sung_to() && said(&player).contains("no microphone"), "{}", said(&player));
 
     // (they said no when macOS asked)
-    player.page.is_sung(Ear::open_with(|| Leave::Refused), "keys");
+    player.page.is_sung(Ear::open_if(|| false), "keys");
     for _ in 0..1000 {
         std::thread::sleep(Duration::from_millis(10));
         player.look();

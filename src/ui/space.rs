@@ -129,7 +129,7 @@ mod tests {
         assert!(space.waits());
         space.strike();
         assert!(space.is_asked() && !space.waits());
-        space.line.say_became(Err("there is no sound output".into()));
+        space.line.say_became(Err("there is no sound output yet".into()));
         assert!(space.hear().is_err());
         assert!(!space.is_asked() && space.hear().is_ok());
         space.strike();

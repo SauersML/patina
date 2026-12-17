@@ -26,6 +26,7 @@ app = [
     "dep:cpal",
     "dep:eframe",
     "dep:egui",
+    "dep:block2",
     "dep:bytemuck",
     "dep:dasp_sample",
     "dep:midir",
@@ -87,6 +88,7 @@ wgpu = { version = "24", optional = true, default-features = false, features = [
 # The menu that winit puts up, see `without_services` in src/main.rs, and a song that
 # is opened in the Finder, see src/finder.rs: the versions winit has
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.5.1", optional = true }
 objc2 = { version = "0.5.2", optional = true }
 objc2-app-kit = { version = "0.2.2", optional = true, features = ["NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
 objc2-foundation = { version = "0.2.2", optional = true, features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSString", "NSThread", "NSURL"] }

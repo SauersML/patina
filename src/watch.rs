@@ -920,7 +920,7 @@ impl Watcher {
         let rate = self.sample_rate as f64;
         let handover = Arc::clone(&self.handover);
         let now = || handover.played.load(Ordering::Relaxed) as f64 / rate;
-        let no_output = "there is no sound output";
+        let no_output = "there is no sound output yet";
 
         let all = new.only.is_empty() && self.plays.only.is_empty();
         let mut settled = new.song.clone();
@@ -974,7 +974,7 @@ impl Watcher {
         let there = self.sample_rate as f64 * from.unwrap_or(0.0);
         // (its pre-roll is the time that ends now)
         self.run_to(&mut take, || there, |here, hands| hands.now - (there - here) as i64, Duration::MAX)?;
-        if let (Change::Take(mut back), _) = self.hand_over(Change::Take(take), NO_OUTPUT).ok_or("there is no sound output")? {
+        if let (Change::Take(mut back), _) = self.hand_over(Change::Take(take), NO_OUTPUT).ok_or("there is no sound output yet")? {
             self.keys = std::mem::take(&mut back.keys);
         }
         self.handover.numbers.lock().clear();
@@ -1790,7 +1790,7 @@ mod tests {
                 assert!(began.elapsed() < GIVE_UP, "no answer");
                 std::thread::sleep(Duration::from_millis(10));
             };
-            assert_eq!(answer, Err("there is no sound output".into()));
+            assert_eq!(answer, Err("there is no sound output yet".into()));
         }
         live.hear(0.5);
         assert!((live.player.place() - place - 0.5).abs() < 0.01 && live.relay.came == 0, "it came after all");

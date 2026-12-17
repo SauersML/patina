@@ -10,14 +10,14 @@
 // Nobody waits for a lock in a callback, and nobody asks for memory there. A block that
 // finds the lock taken stays in the callback's hand and goes with the next one.
 
-use super::leave::{self, Leave};
+use super::leave;
 use super::Take;
 use crate::tune::resynth::read;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -48,11 +48,8 @@ impl Began {
     }
 }
 
-/// While macOS waits for their answer, it is looked up so often.
-const ASKED_AGAIN: Duration = Duration::from_millis(300);
-
 /// They said no when macOS asked, perhaps long ago, and it doesn't ask again.
-const REFUSED: &str = "macOS doesn't let Patina listen. You can allow it in System Settings, \
+const REFUSED: &str = "Patina isn't allowed to listen. You can change that in System Settings, \
      Privacy & Security, Microphone; then open Patina once more";
 
 /// What the loudspeakers play while the microphone is open.
@@ -159,15 +156,15 @@ impl Ear {
     }
 
     pub fn open() -> Ear {
-        Ear::open_with(leave::to_listen)
+        Ear::open_if(leave::is_given)
     }
 
-    pub(crate) fn open_with(leave: fn() -> Leave) -> Ear {
+    pub(crate) fn open_if(is_given: fn() -> bool) -> Ear {
         let (open, gone) = channel();
         let ear = Ear::new(Some(open));
         let (tape, lost, why) = (Arc::clone(&ear.tape), Arc::clone(&ear.lost), Arc::clone(&ear.why));
         std::thread::spawn(move || {
-            if let Err(e) = keep(&tape, &lost, &gone, leave) {
+            if let Err(e) = keep(&tape, &lost, &gone, is_given) {
                 let _ = why.set(e);
             }
         });
@@ -209,10 +206,12 @@ fn keep(
     tape: &Arc<Mutex<Tape>>,
     lost: &Arc<AtomicBool>,
     gone: &Receiver<()>,
-    leave: fn() -> Leave,
+    is_given: fn() -> bool,
 ) -> Result<(), String> {
-    let refused = || if leave() == Leave::Refused { Err(REFUSED) } else { Ok(()) };
-    refused()?;
+    // (asked for before it's opened: a Mac that refuses opens it all the same, and gives silence)
+    if !is_given() {
+        return Err(REFUSED.into());
+    }
     let device = microphone().ok_or("there is no microphone")?;
     let config = device.default_input_config().map_err(|e| format!("the microphone can't be used: {e}"))?;
     let rate = config.sample_rate().0;
@@ -232,13 +231,6 @@ fn keep(
     };
     let stream = stream.map_err(|e| format!("the microphone can't be opened: {e}"))?;
     stream.play().map_err(|e| format!("the microphone can't be opened: {e}"))?;
-    // (a Mac may ask only now, and gives silence until they have answered)
-    while leave() == Leave::Open {
-        if gone.recv_timeout(ASKED_AGAIN) != Err(RecvTimeoutError::Timeout) {
-            return Ok(());
-        }
-    }
-    refused()?;
     let _ = gone.recv();
     Ok(())
 }

@@ -384,7 +384,7 @@ impl Missing {
 }
 
 const NO_SOUND: &str = "No sound output. Patina plays as soon as there is one.";
-const ASKED: &str = "macOS is asking about the microphone. Patina plays after either answer.";
+const ASKED: &str = "macOS is asking about the microphone. Patina can play after either answer.";
 const NO_MIDI: &str = "No MIDI yet: this computer's MIDI service doesn't answer. \
      The keys in this window play.";
 
