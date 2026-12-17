@@ -557,17 +557,8 @@ impl Song {
             return is_blank(file) && !is_blank(&text);
         }
         // (a song that has only grown a lot has little in common with it either)
-        let (mut left, mut stays) = (BTreeMap::new(), 0);
-        for line in file.split_inclusive('\n') {
-            *left.entry(line).or_insert(0) += 1;
-        }
-        for line in self.text.split_inclusive('\n') {
-            if let Some(n) = left.get_mut(line).filter(|n| **n > 0) {
-                *n -= 1;
-                stays += line.len();
-            }
-        }
-        stays * 4 <= self.text.len()
+        let (stays, all, _) = past::heard_in_both(&self.text, file);
+        stays * 4 <= all
     }
 
     /// Set aside what somebody has written in the file, for everyone to see, and the song
