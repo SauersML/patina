@@ -86,7 +86,7 @@ const SOON_S: f64 = 3.0;
 const READY_S: f64 = 0.5;
 /// Space plays from this much before a bar, seconds: the song fades in there, and
 /// what comes on the bar keeps its attack.
-const BEFORE_BAR_S: f64 = 0.05;
+pub(crate) const BEFORE_BAR_S: f64 = 0.05;
 /// The lowest and the highest pitch a note can be dragged to: C0 and C9.
 const LOWEST: f64 = 1200.0;
 const HIGHEST: f64 = 12000.0;
@@ -318,7 +318,7 @@ struct Drag {
 
 /// What Space has made of the song.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Course {
+pub(crate) enum Course {
     /// It plays as it was opened.
     Own,
     /// From this beat, which is at this second, until it is over.
@@ -365,6 +365,16 @@ pub struct Page {
     behind: bool,
     /// What the strip says in place of the hint.
     said: String,
+}
+
+/// Has Space been pressed for a page? (Whoever types, or has gone to a button with
+/// Tab, means that.)
+pub(crate) fn space_struck(ui: &egui::Ui) -> bool {
+    let struck = |e: &egui::Event| {
+        let egui::Event::Key { key, pressed, repeat, modifiers, .. } = e else { return false };
+        *key == Key::Space && *pressed && !*repeat && modifiers.is_none()
+    };
+    !ui.ctx().wants_keyboard_input() && ui.input(|i| i.events.iter().any(struck))
 }
 
 impl Page {
@@ -690,13 +700,7 @@ impl Page {
 
     /// Space: the song from the bar before the phrase in hand, or silence again.
     fn space(&mut self, ui: &egui::Ui) {
-        let struck = |e: &egui::Event| {
-            let egui::Event::Key { key, pressed, repeat, modifiers, .. } = e else { return false };
-            *key == Key::Space && *pressed && !*repeat && modifiers.is_none()
-        };
-        // (whoever types, or has gone to a button with Tab, means that)
-        let ours = self.drag.is_none() && !ui.ctx().wants_keyboard_input();
-        if !ours || !ui.input(|i| i.events.iter().any(struck)) {
+        if self.drag.is_some() || !space_struck(ui) {
             return;
         }
         if self.line.is_none() {
@@ -1738,7 +1742,7 @@ pub(crate) mod tests {
     /// Another hand saves this text, and the song that plays goes on with it.
     fn saved_elsewhere(song: &Song, page: &Page, text: &str) {
         std::fs::write(song.path(), text).unwrap();
-        page.line.as_ref().unwrap().say(text, load_song(&song.path()).unwrap());
+        page.line.as_ref().unwrap().has_changed(text, load_song(&song.path()).unwrap());
     }
 
     #[test]
@@ -1771,7 +1775,7 @@ pub(crate) mod tests {
 
         // News of a text the file no longer has: the page is further already
         let old = load_song(&song.path()).unwrap();
-        player.page.line.as_ref().unwrap().say(&first, old);
+        player.page.line.as_ref().unwrap().has_changed(&first, old);
         player.frame(vec![]);
         assert!(player.page.desk.text() == theirs && player.page.ask.is_none());
 
