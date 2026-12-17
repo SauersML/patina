@@ -161,6 +161,8 @@ struct Table {
     rng: Rng,
     /// Who went last, when, and how long that took.
     went: String,
+    /// Everyone who was killed, and when.
+    kills: Vec<(&'static str, Instant)>,
     when: Instant,
 }
 
@@ -178,16 +180,18 @@ impl Table {
         self.people[i].program.take().unwrap().kill();
         let name = self.people[i].name;
         (self.went, self.when) = (format!("{name} was killed"), Instant::now());
+        self.kills.push((name, Instant::now()));
         let late = |save: &&mut Save| save.who == name && save.at.elapsed() < Duration::from_millis(400);
         self.saves.iter_mut().filter(late).for_each(|save| save.late = true);
     }
 
     /// What those who were killed had in their files, or had just put something new in place of.
-    fn left(&self) -> String {
+    fn left(&self) -> Vec<(String, String)> {
         let files = |song: &PathBuf| std::fs::read_dir(song.parent().unwrap()).unwrap();
         let paths = self.ends.iter().flat_map(files).map(|file| file.unwrap().path());
         let left = |name: &str| [".before", ".tmp", ".was"].iter().any(|what| name.contains(what));
-        paths.filter(|path| left(&path.to_string_lossy())).filter_map(|path| read(&path)).collect()
+        let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        paths.filter(|path| left(&name(path))).filter_map(|path| Some((name(&path), read(&path)?))).collect()
     }
 
     fn plug_in(&mut self) {
@@ -284,7 +288,8 @@ impl Table {
 
     /// Nothing that anyone saved is lost.
     fn count(&self, text: &str) {
-        let left = self.left();
+        let files = self.left();
+        let left: String = files.iter().map(|(_, text)| text.as_str()).collect();
         let there: BTreeSet<&str> = text.lines().filter(|line| line.starts_with("# w")).collect();
         let all = self.watcher.song.aside();
         // (all of an edit is set aside, also what would have fitted)
@@ -306,7 +311,11 @@ impl Table {
             };
             let taken = heard.len() > 1 && self.saves.iter().any(both);
             if !kept && !taken && !(save.late && left.contains(new)) {
-                lost.push(format!("{save:?}: {heard:#?}"));
+                let its = files.iter().filter(|(_, text)| text.contains(new));
+                let its: Vec<&str> = its.map(|(name, _)| name.as_str()).collect();
+                let after = |(who, at): &&(&str, Instant)| *who == save.who && *at > save.at;
+                let killed = self.kills.iter().find(after).map(|(_, at)| *at - save.at);
+                lost.push(format!("{save:?}, killed after {killed:?}, in {its:?}: {heard:#?}"));
             }
         }
         assert!(lost.is_empty(), "{} of {} saves are lost: {}", lost.len(), self.saves.len(), lost.join("\n"));
@@ -332,6 +341,7 @@ fn table(song: &Path, far: &Path, people: Vec<Person>, n: usize) -> Table {
         watcher,
         rng,
         went: String::new(),
+        kills: Vec::new(),
         when: Instant::now(),
     }
 }
