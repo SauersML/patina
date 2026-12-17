@@ -565,7 +565,7 @@ impl Sheet {
         let stood = told.map_or(0, |at| self.were[at].stood);
         // (until this is mended nobody writes in the song's file, and it hasn't got ours any
         // more. So ours stays, under a name that says from the start: it never got there)
-        let is_back = is_ours && matches!(self.put(text, (stood, ours)), Ok(true));
+        let is_back = is_ours && matches!(self.put(text, (ours, back)), Ok(true));
         // (also if somebody was quicker: then their text is there, and ours isn't either)
         if let Some(before) = self.were.last_mut().filter(|before| (before.stood, before.new) == (ours, back)) {
             before.only = true;
