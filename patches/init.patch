@@ -5,6 +5,8 @@
 #
 # This patch is also THE default of every plugin parameter (host_params.rs
 # reads its values), so every host parameter is listed here.
+#
+# tags: start plain
 
 # Oscillators
 waveform 2

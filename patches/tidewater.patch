@@ -2,6 +2,8 @@
 # triangle from one core, a quiet saw an octave up and a sine an octave
 # down, the ladder breathing on a very slow LFO while each chord takes
 # seconds to rise and longer to leave. Wide, dark, and moving.
+#
+# tags: pad drone slow
 waveform 2
 mix_saw 0.55
 mix_tri 0.6
