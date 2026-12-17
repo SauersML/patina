@@ -118,8 +118,8 @@ pub(super) fn make_way(path: &Path, text: &str, remembers: impl Fn(u64) -> bool)
     let last = all.into_iter().rev().find(|(_, stood, new, _)| *stood != 0 && *new != 0);
     let last = last.map(|(_, stood, new, was)| (stood, new, std::fs::read(was).map_or(0, |text| hash(&text))));
     let stood = match last {
-        // (there is one file with two names, or two that say the same: that is read once)
-        Some((.., was)) if was == is => return std::fs::remove_file(path),
+        // (two that say the same: that is read once, and only what comes later is new)
+        Some((.., was)) if was == is => is,
         _ if remembers(is) => is,
         // (killed before the two had changed places: the new one lies there, and this is
         // still the one that stood here)
