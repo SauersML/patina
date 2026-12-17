@@ -570,9 +570,9 @@ mod tests {
         track pno piano vel=0.5\n[C4 E4]:1 G4:1\n\
         track body modal=plate excite=beat\nR:1\n\
         track pad gran_send=0.4 comp=-20 ott=0.4\n[C3 E3 G3]:2 [D3 F3 A3]:2\n\
-        track lead chorus_send=0.4 duck=0.6 mono_below=600\n(C5:0.5 G4:0.5)x4\n\
+        track lead chorus_send=0.4 duck=0.6 mono_below=600 stereo=1.4 stereo_from=3000\n(C5:0.5 G4:0.5)x4\n\
         track beat kit=909\n(BD CH SD CH)x1\n\
-        track hats kit=909\n(CH:0.5 CH:0.5)x4\n\
+        track hats kit=909 deess=5\n(CH:0.5 CH:0.5)x4\n\
         bus keys tracks=pad,lead gain=0.8 eq_high=2\n\
         bus mix shape=xxx. eq_low=2\n\
         automate mix.eq_high\n0 3:4\n";

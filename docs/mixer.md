@@ -13,7 +13,8 @@ unless it says otherwise. This is also the order the sound passes through them.
 | **Filter** | `flt_cutoff=` (Hz) puts it in |
 | **Fader** | `gain=` (0–4: 1 is as it is, 2 is +6 dB, 4 is +12), times `duck=` and `shape=` |
 | **Compressor** | `comp=` (threshold, dBFS) |
-| **Stereo** | `stereo=` (0–2, 1 is as it is), `mono_below=` (Hz) |
+| **De-esser** | `deess=` (0–9 dB) |
+| **Stereo** | `stereo=` (0–2, 1 is as it is), `stereo_from=` (Hz), `mono_below=` (Hz) |
 | **Pan** | `pan=` (−1 to 1) |
 | **Sends** | `reverb_send=` `spring_send=` `chorus_send=` `echo_send=` (0–1) |
 
@@ -82,11 +83,28 @@ without a track's name they turn the compressor of the whole mix. Before dd3d1c8
 `comp_ratio` was a switch: in older songs and patches write 2 for 0, 4 for 1 and
 10 for 2 or more.
 
+## De-esser
+
+`deess=` turns an s down by about that many dB and leaves the vowels as they are.
+What counts is where a sound has its power, not how loud it is: an s has most of it
+over 3.5 kHz, a vowel next to nothing. So one setting does for a whole take, soft or
+loud.
+
+```song
+bpm 96
+track voice vox deess=5 echo_send=0.2
+A3:2=S-IY1 C4:2=S-OW1 D4:4=S-AA1
+```
+
+Other sharp sounds come down too: a t, a k, a ch, a loud breath. The echo and the
+reverb get the voice as it leaves here.
+
 ## Stereo
 
 Under 1, `stereo=` narrows the track, down to mono at 0. Over 1 it widens it, a
 mono source too: at 2 the two speakers are uncorrelated and equally loud, and
-their sum is still exactly what it was. `mono_below=` keeps everything under a
+their sum is still exactly what it was. `stereo_from=` keeps that to the top: below
+it the track stays as wide as it was. `mono_below=` keeps everything under a
 frequency in the middle (the difference between the speakers falls off there by
 12 dB an octave), again with the sum unchanged.
 
@@ -94,7 +112,12 @@ frequency in the middle (the difference between the speakers falls off there by
 bpm 120
 track bass patch=sunbass stereo=1.5 mono_below=150   # wide, but not its lowest octaves
 (A1:0.5 A1:0.5 A2:0.5 G1:0.5)x4
+track pad patch=aurora stereo=1.6 stereo_from=2000   # only its top opens
+[A2 E3 C4]:8
 ```
+
+The width comes a little late: half of it is there about 10 ms after a sharp start,
+nearly all after 25. A pad doesn't mind, but a hat gets wide behind its attack.
 
 ## Ducking
 

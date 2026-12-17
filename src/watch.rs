@@ -590,7 +590,7 @@ struct Text {
 
 impl Text {
     fn of(song: &Song) -> Self {
-        let (clock, score, sets, ends) = (song.clock.clone(), score(song), knobs_set(song), end_seconds(song));
+        let (clock, score, sets, ends) = (song.clock.clone(), score(song), knobs_set(song), song.is_over_at());
         Self { text: None, only: Vec::new(), clock, score, sets, ends }
     }
 }
@@ -624,6 +624,9 @@ struct Kept {
     /// The window has had the song, and with it what came of the tuning.
     told: bool,
 }
+
+/// How long a song that goes round does so after the last change to it.
+pub const GOES_ROUND_S: f64 = 3600.0;
 
 struct Watcher {
     path: String,
@@ -849,6 +852,9 @@ impl Watcher {
     fn start(&self, mut song: Song, from: Option<f64>, preroll: f64) -> Result<Box<Take>, String> {
         if self.asked() {
             return Err(SOMETHING_ELSE.into()); // (the song may have been read for seconds)
+        }
+        if let Some(from) = from {
+            song.go_round(from, from + GOES_ROUND_S);
         }
         let ends = end_seconds(&song);
         if from.is_some_and(|from| from >= ends) {

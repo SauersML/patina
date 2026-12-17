@@ -286,6 +286,8 @@ param_table! {
     // The strip's stereo image (inserts::Imager): 1 as it is, 0 mono,
     // 2 widest (a mono source too; the mono sum never changes)
     TrackStereo:     "stereo",         None,      (0.0, 2.0, Lin);
+    // ...above this frequency only, Hz (0 = all of it)
+    StereoFrom:      "stereo_from",    None,      (0.0, 20000.0, Lin);
     // No side under this frequency, Hz (inserts::MonoBelow); 0 = out
     MonoBelow:       "mono_below",     None,      (0.0, 2000.0, Lin);
     ReverbSend:      "reverb_send",    None,      (0.0, 1.0, Lin);
@@ -319,6 +321,9 @@ param_table! {
     // Three bands behind the drive, each pulled towards the same level
     // (inserts::Ott): how far, 0 = out
     Ott:             "ott",            None,      (0.0, 1.0, Lin);
+    // The strip's de-esser, behind the compressor (deess.rs): how far an s
+    // comes down, dB, 0 = out
+    DeEss:           "deess",          None,      (0.0, crate::deess::DeEss::MOST_DB, Lin);
     // The strip's three-band EQ, before the drive: gains in dB (0 = the
     // band is out), corners in Hz, the mid band's Q
     EqLow:           "eq_low",         None,      (-24.0, 24.0, Lin);
@@ -936,6 +941,7 @@ impl Param {
             Param::TrackGain
             | Param::TrackPan
             | Param::TrackStereo
+            | Param::StereoFrom
             | Param::MonoBelow
             | Param::ReverbSend
             | Param::SpringSend
@@ -954,6 +960,7 @@ impl Param {
             | Param::DistMode
             | Param::DistMix
             | Param::Ott
+            | Param::DeEss
             | Param::EqLow
             | Param::EqLowFreq
             | Param::EqMid
@@ -1405,6 +1412,7 @@ impl Param {
             P::TrackGain
                 | P::TrackPan
                 | P::TrackStereo
+                | P::StereoFrom
                 | P::MonoBelow
                 | P::ReverbSend
                 | P::SpringSend
@@ -1423,6 +1431,7 @@ impl Param {
                 | P::DistMode
                 | P::DistMix
                 | P::Ott
+                | P::DeEss
                 | P::EqLow
                 | P::EqLowFreq
                 | P::EqMid

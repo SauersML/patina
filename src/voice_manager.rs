@@ -363,8 +363,8 @@ impl Default for ParamValues {
             vel_filter: crate::voice::VEL_TRACK,
             vel_env: 0.0,
             mono: false,
-            reverb_decay: 0.5,
-            reverb_wet: 0.5,
+            reverb_decay: crate::reverb::DECAY,
+            reverb_wet: crate::reverb::WET,
             reverb_tone: 5500.0,
             reverb_pre: 0.012,
             reverb_lowcut: crate::reverb::LOW_CUT_OFF,
@@ -656,6 +656,8 @@ pub struct ChannelMix {
     bin: Option<Box<crate::binaural::Binaural>>,
     /// The body the track sounds inside (`body=glass`), if any.
     body: Option<Box<crate::body::Body>>,
+    /// Turns an s down (`deess=`), behind the compressor.
+    deess: crate::deess::DeEss,
     /// The stereo image (`stereo=`), before the pan; out until set.
     image: Option<Box<crate::inserts::Imager>>,
     /// ...and no side below a frequency (`mono_below=`).
@@ -956,6 +958,7 @@ impl ChannelMix {
             body: None,
             image: None,
             mono_below: crate::inserts::MonoBelow::new(sample_rate),
+            deess: crate::deess::DeEss::new(sample_rate),
             held_open: false,
             inserts: false,
         }
@@ -1075,6 +1078,7 @@ impl ChannelMix {
             || self.body.is_some()
             || self.image.is_some()
             || self.mono_below.is_active()
+            || self.deess.is_active()
     }
 
     /// The kick, or a listed hit: the strip's duck fires.
@@ -1405,6 +1409,11 @@ fn behind_the_fader(m: &mut ChannelMix, mut l: f32, mut r: f32) -> (f32, f32) {
     if let Some(c) = m.comp.as_mut() {
         let (cl, cr) = c.process(l * TO_BUS, r * TO_BUS);
         (l, r) = (cl / TO_BUS, cr / TO_BUS);
+    }
+    // (last of what shapes the tone, so it meets the s that the EQ, the
+    // drive and the compressor made, and the rooms hear it tamed)
+    if m.deess.is_active() {
+        (l, r) = m.deess.process(l, r);
     }
     // the image comes before the pan and the sends: a widened part fills
     // the rooms as wide as it sounds dry
@@ -2488,6 +2497,14 @@ impl VoiceManager {
                         .set_width(value);
                 }
             }
+            P::StereoFrom => {
+                let at_once = m.fresh;
+                if m.image.is_some() || value != 0.0 {
+                    m.image
+                        .get_or_insert_with(|| Box::new(crate::inserts::Imager::new(sr)))
+                        .set_from(value, at_once);
+                }
+            }
             P::MonoBelow => m.mono_below.set(value, m.fresh),
             P::SpringSend => m.set_send(0, value, now, sr),
             P::EchoSend => m.set_send(1, value, now, sr),
@@ -2536,6 +2553,7 @@ impl VoiceManager {
             P::DistMode => dist(m, sr).set_mode(value),
             P::DistMix => dist(m, sr).set_mix(value),
             P::Ott => m.ott.set_amount(value, m.fresh),
+            P::DeEss => m.deess.set(value, m.fresh),
             P::FltMode => flt(m, sr).set_mode(value),
             P::FltCutoff => flt(m, sr).set_cutoff(value),
             P::FltQ => flt(m, sr).set_q(value),

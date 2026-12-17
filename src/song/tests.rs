@@ -4154,6 +4154,42 @@ fn ott_levels_a_track_ahead_of_its_fader() {
     assert!((level(&ridden) - level(&up)).abs() < 0.05);
 }
 
+/// `stereo_from=` keeps `stereo=` to the top of a track, or of a bus, and is
+/// out at 0.
+#[test]
+fn stereo_from_reaches_a_track_and_a_bus() {
+    let render = |track: &str, bus: &str| -> Vec<(f32, f32)> {
+        let text = format!("bpm 120\ntail 0\nautomate reverb_wet\n0\ntrack h kit=909 gain=0.2 {track}\nOH:2 OH:2\n{bus}");
+        render_offline(&parse_song(&text).unwrap(), 48000.0).take(96000).collect()
+    };
+    let side = |x: &[(f32, f32)]| 10.0 * x.iter().map(|f| ((f.0 - f.1) as f64).powi(2)).sum::<f64>().log10();
+    assert!(render("", "") == render("stereo_from=0", ""));
+    let wide = render("stereo=1.3", "");
+    assert!(wide == render("stereo=1.3 stereo_from=0", ""));
+    let top = side(&render("stereo=1.3 stereo_from=9000", ""));
+    let less = top - side(&wide);
+    assert!((-20.0..-0.5).contains(&less), "the side fell by {less:.1} dB");
+    let bus = side(&render("", "bus b tracks=h stereo=1.3 stereo_from=9000\n"));
+    assert!((bus - top).abs() < 0.5, "a bus is {:.1} dB off", bus - top);
+}
+
+/// `deess=` turns a track down where it is sharp and leaves it where it is
+/// not, and is out at 0.
+#[test]
+fn deess_reaches_the_strip() {
+    let render = |track: &str, options: &str, notes: &str| -> Vec<(f32, f32)> {
+        let text = format!("bpm 120\ntail 0\nautomate reverb_wet\n0\ntrack a {track} gain=0.2 {options}\n{notes}\n");
+        render_offline(&parse_song(&text).unwrap(), 48000.0).take(96000).collect()
+    };
+    let level = |x: &[(f32, f32)]| 20.0 * frames_rms(x, 0.0, 1.9, 48000.0).log10();
+    let hats = render("kit=909", "", "OH:2 OH:2");
+    assert!(hats == render("kit=909", "deess=0", "OH:2 OH:2"));
+    let less = level(&render("kit=909", "deess=6", "OH:2 OH:2")) - level(&hats);
+    assert!((-8.0..-4.0).contains(&less), "open hats: {less:.1} dB");
+    let bass = level(&render("", "deess=9", "C2:4")) - level(&render("", "", "C2:4"));
+    assert!(bass.abs() < 0.05, "a bass: {bass:.2} dB");
+}
+
 /// `mono_below=` narrows a wide track's low end, and is out at 0.
 #[test]
 fn mono_below_reaches_the_strip() {
