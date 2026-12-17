@@ -375,6 +375,7 @@ pub struct Relay {
     grip: Grip,
     /// The song was opened at rest, and no hand has struck a note yet.
     still: bool,
+    changes: usize,
 }
 
 /// A file as it was at one moment.
@@ -512,12 +513,17 @@ impl Drop for Relay {
 
 impl Relay {
     fn new(handover: Arc<Handover>) -> Self {
-        Self { handover, coming: None, done: None, now: 0, came: 0, grip: Grip::default(), still: false }
+        Self { handover, coming: None, done: None, now: 0, came: 0, grip: Grip::default(), still: false, changes: 0 }
     }
 
     /// For the window, before the audio callback has the relay.
     pub fn line(&self) -> Line {
         Line(Arc::clone(&self.handover))
+    }
+
+    /// How many changes have been heard: a new text, or another place.
+    pub fn changes(&self) -> usize {
+        self.changes
     }
 
     /// What to play instead of `out`, the sample `player` and `vm` have just
@@ -540,6 +546,7 @@ impl Relay {
         let k = take.at.map_or(self.now - self.came, |at| played as i64 - at as i64) - 1;
         let Ok(k) = usize::try_from(k) else { return out };
         let Some(new) = take.fade.get(k) else { return out };
+        self.changes += usize::from(k == 0);
         let up = 0.5 - 0.5 * (std::f32::consts::PI * (k + 1) as f32 / take.fade.len() as f32).cos();
         let mixed = (out.0 + up * (new.0 - out.0), out.1 + up * (new.1 - out.1));
         if k + 1 == take.fade.len() {
