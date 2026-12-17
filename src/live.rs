@@ -284,8 +284,8 @@ impl Song {
         if changes.is_empty() {
             return Ok(None);
         }
-        let (what, brings) = page.edit(&text, changes);
-        self.make(what, brings).map(Some)
+        let (pieces, brings) = page.edit(&text, changes);
+        self.make(What::Pieces(pieces), brings).map(Some)
     }
 
     /// Take back my own last change that still stands: an edit, or that I
@@ -418,8 +418,8 @@ impl Song {
     /// way, and with what it was changed to: an older copy doesn't take back
     /// what others have done meanwhile, and saved again as it was it changes
     /// nothing (None, though `unsaved` then has something to write). If it was set
-    /// aside, though, it is made `again`, and with something else in it, it is one new
-    /// change. Another song altogether replaces what is there now.
+    /// aside, though, it is made `again`. Another song altogether replaces what is
+    /// there now.
     pub fn outside(&mut self, file: &str) -> Result<Option<usize>, Refused> {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
@@ -452,16 +452,9 @@ impl Song {
         }
         let now = || ((self.version(), Vec::new()), self.text.clone());
         let ((version, mut also), old) = self.past.closest(file).unwrap_or_else(now);
-        let is_aside = |edit: &usize| matches!(self.page.1.fate.get(*edit), Some(Some(Fate::Aside(..))));
-        let made = match also.last().copied().filter(is_aside) {
+        let made = match also.last().copied().filter(|edit| self.is_aside(*edit)) {
             Some(aside) if old == file => self.again(aside).unwrap_or(None),
-            aside => {
-                // (nobody has that, so nothing can build on it)
-                if aside.is_some() {
-                    also.pop();
-                }
-                self.make_it_say(file, version, &also)?
-            }
+            _ => self.make_it_say(file, version, &also)?,
         };
         if let Some(made) = made {
             also.push(made);
@@ -471,19 +464,37 @@ impl Song {
         Ok(made)
     }
 
-    /// All that this text changes in the page I had with these edits. What the song
-    /// says there already is no change: whoever wants it has it.
+    /// All that this text changes in the page I had with these edits. If that changes
+    /// something that was set aside by now, or only seemed to be in until others were
+    /// heard, all that was set aside is still wanted, and one change with it.
     fn make_it_say(&mut self, file: &str, version: usize, also: &[usize]) -> Result<Option<usize>, Refused> {
-        let page = self.page_in(version, also);
+        let knew = |i: usize| i < version || also.binary_search(&i).is_ok();
+        let mut found = self.missing(&self.page_with(knew, |_| true), file)?;
+        let rests = |piece: &Piece| match &piece.old {
+            Old::These(chars) => chars.iter().any(|c| self.is_aside(c.by)),
+            Old::Between(left, right) => [left, right].iter().all(|c| c.is_some_and(|c| self.is_aside(c.by))),
+        };
+        if found.0.iter().any(rests) {
+            found = self.missing(&self.page_with(knew, |i| !self.is_aside(i)), file)?;
+        }
+        if found.0.is_empty() {
+            return Ok(None);
+        }
+        self.make(What::Pieces(found.0), found.1).map(Some)
+    }
+
+    /// What this text has that the page hasn't, and the song neither: what it says there
+    /// already is no change, for whoever wants it has it.
+    fn missing(&self, page: &Page, file: &str) -> Result<(Vec<Piece>, String), Refused> {
         let text = page.text(&self.edits);
         let all = Splice { at: 0, old: text.clone(), new: file.to_string() };
         let mut changes = words::changes(&text, &[all]).ok_or(Refused::NotThere)?;
         changes.retain(|(range, new)| self.says(&page.old(&text, range.clone()), new).is_none());
-        if changes.is_empty() {
-            return Ok(None);
-        }
-        let (what, brings) = page.edit(&text, changes);
-        self.make(what, brings).map(Some)
+        Ok(page.edit(&text, changes))
+    }
+
+    fn is_aside(&self, edit: usize) -> bool {
+        matches!(self.page.1.fate.get(edit), Some(Some(Fate::Aside(..))))
     }
 
     /// Where the song says already what somebody wants instead of this, or in between.
@@ -794,12 +805,17 @@ impl Song {
     /// Those I had not sent yet came last then, and their counts say the same
     /// now.
     fn page_in(&self, version: usize, also: &[usize]) -> Page {
-        let knew = |i: &&usize| **i < version || also.binary_search(i).is_ok();
-        // If it's not long ago, most of that page is there
+        self.page_with(|i| i < version || also.binary_search(&i).is_ok(), |_| true)
+    }
+
+    /// The page with the edits somebody knew, or those of them that `count`.
+    fn page_with(&self, knew: impl Fn(usize) -> bool, count: impl Fn(usize) -> bool) -> Page {
+        // If it's not long ago, most of that page is there. (What was set aside in it
+        // did nothing to it.)
         let (done, early) = &self.early;
-        let all = self.order[..*done].iter().all(|i| knew(&i));
+        let all = self.order[..*done].iter().all(|i| knew(*i));
         let (done, mut page) = if all { (*done, early.clone()) } else { (0, Page::default()) };
-        self.order[done..].iter().filter(knew).for_each(|i| page.apply(*i, &self.edits));
+        self.order[done..].iter().filter(|i| knew(**i) && count(**i)).for_each(|i| page.apply(*i, &self.edits));
         page
     }
 }
