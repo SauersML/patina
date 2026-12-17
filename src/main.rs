@@ -1318,8 +1318,14 @@ mod tests {
         std::fs::write(&path, SONG.replace("A3", "C4")).unwrap();
         assert_eq!(loudest(&vm, &mut deck, 100), 0.0, "somebody has saved the file");
         line.say(SONG.replace("A3", "D4"), None);
-        assert_eq!(loudest(&vm, &mut deck, 100), 0.0, "a text has started it");
-        assert!(line.answer().is_some_and(|said| said.is_err()));
+        // (an answer comes when the thread has the time for it)
+        let mut most = 0.0f32;
+        let said = (0..1000).find_map(|_| {
+            most = most.max(loudest(&vm, &mut deck, 1));
+            line.answer()
+        });
+        assert!(said.is_some_and(|said| said.is_err()));
+        assert_eq!(most.max(loudest(&vm, &mut deck, 50)), 0.0, "a text has started it");
         // (its hiss comes with the first note)
         let organ = song::load_song(&path.to_string_lossy()).unwrap().tracks[0].1;
         vm.lock().note_on_channel(57, 0.8, organ);
@@ -1329,9 +1335,12 @@ mod tests {
         let (vm, mut deck, line) = open();
         assert_eq!(loudest(&vm, &mut deck, 10), 0.0);
         line.say(SONG.to_string(), Some(4.0));
-        let heard = (0..40).any(|_| loudest(&vm, &mut deck, 25) > 3e-3);
-        loudest(&vm, &mut deck, 20);
-        assert!(heard && line.answer() == Some(Ok(())), "Space plays nothing");
+        let said = (0..1000).find_map(|_| {
+            loudest(&vm, &mut deck, 1);
+            line.answer()
+        });
+        assert_eq!(said, Some(Ok(())));
+        assert!(loudest(&vm, &mut deck, 100) > 3e-3, "Space plays nothing");
         assert!((4.0..20.0).contains(&deck.0.place()), "{}", deck.0.place());
         std::fs::remove_file(&path).unwrap();
     }
