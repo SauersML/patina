@@ -409,36 +409,55 @@ impl Song {
         let turns: Vec<_> = pieces.iter().map(|piece| words::turns(&old(piece), &brings[piece.new.clone()])).collect();
         let mut stands: Vec<bool> = there.iter().map(Option::is_some).collect();
         words::whole_groups(&mut stands, &turns);
+        // (in whole words)
+        let wanted = |piece: &Piece| {
+            let new = &brings[piece.new.clone()];
+            match (&piece.old, page::is_behind(piece, new, &self.edits)) {
+                (Old::These(chars), _) => again::whole(chars, new, &self.edits),
+                (_, Some(note)) => again::whole(&[note], &(said(&[note], &self.edits) + new), &self.edits),
+                _ => new.to_string(),
+            }
+        };
         for (p, piece) in pieces.iter().enumerate() {
             let new = &brings[piece.new.clone()];
             let there = there[p].clone().filter(|_| stands[p]);
+            let behind = page::is_behind(piece, new, &self.edits);
             let found = match &piece.old {
                 Old::These(chars) if self.page.1.place(chars, &self.edits).is_some() => {
                     again::place(&self.page.1, &self.text, (chars, new), there, &self.edits)
                 }
                 _ if there.is_some() => there.map(|at| vec![(at, new.to_string())]),
+                // (the same for a length that comes behind a note)
+                Old::Between(..) if behind.is_some() => {
+                    let note = behind.as_slice();
+                    let new = said(note, &self.edits) + new;
+                    again::place(&self.page.1, &self.text, (note, &new), None, &self.edits)
+                }
                 beside => {
                     let (at, sure) = self.spot(edit, p);
-                    let at = match beside {
-                        Old::Between(Some(_), _) => Some(at.end..at.end),
-                        Old::Between(None, _) => Some(at.start..at.start),
-                        Old::These(_) => sure.then(|| words::inside(&self.text, at, &old(piece))),
+                    let found = match beside {
+                        Old::Between(left, _) => {
+                            let at = if left.is_some() { at.end } else { at.start };
+                            let (at, new) = again::on_lines(&self.text, at, new);
+                            Some((at..at, new))
+                        }
+                        Old::These(_) => {
+                            sure.then(|| (words::inside(&self.text, at, &old(piece)), new.to_string()))
+                        }
                     };
-                    at.and_then(|at| again::beside(&self.text, at, new.to_string())).map(|change| vec![change])
+                    found.and_then(|(at, new)| again::beside(&self.text, at, new, false)).map(|change| vec![change])
                 }
             };
             match found {
                 Some(changes) => all.extend(changes),
-                None => lost.push(match &piece.old {
-                    Old::These(chars) => again::whole(chars, new, &self.edits),
-                    Old::Between(..) => new.to_string(),
-                }),
+                None => lost.push(wanted(piece)),
             }
         }
         // (an open bracket may be what they wrote)
         let closed = (0..2).all(|k| turns.iter().map(|turn| turn[k]).sum::<isize>() == 0);
         if lost.is_empty() && !again::fits(&self.text, &all, closed) {
-            lost = all.drain(..).map(|(_, new)| new).collect();
+            all.clear();
+            lost = pieces.iter().map(wanted).collect();
         }
         let splice = |(at, new): words::Change| Splice { at: at.start, old: self.text[at].to_string(), new };
         (all.into_iter().map(splice).collect(), lost)

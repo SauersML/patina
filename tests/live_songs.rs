@@ -193,6 +193,15 @@ fn what_fits_and_what_does_not() {
     both(two, swap(two, "C4", "G4"), splice(3, "1", "2"), "G4:2 D4:1\nE4 F4\n");
     both(two, swap(two, "C4", "G4"), swap(two, "D4", "A4"), "G4:1 A4:1\nE4 F4\n");
     both(two, swap(two, "E4", "E4:2"), swap(two, "E4", "G4"), "C4:1 D4:1\nG4:2 F4\n");
+    // A glide and a length for a note that had neither, and a glide for another pitch
+    both(two, splice(12, "", ":2"), splice(12, "", ">G4"), "C4:1 D4:1\nE4>G4:2 F4\n");
+    both(two, swap(two, "E4", "G4"), splice(12, "", ">C4"), "C4:1 D4:1\nG4>C4 F4\n");
+    // A velocity for a note, and a group around it, whoever is first
+    let (bar, twice) = ("C2:1 G2\n", "(C2:1@0.6)x2 G2\n");
+    both(bar, swap(bar, "C2:1", "(C2:1)x2"), splice(4, "", "@0.6"), twice);
+    both(bar, splice(4, "", "@0.6"), swap(bar, "C2:1", "(C2:1)x2"), twice);
+    // A jump before another one: neither has lost its note
+    both("G2 (>8 C4)x2\n", splice(4, "", ">4 "), swap("G2 (>8 C4)x2\n", "C4", "E4"), "G2 (>4 >8 E4)x2\n");
     // Two pitches, and two lengths where there was none
     first(two, swap(two, "C4", "G4"), swap(two, "C4", "A4"));
     first(two, splice(12, "", ":2"), splice(12, "", ":3"));
@@ -201,6 +210,9 @@ fn what_fits_and_what_does_not() {
     // 1.5 becomes 1.25, and 2.5: not 2.25, also if only the digits are named
     first("C4:1.5 D4\n", splice(3, "1.5", "1.25"), splice(3, "1.5", "2.5"));
     first("C4:1.5 D4\n", splice(5, "", "2"), splice(3, "1", "2"));
+    // Each takes a note out of a chord: nothing would be left in it that could be one beat long
+    let chord = "[C4    G2]:1\n";
+    first(chord, swap(chord, "C4", ""), swap(chord, "G2", ""));
     // A shorter note, its rest, and what is behind it
     both(two, splice(3, "1", "0.75 R:0.25"), swap(two, "D4", "A4"), "C4:0.75 R:0.25 A4:1\nE4 F4\n");
     // A line goes, and a note in it changes; the other way round as well
@@ -234,13 +246,25 @@ fn two_changes_never_make_one_word() {
         ("E2 G2", "A2:0.5@0.6 G2", "E2:2 G2", "A2:2@0.6 G2"),
         ("E2 G2", "E2:2 G2", "A2:0.5@0.6 G2", "A2:0.5@0.6 G2"),
         ("C4:1 D4", "C4:1 [D4 F4]", "C4:1 R", "C4:1 R"),
-        // What others gave the note stays, and so does the group it is in
+        // What others gave the note stays
         ("C2:1 G2", "C2 G2", "E2:0.5@0.6 G2", "E2:0.5@0.6 G2"),
         ("C2:1 G2", "E2:0.5@0.6 G2", "C2 G2", "E2@0.6 G2"),
-        ("C2:1 G2", "(C2:1)x2 G2", "C2:1@0.6 G2", "(C2:1@0.6)x2 G2"),
-        ("C2:1 G2", "C2:1@0.6 G2", "(C2:1)x2 G2", "(C2:1@0.6)x2 G2"),
         // Two have written one passage: mine goes in the place of theirs
         ("C4 D4 E4 F4", "C4:2 E4:2", "C4:4", "C4:4"),
+        // Right behind a note a jump would say where that glides, so it stays apart
+        ("C4:2  R:1", "C4:2 >4  R:1", "C4:2 E2 R:1", "C4:2 >4 E2 R:1"),
+        ("R R:1  F3", "R R:1 >4  F3", "R E2 F3", "R E2 >4  F3"),
+        ("R R:1  F3", "R E2 F3", "R R:1 >4  F3", "R E2 >4  F3"),
+        // A chord glides as a whole or note by note, and where one glided to is no note
+        ("G2 C4>-12 C4", "G2 C4>-12 C4>7", "G2 [C4>-12 C4]", "G2 [C4>-12 C4]"),
+        ("C4>E2@0.6 A2", "C4>-12@0.6 A2", "E2 A2", "E2 A2"),
+        // The other way round a note is none any more once a glide goes there
+        ("C4 G2", "C4 A2", "C4>G2", "C4>G2"),
+        ("A2:1", "G2", "E2>A2:1", "E2>A2"),
+        ("C4 C4:0.5@0.6 E4", "C4 | C4:0.5@0.6 E4", "C4>G2@0.6 E4", "C4>G2@0.6 E4"),
+        // In a chord made of notes that were there each is still the note it was
+        ("C4:1 E4", "[C4 E4]:1", "G4:1 E4", "[G4 E4]:1"),
+        ("C4 [E4 G4]", "[C4 E4 G4]", "A2 [E4 G4]", "[A2 E4 G4]"),
     ] {
         let [text, a, b, again] = [text, a, b, again].map(|line| format!("bpm 120\ntrack bass\n{line}\n"));
         let mut room = meet(&text, &[splice(0, &text, &a)], &[splice(0, &text, &b)]);
@@ -249,6 +273,25 @@ fn two_changes_never_make_one_word() {
         room.songs[1].again(edit).unwrap().unwrap();
         room.meet();
         assert_eq!(room.text(), again);
+    }
+    // Without its note a glide would be a jump, in a chord there is no rest, no bracket goes
+    // without its other half, and an empty chord has no glide
+    for (text, a, b, lost) in [
+        ("E4 F4", "R F4", "E4>C4 F4", "E4>C4"),
+        ("E4 F4", ">8 F4", "E4>C4 F4", "E4>C4"),
+        ("C4:2 G2", "[E2 E2]", "C4:2 R G2", "R"),
+        ("A2 F#3", "[(A2] [F#3 )x2]", "F#3", ""),
+        ("A2 F#3@0.6 G2", "A2>-12@0.6 F#3@0.6 G2", "A2>C4@0.6 G2", "A2>C4@0.6"),
+        ("C4 E4", "[C4 E4]", "R E4", "R"),
+        ("C4:2 G2", "[] G2", "C4>E2 G2", "C4>E2"),
+        // (a jump in a chord says nothing, but a song may have one)
+        ("C4 A2 >8 G2 F3", "[C4 A2 >8 G2] F3", "C4  [A2 >8 G2] F3", "[A2 >8 G2]"),
+    ] {
+        let [text, a, b] = [text, a, b].map(|line| format!("bpm 120\ntrack bass\n{line}\n"));
+        let mut room = meet(&text, &[splice(0, &text, &a)], &[splice(0, &text, &b)]);
+        assert_eq!((room.text(), room.songs[1].aside().len()), (a.as_str(), 1));
+        let aside = room.songs[1].aside().remove(0);
+        assert_eq!((room.songs[1].again(aside.edit), aside.lost.concat().trim()), (Err(Refused::NotThere), lost));
     }
 }
 
@@ -466,9 +509,9 @@ fn a_wish_is_answered_once_and_an_answer_can_be_thrown_back() {
     // Once somebody has gone on with it, it stays
     change(&mut room.songs[0], "C4:2", "C4:3");
     room.meet();
-    // (C4 and E4 were there before. The answer is what stands behind each)
-    assert_eq!(&room.text()[13..16], ":3 ");
-    assert_eq!(room.songs[2].take_back(answer), Err(Refused::Changed("a.1".to_string(), 13..16)));
+    // (most of that line was new, so all of it is the answer)
+    assert_eq!(&room.text()[11..20], "C4:3 E4:2");
+    assert_eq!(room.songs[2].take_back(answer), Err(Refused::Changed("a.1".to_string(), 11..20)));
     // a takes back both, and b's answer from before can have its turn
     room.songs[0].undo().unwrap();
     room.songs[0].undo().unwrap();
@@ -766,6 +809,66 @@ fn the_same_new_line_from_two_stands_there_once() {
     song.edit(song.version(), &[splice(0, text, &format!("{text}# C3:4\n"))]).unwrap().unwrap();
     song.outside(&format!("{text}C3:4\n")).unwrap().unwrap();
     assert_eq!((song.text().matches("C3:4").count(), song.aside().len()), (2, 0));
+}
+
+/// Somebody writes four lines anew, as eight or as three, and meanwhile somebody else puts a
+/// wish between the second and the third. The block arrives, nothing is set aside, and the
+/// wish is still next to one of the two notes it was put between, whoever was first.
+#[test]
+fn a_wish_in_a_block_that_is_written_anew_stays_beside_its_note() {
+    let song = |block: &str| format!("bpm 120\ntrack bass\n{block}track lead\nC5:16\n");
+    let (old, wished) = ("C2:4\nD2:4\nE2:4\nF2:4\n", "C2:4\nD2:4\n#? 3 higher\nE2:4\nF2:4\n");
+    let more = "C2:2 G2\nC2:2 A2\nD2:2 A2\nD2:2 B2\nE2:2 B2\nE2:2 C3\nF2:2 C3\nF2:2 D3\n";
+    let fewer = "C2:2 G2\nD2:2 A2\nF2:2 C3\n";
+    for (block, wish_first) in [(more, true), (more, false), (fewer, true), (fewer, false)] {
+        let mut lark = open("lark.1", &song(old));
+        let mut wren = Song::join("wren.2");
+        let (to_wren, to_lark) = (lark.connect(), wren.connect());
+        let talk = |lark: &mut Song, wren: &mut Song| loop {
+            let (a, b) = (lark.lines(to_wren), wren.lines(to_lark));
+            if a.is_empty() && b.is_empty() {
+                break;
+            }
+            a.iter().for_each(|line| wren.hear(to_lark, line).unwrap());
+            b.iter().for_each(|line| lark.hear(to_wren, line).unwrap());
+        };
+        talk(&mut lark, &mut wren);
+        let (first, second) = if wish_first { (wished, block) } else { (block, wished) };
+        lark.outside(&song(first)).unwrap().unwrap();
+        wren.outside(&song(second)).unwrap().unwrap();
+        talk(&mut lark, &mut wren);
+
+        let text = lark.text();
+        assert_eq!(text, wren.text());
+        assert!(lark.aside().is_empty(), "wish first: {wish_first}\n{text}");
+        assert_eq!(text.replace("#? 3 higher\n", ""), song(block), "wish first: {wish_first}");
+        let lines: Vec<_> = text.lines().collect();
+        let at = lines.iter().position(|line| line.starts_with("#?")).unwrap();
+        let is_near = |line: &str| line.starts_with("D2") || line.starts_with("E2");
+        assert!(is_near(lines[at - 1]) || is_near(lines[at + 1]), "wish first: {wish_first}\n{text}");
+    }
+}
+
+/// The two lines a wish was put between are one long line by now. Made again, it stands on a
+/// line of its own: behind the notes it would be a comment.
+#[test]
+fn a_line_that_is_made_again_stands_between_lines() {
+    let head = "bpm 120\ntrack bass\n";
+    let (old, wished) = ("C2:4\nD2:4\n", "C2:4\n#? 3 higher\nD2:4\n");
+    for (block, again) in [
+        ("C2:2 G2 D2:2 A2\ntrack lead\nC5:8\n", "C2:2 G2 D2:2 A2\n#? 3 higher\ntrack lead\nC5:8\n"),
+        ("C2:2 G2 D2:2 A2", "C2:2 G2 D2:2 A2\n#? 3 higher"),
+    ] {
+        let rest = if block.ends_with('\n') { "track lead\nC5:8\n" } else { "" };
+        let song = |lines: &str, rest: &str| format!("{head}{lines}{rest}");
+        let [text, a, b] = [song(old, rest), song(block, ""), song(wished, rest)];
+        let mut room = meet(&text, &[splice(0, &text, &a)], &[splice(0, &text, &b)]);
+        assert_eq!(room.text(), a);
+        let edit = room.songs[1].aside()[0].edit;
+        room.songs[1].again(edit).unwrap().unwrap();
+        room.meet();
+        assert_eq!(room.text(), song(again, ""));
+    }
 }
 
 /// A hand tries another note, and may take it back. What somebody saves then belongs to the
