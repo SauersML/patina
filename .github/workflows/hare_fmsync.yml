@@ -1,0 +1,47 @@
+name: hare fm and sync
+# A throwaway: two whole songs with three versions of the oscillators, counted
+# on ARM. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-fmsync"]
+permissions: { contents: read }
+concurrency: { group: hare-fmsync, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+jobs:
+  song:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix: { song: [filament, twelvedoors] }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Three builds
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config valgrind > /dev/null
+          lscpu | grep 'Model name'; valgrind --version
+          for s in main:128f460188e8d25fa26d908c6b8f062627a5fdae mine:7e9b9f06401d6fb3a58c7eea513c1377fafb3379 new:f36b80eb839bca34a396bd373a6108c43f0c698e; do
+            n="${s%%:*}"; git worktree add -q --detach "../$n" "${s#*:}"
+            (cd "../$n" && CARGO_TARGET_DIR="$PWD/../target-$n" cargo build --release --no-default-features --example bounce 2>&1 | tail -1; exit "${PIPESTATUS[0]}")
+          done
+          sha256sum ../target-*/release/examples/bounce
+      - name: Counted
+        env: { SONG: "${{ matrix.song }}" }
+        run: |
+          for n in main mine new; do
+            (cd "../$n" && valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null "../target-$n/release/examples/bounce" "songs/$SONG.song" "../$n.wav" --no-normalize --threads 1 > "../$n.txt" 2>&1; echo "$n: exit $?") &
+          done; wait
+          sha256sum ../*.wav
+          python3 - << 'P'
+          import os
+          import re
+          main, mine, new = (int(re.search(r"I\s+refs:\s+([\d,]+)", open(f"../{n}.txt").read()).group(1).replace(",", "")) for n in ("main", "mine", "new"))
+          print(f"{os.environ['SONG']} on ARM: main {main:,}, 7e9b9f06 {mine:,}, f36b80eb {new:,} instructions")
+          print(f"f36b80eb against 7e9b9f06 {100 * (new / mine - 1):+.3f} %, against main {100 * (new / main - 1):+.3f} %")
+          P
