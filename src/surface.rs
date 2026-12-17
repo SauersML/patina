@@ -340,7 +340,7 @@ impl Page {
         let drag = self.drag.as_ref().filter(|d| !matches!(d.pull, Some(Pull::Later | Pull::Longer)))?;
         let band = drag.now.as_ref().unwrap_or(&self.score.bands[drag.lane]);
         let body = band.bodies.get(drag.body?)?;
-        Some((band.channel, body.key?.round().clamp(0.0, 127.0) as u8, body.vel))
+        Some((self.line.channel(band.channel), body.key?.round().clamp(0.0, 127.0) as u8, body.vel))
     }
 
     /// The text is another one now. The surface stays where it is.
