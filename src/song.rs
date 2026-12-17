@@ -6833,10 +6833,20 @@ fn parse_note_token(
     }
 
     let one = |s: &str| -> Result<(u8, Fine), String> {
-        if let Some(kit) = drums {
-            if let Some(voice) = drum_named(s, kit)? {
-                return Ok((voice.gm_note(), Fine::Key));
+        match drums {
+            Some(kit) => {
+                if let Some(voice) = drum_named(s, kit)? {
+                    return Ok((voice.gm_note(), Fine::Key));
+                }
             }
+            // (a grid's row has become such notes)
+            None if crate::drums::DrumVoice::from_name(s).is_some() => {
+                return Err(format!(
+                    "{s} is a drum, and this track has no kit (kit=909). A pattern of notes is written out: \
+                     (C2:0.25 R:0.75)x4"
+                ));
+            }
+            None => {}
         }
         parse_pitch(s)
     };
