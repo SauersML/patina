@@ -1,0 +1,25 @@
+name: lab-plug-otter-win
+# plug-otter: which guest at the door of a live song is never heard on Windows (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/plug-otter-win-*"]
+jobs:
+  door:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --no-default-features --test live_door
+      - name: Many rounds
+        if: ${{ !cancelled() }}
+        run: |
+          bad=0
+          for i in $(seq 100); do
+            cargo test -q --no-default-features --test live_door -- newcomer ten_at_once --test-threads 2 > "$RUNNER_TEMP/again.txt" 2>&1 || {
+              bad=$((bad+1)); echo "== round $i"; [ $bad -gt 4 ] || { grep -v '^~' "$RUNNER_TEMP/again.txt" | tr -d '\n ' | cut -c1-3000; echo; grep '^~' "$RUNNER_TEMP/again.txt" | tail -90; }; }
+          done
+          echo "$bad of 100 rounds failed"; exit $bad

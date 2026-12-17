@@ -29,6 +29,11 @@ const LAST: Duration = Duration::from_secs(1);
 /// So many bytes the path of a socket may have on every system.
 const LONGEST: usize = 103;
 const SOON: Duration = Duration::from_millis(10);
+
+fn trace(what: &str) {
+    let ms = std::time::SystemTime::now().duration_since(std::time::SystemTime::UNIX_EPOCH).unwrap().as_micros();
+    eprintln!("~ {} {:?} {what}", ms / 100 % 10_000_000, thread::current().id());
+}
 const LATER: Duration = Duration::from_millis(500);
 
 pub enum Knock {
@@ -129,10 +134,13 @@ impl Post {
         let mut wait = SOON;
         loop {
             if let Some((listener, keeper)) = mine {
+                trace("mine");
                 return self.keep(listener, keeper);
             }
             let came = Instant::now();
-            if let Ok((ear, mouth)) = self.place.knock().and_then(|stream| ends(stream, Some(self))) {
+            let way = self.place.knock().and_then(|stream| ends(stream, Some(self)));
+            trace(&format!("knocked {:?}", way.as_ref().err().map(|e| e.kind())));
+            if let Ok((ear, mouth)) = way {
                 self.state.lock().linked = true;
                 (self.on)(Knock::Came(ear, mouth));
                 self.changed.wait_while(&mut self.state.lock(), |state| state.linked && !state.closed);
@@ -144,7 +152,9 @@ impl Post {
             }
             let have = state.other.is_some();
             drop(state);
-            mine = self.place.claim(have, without.elapsed() < AFTER_YOU).unwrap_or(None);
+            let claim = self.place.claim(have, without.elapsed() < AFTER_YOU);
+            trace(&format!("claim, have {have}: {:?}", claim.as_ref().map(|c| c.is_some())));
+            mine = claim.unwrap_or(None);
             if mine.is_none() {
                 // Whoever is turned away at once doesn't knock like mad
                 wait = if came.elapsed() > LATER { SOON } else { LATER.min(wait * 2) };
@@ -161,7 +171,9 @@ impl Post {
             (self.on)(Knock::Mine);
         }
         while !closed() {
-            match socket::accept(&listener) {
+            let came = socket::accept(&listener);
+            trace(&format!("accept {:?} closed {}", came.as_ref().err(), closed()));
+            match came {
                 Ok(_) if closed() => {}
                 Ok(stream) => {
                     // (an error: they are gone again)
@@ -191,6 +203,7 @@ impl Read for Ear {
 impl Drop for Ear {
     fn drop(&mut self) {
         if let Some(post) = &self.keeper {
+            trace("the keeper's voice ends");
             post.state.lock().linked = false;
             post.changed.notify_all();
         }
@@ -209,7 +222,7 @@ impl Write for Mouth {
 
 impl Drop for Mouth {
     fn drop(&mut self) {
-        let _ = self.0.shutdown(Shutdown::Both);
+        trace(&format!("mouth shut {:?}", self.0.shutdown(Shutdown::Write)));
     }
 }
 
