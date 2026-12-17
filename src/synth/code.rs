@@ -26,7 +26,7 @@ const MOVING_DELAY: f32 = 0.06;
 /// Words with a meaning of their own, which no line can be called.
 const WORDS: &[&str] = &[
     "t", "b", "s", "p", "v", "e", "pi", "tau", "k", "f", "i", "pitch", "note", "vel", "gate", "side", "beat",
-    "table",
+    "idle", "table",
 ];
 
 /// Functions that are written in the language itself. A block may write its
@@ -78,6 +78,8 @@ pub(super) enum Op {
     Time,
     Beat,
     Since,
+    /// Since the last key of the whole track.
+    Idle,
     Progress,
     Gate,
     Pitch,
@@ -160,7 +162,7 @@ impl Op {
         use Op::*;
         match self {
             Number(_) | Vel | Key | Luck | BeatLength | K(_) => 0.0,
-            Time | Beat | Since | Progress | Gate | Pitch | Knob(_) => 1.0,
+            Time | Beat | Since | Idle | Progress | Gate | Pitch | Knob(_) => 1.0,
             Sine | Exp2 | Log2 | Tanh => 2.0,
             Slow(_) => 15.0,
             Osc(_) => 10.0,
@@ -452,7 +454,7 @@ impl Maker {
         let own = match op {
             Op::Number(_) => Clock::Never,
             Op::Vel | Op::Key | Op::Luck | Op::BeatLength => Clock::Note,
-            Op::Time | Op::Beat | Op::Since | Op::Progress | Op::Gate | Op::Pitch | Op::Knob(_) => Clock::Sound,
+            Op::Time | Op::Beat | Op::Since | Op::Idle | Op::Progress | Op::Gate | Op::Pitch | Op::Knob(_) => Clock::Sound,
             Op::K(n) => Clock::Spectrum(n),
             _ if op.is_machine() => Clock::Sound,
             _ => Clock::Never,
@@ -495,7 +497,7 @@ impl Maker {
             wide,
             power,
             sound: matches!(op, Op::Osc(_) | Op::Hiss | Op::Harmonics(_)) || any(|s| s.sound),
-            moves: matches!(op, Op::Time | Op::Beat | Op::Since | Op::Progress)
+            moves: matches!(op, Op::Time | Op::Beat | Op::Since | Op::Idle | Op::Progress)
                 || op.is_machine()
                 || any(|s| s.moves),
         };
@@ -875,6 +877,7 @@ impl Maker {
             "note" => self.step(Op::Key, &[], 0),
             "vel" => self.step(Op::Vel, &[], 0),
             "gate" => self.step(Op::Gate, &[], 0),
+            "idle" => self.step(Op::Idle, &[], 1),
             "beat" => self.step(Op::BeatLength, &[], 1),
             "side" => self.pair([-1.0, 1.0], 0),
             "k" | "f" => match at.spectrum {

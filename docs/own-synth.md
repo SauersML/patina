@@ -24,6 +24,7 @@ A short burst of noise goes round and round in a delay as long as one period of 
 | `pitch`, `note`, `vel` | the note's frequency (with bends, tuning and glide), its key number, its velocity 0..1. If no line says `vel`, soft notes are simply quieter |
 | `t`, `s`, `p` | since the note began: seconds, beats, and 0..1 through its written length (played live: one beat) |
 | `b`, `beat` | the song's beat, and how long a beat is |
+| `idle` | the seconds since the track's last key, whichever note that was, so a new key reaches the notes that still sound: `out = saw(pitch)*(idle < 1s)` falls silent after a second until the next key |
 | `gate`, `side` | 1 while the key is down; -1 in the left ear and 1 in the right, so whatever uses it is stereo |
 
 Numbers take units: `9ms 2s 800hz 2khz -6db 7st 10ct`. All the arithmetic and functions of the lanes' [`{expressions}`](songs.md#lanes-that-follow-a-formula) work here (`sin exp min clamp mix smoothstep seq ? :` …; the chaotic systems, `tan`, `atan` and `sinh` only in lanes). `noise(t*5)` wanders smoothly and `rand(1)` is a number a note draws once; each note draws its own.
@@ -64,3 +65,13 @@ Every synth starts equally loud: a few notes of it are measured when the song lo
 **How many notes fit.** While a note sounds it takes between 0.3 % (`twang`) and 2.3 % (`kettle`, noise in a delay and a filter, different in each ear) of one processor core. All five synths of `songs/clay.song` with eight notes each, forty at once, take about half of one. For the same chord a plain saw through a filter takes about a fifth of what the panel's synth does, a rich sound about as much as the panel's, and `kettle` half as much again. That was measured on a busy server, so take it as a rough guide.
 
 A block alone in `NAME.patch`, next to the song or in `patches/`, can be played by any song with `synth=NAME`. Oscillators, FM and distortion run at four times the song's rate, so that very little folds back into the sound, and nothing is allocated while it plays. Reverb, echo, ducking and the rest are [the track's](mixer.md), as for every instrument. Demo: `songs/clay.song`.
+
+**One that is built in: `synth=stormglass`.** A riff turns into a storm of its own notes, and one key turns the storm back into the riff.
+
+```song
+bpm 96
+track glass synth=stormglass reverb_send=0.12
+>0 E1:31 >0.5 G3:30.5 >1.5 B2:29.5 >2.25 F#3:28.75 >24 C2:7
+```
+
+Hold what you play. Each note strikes again every `lap` beats [4], so the riff goes round by itself. With every lap in which no key is struck, the strokes ring longer and tear apart, and after `laps` of them [4] only weather is left: low notes roll, the others blow, and the wind whistles the notes you hold. Any new key brings the riff back at once, dry and in the middle. `storm` [0] up to 1 brings the weather by hand, `tone` [700 Hz] is how bright all of it is. A note takes about 3 % of a processor core. Demo: `songs/stormglass.song`.

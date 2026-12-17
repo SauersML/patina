@@ -1,0 +1,39 @@
+# Stormglass: a riff turns into a storm of its own notes, and one key turns
+# the storm back into the riff. Hold what you play: it goes round by itself.
+#   storm  0: the storm comes by itself while no key is struck; up to 1 by hand
+#   lap    beats until a held note strikes again
+#   laps   how many laps without a key until it is all storm
+#   tone   how bright
+synth stormglass
+  storm = 0 0..1
+  lap   = 4 0.5..16
+  laps  = 4 1..32
+  tone  = 700hz 150hz..5khz
+
+  turn  = lap*beat
+  since = fract(t/turn)*turn                    # seconds since this note's last stroke
+  still = (idle - since)/turn                   # laps without a key, at that stroke
+  worn  = smooth(clamp(storm + max(ceil(still - 0.02), 0)/laps, 0, 1), 4ms)
+
+  fall  = path(worn, 450ms, 900ms, 2s, 6s, 100s)          # each stroke rings longer, in the end into the next
+  ring  = smooth(exp(-since/fall)/sqrt(fall/turn*(1 - exp(-2*turn/fall))), 2ms)
+  low   = pitch < 60hz                          # low notes roll like thunder, the others blow
+  gust  = 0.5*sine(t*0.23hz + 7*rand(2)) + 0.5*sine(t*0.41hz + 5*rand(3)) + 0.3*sine(b*0.11)
+  swell = worn*(gust + 0.6*low*sine(t*1.7hz + 0.8*sine(t*0.6hz + rand(4))))
+
+  mine  = floor(rand(1)*1000)*4 + side          # each note has its own weather, another in each ear
+  rough = path(worn, 3hz, 6hz, 0.05*pitch, 0.12*pitch, 0.2*pitch)
+  torn  = 2.8*smooth(noise(since*2*rough + 99*floor(t/turn), mine), 2ms)      # tears the tone, slowly at first
+  cut   = tone*(1 + 5*(1 - worn)^2*exp(-since/70ms)*vel)*exp(1.6*swell)
+  core  = harmonics(pitch, 1/k/(1 + (f/cut)^2), 0.5)*(cos(worn*pi/2) + sin(worn*pi/2)*torn)
+
+  high  = pitch*(pitch < 60hz ? 8 : (pitch < 250hz ? 4 : (pitch < 500hz ? 2 : 1)))
+  blow  = max(sine(b*0.11 + 0.62*pitch/1hz) + 0.3, 0)*worn^2    # the wind whistles the held notes, in turn
+  wind  = (hiss(mine) | bandpass(high*(1 + 0.008*gust), 50))*1200/sqrt(high/1hz)*blow
+
+  both  = (core*ring*exp(1.2*swell) + wind)*vel*line(worn, 1, 1, 0.95, 0.95, 0.72)
+  sides = (both - swap(both))/2
+  out   = both - sides + (sides | highpass(150hz))     # the deep end stays in the middle
+  attack = 2ms
+  release = 1.2s
+  voices = 12
