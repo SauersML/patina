@@ -2,6 +2,7 @@ use super::*;
 use crate::tune::{booth, cli};
 use eframe::egui::{Event, FullOutput, MouseWheelUnit, PointerButton, RawInput, Vec2};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) const SCREEN: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(1200.0, 700.0) };
 
@@ -16,7 +17,10 @@ pub(crate) struct File(PathBuf);
 
 impl File {
     pub(crate) fn new(name: &str, text: &str) -> File {
-        let dir = std::env::temp_dir().join(format!("patina-surface-{}-{}", name, std::process::id()));
+        // (numbered, since two tests at the same time may choose the same name)
+        static MADE: AtomicUsize = AtomicUsize::new(0);
+        let n = MADE.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("patina-surface-{name}-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = File(dir);
         file.write(text);
