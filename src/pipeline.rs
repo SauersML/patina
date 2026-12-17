@@ -77,6 +77,13 @@ enum Kind {
     Strips,
 }
 
+impl Kind {
+    /// The part of the song an engine behind the desk is set up for.
+    fn master(self) -> Part<'static> {
+        Part::Master { effects: self != Kind::Output, out: matches!(self, Kind::Output | Kind::Stem(_)) }
+    }
+}
+
 /// What a pipeline hands its caller.
 #[derive(Clone, Copy)]
 pub(crate) enum Outputs<'a> {
@@ -377,22 +384,40 @@ impl Pipeline {
             let mut vm = VoiceManager::new(sample_rate, cards);
             vm.warm_up();
             register_part(&mut vm, song, part);
+            if matches!(part, Part::Master { .. }) {
+                lead_in(&mut vm, song, sample_rate as f64, part);
+            }
             Engine { vm, next_event: 0, kept: Kept::No }
         };
-        let mut desk = VoiceManager::new(sample_rate, crate::song::OFFLINE_CARDS);
-        match solo {
-            Some(set) => desk.set_solo_set(set),
-            None => desk.set_solo(None),
-        }
-        desk.warm_up();
-        register_part(&mut desk, song, Part::Desk { ahead: &ahead });
-        lead_in(&mut desk, song, sample_rate as f64);
+        let n = ahead.len();
+        // the stages behind the desk, the rings out of it, and those out of them
+        let (after, taps, outs): (Vec<Kind>, usize, usize) = match outputs {
+            Outputs::Mix => (vec![Kind::Effects, Kind::Output], 1, 1),
+            Outputs::Stems(c) => ((0..c.len()).map(Kind::Stem).collect(), c.len(), c.len()),
+            Outputs::Strips(c) => (vec![Kind::Strips], 1 + c.len(), 2 + c.len()),
+            Outputs::Heard(c) => (vec![Kind::Effects, Kind::Output], 1 + c.len(), 1),
+        };
+        // (side by side: before a late start each has a run of its own to make)
+        let (mut desk, masters) = std::thread::scope(|s| {
+            let engine = &engine;
+            let masters: Vec<_> = after.iter().map(|k| s.spawn(move || engine(0, k.master()))).collect();
+            let mut desk = VoiceManager::new(sample_rate, crate::song::OFFLINE_CARDS);
+            match solo {
+                Some(set) => desk.set_solo_set(set),
+                None => desk.set_solo(None),
+            }
+            desk.warm_up();
+            let part = Part::Desk { ahead: &ahead };
+            register_part(&mut desk, song, part);
+            lead_in(&mut desk, song, sample_rate as f64, part);
+            let masters: Vec<Engine> = masters.into_iter().map(|m| m.join().expect("a master chain")).collect();
+            (desk, masters)
+        });
         if let Outputs::Stems(channels) | Outputs::Strips(channels) | Outputs::Heard(channels) = outputs {
             desk.tap_stems(channels);
         }
         desk.set_card_lanes(card_lanes);
 
-        let n = ahead.len();
         let mut stages: Vec<Stage> = ahead
             .iter()
             .enumerate()
@@ -412,13 +437,6 @@ impl Pipeline {
                 }
             })
             .collect();
-        // the stages behind the desk, the rings out of it, and those out of them
-        let (after, taps, outs): (Vec<Kind>, usize, usize) = match outputs {
-            Outputs::Mix => (vec![Kind::Effects, Kind::Output], 1, 1),
-            Outputs::Stems(c) => ((0..c.len()).map(Kind::Stem).collect(), c.len(), c.len()),
-            Outputs::Strips(c) => (vec![Kind::Strips], 1 + c.len(), 2 + c.len()),
-            Outputs::Heard(c) => (vec![Kind::Effects, Kind::Output], 1 + c.len(), 1),
-        };
         stages.push(Stage {
             kind: Kind::Desk,
             inputs: (0..n).collect(),
@@ -428,13 +446,13 @@ impl Pipeline {
             },
             engine: Mutex::new(Engine { vm: desk, next_event: 0, kept: Kept::No }),
         });
-        for kind in after {
+        for (kind, engine) in after.into_iter().zip(masters) {
             let last = kind != Kind::Effects;
             stages.push(Stage {
                 kind,
                 inputs: vec![if kind == Kind::Output { n + 1 } else { n }],
                 readers: if last { Vec::new() } else { vec![n + 2] },
-                engine: Mutex::new(engine(0, Part::Master)),
+                engine: Mutex::new(engine),
             });
         }
         let count = stages.len();
@@ -652,7 +670,7 @@ mod tests {
         vm.set_solo(None);
         vm.warm_up();
         register_part(&mut vm, &song, Part::Whole);
-        lead_in(&mut vm, &song, 48000.0);
+        lead_in(&mut vm, &song, 48000.0, Part::Whole);
         let (mut n, mut next, mut off, mut power) = (0, 0, 0.0f64, 0.0f64);
         while p.next_block(&mut blocks) {
             for k in 0..blocks[0].len() {
