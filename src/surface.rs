@@ -527,6 +527,13 @@ impl Page {
         Ok(page)
     }
 
+    /// As the Mac app has it for now, which can't listen: a picture for everybody
+    /// doesn't promise singing.
+    pub fn deaf(mut self) -> Self {
+        self.can_listen = false;
+        self
+    }
+
     /// The sound comes from another device now.
     pub fn move_to(&mut self, booth: Arc<Booth>) {
         self.booth = booth;
