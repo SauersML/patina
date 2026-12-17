@@ -13,7 +13,7 @@
 // The engine reads none of this. `play` is written in the song language and
 // is all it takes to make a song: `patina patches tin-bell --song` prints it.
 
-use crate::patch::{BUILT_IN, FACTORY};
+use crate::patch::{before_the_block, BUILT_IN, FACTORY};
 use crate::render::{render_with, RenderOptions};
 use crate::song::{note_from_text, params_from_patch, parse_song_text, patch_lines, Param, PARAM_DEFS};
 
@@ -73,13 +73,14 @@ pub fn card<'a>(name: &'a str, text: &'a str) -> Option<Card<'a>> {
     let about = about.strip_prefix(name).map_or(about.as_str(), |l| l.trim_start_matches([':', '\u{2014}', ' ']));
     card.about = about.to_string();
     card.id = name.to_lowercase().replace(' ', "-");
-    card.cards = params_from_patch(text).ok()?.unison.round() as usize;
+    card.cards = params_from_patch(before_the_block(text)).ok()?.unison.round() as usize;
     Some(card)
 }
 
 /// The families, in the order the list and the page show them.
-const FAMILIES: [&str; 11] =
-    ["bass", "lead", "pluck", "bell", "pad", "strings", "keys", "brass", "drum", "riser", "texture"];
+/// A "morph" is one sound that turns into another: the synth blocks.
+const FAMILIES: [&str; 12] =
+    ["bass", "lead", "pluck", "bell", "pad", "strings", "keys", "brass", "drum", "riser", "texture", "morph"];
 
 /// The library: every patch with a phrase, by family. Within one it keeps the
 /// order of the bank, whose places are fixed (patch.rs), so a patch added at
@@ -288,6 +289,20 @@ mod tests {
     fn every_patch_in_the_bank_has_a_family() {
         for (name, text) in FACTORY {
             assert!(card(name, text).is_some(), "{name} has no `# tags:` line");
+        }
+    }
+
+    /// The shelf wants a family and a sentence of a synth block too, and the
+    /// mod wheel turns its first knob.
+    #[test]
+    fn every_synth_block_introduces_itself() {
+        assert!(crate::patch::blocks().count() >= 7);
+        for (name, text) in crate::patch::blocks() {
+            let c = card(name, text).unwrap_or_else(|| panic!("{name} has no `# tags:` line"));
+            assert_eq!(c.tags[0], "morph", "{name}");
+            assert!(FAMILIES.contains(&c.tags[0]) && c.about.contains(' '), "{name}: {}", c.about);
+            let blocks = crate::synth::Blocks::read(text, &[]).unwrap();
+            assert_eq!(c.wheel, blocks.first().unwrap().knobs[0].name, "{name}");
         }
     }
 

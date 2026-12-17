@@ -1,4 +1,9 @@
-synth hull                    # a ship's hull that creaks until it sings
+# A ship's hull creaks until it sings.
+#
+# tags: morph creak chord
+# keys: A0..C5
+# wheel: lean
+synth hull
   lean  = 0 0..1              # 0 it creaks, 1 it sings
   alone = 3s 0s..20s          # a held key leans in by itself, in this time; 0s: never
   iron  = 0.5 0..1            # how much of the hull rings along

@@ -1,5 +1,8 @@
 # A crash turns into the chord you hold. Struck metal, and every one of its
 # tones is pulled by the nearest overtone of the key until it falls into step.
+#
+# tags: morph metal chord
+# wheel: lock
 synth anneal
   lock   = 0 0..1               # 0 is struck metal, 1 the chord: for a lane or the wheel
   after  = 3s 0..30             # a held key gets there by itself, this long after the blow; 0 never
