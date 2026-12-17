@@ -574,6 +574,9 @@ impl Page {
         if let Some((by, at)) = came.stays {
             self.others.stays(&by, at, &self.hand, &self.score);
         }
+        if let Some((is_new, missed)) = came.missed {
+            self.others.stand_by(&missed, is_new, &self.hand, &self.score);
+        }
         self.heard_wishes(&came.changes);
         if let Some(lost) = came.lost {
             self.remark(&lost, None);
