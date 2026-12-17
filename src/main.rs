@@ -12,6 +12,7 @@ use patina::ferry::Ferry;
 use patina::midi_handler::MidiHandler;
 use patina::osc;
 use patina::song;
+use patina::surface;
 use patina::tune::booth::{self, Booth, Speaker};
 use patina::tune::roll;
 use patina::tune::splice::Tray;
@@ -36,7 +37,7 @@ impl eframe::App for SynthApp {
             self.midi.refresh();
             self.ui.set_midi_missing(self.midi.missing());
             if let Some(booth) = self.sound.look() {
-                self.ui.move_tuner_to(booth);
+                self.ui.move_notes_to(booth);
             }
             self.ui.set_sound_missing(self.sound.stream.is_none());
             self.scanned_at = Instant::now();
@@ -89,6 +90,8 @@ struct Order {
     keys: Option<String>,
     /// Go on with the song's new text whenever its file is saved.
     watch: bool,
+    /// The window is the song.
+    surface: bool,
 }
 
 impl Order {
@@ -499,6 +502,11 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     let (booth, speaker) = booth::open(rate, Arc::clone(&tray));
     // (before the audio callback has the relay)
     let line = deck.as_ref().and_then(|(_, relay)| Some(relay.as_ref()?.line()));
+    let (mut line, mut read, mut song) = (line, read, None);
+    if let Some(path) = order.song.as_deref().filter(|_| order.surface) {
+        song = Some(surface::Page::open(path, Arc::clone(&booth), line.take())?);
+        read = None;
+    }
     let tuner = order.song.as_deref().zip(read).and_then(|(path, read)| {
         roll::Page::open(path, read, booth, line).unwrap_or_else(|e| {
             eprintln!("the tuner stays closed: {e}");
@@ -534,6 +542,9 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     ui.set_sound_missing(sound.stream.is_none());
     if let Some(page) = tuner {
         ui.set_tuner(page, false);
+    }
+    if let Some(page) = song {
+        ui.set_surface(page);
     }
 
     let options = eframe::NativeOptions {
@@ -851,6 +862,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--patch", "the name of a patch"),
     ("--keys", "the name of a track, or several: growl,piano"),
     ("--watch", ""),
+    ("--surface", ""),
     ("--osc", "a port or address:port"),
     ("--render", "a file"),
     ("--render-stems", "a folder"),
@@ -990,8 +1002,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("--keys plays the sound of a song's track: --play <song> --keys TRACK".into());
     }
     let watch = args.iter().any(|a| a == "--watch");
+    let surface = args.iter().any(|a| a == "--surface");
     if watch && (song_path.is_none() || osc.is_some()) {
         return Err("--watch follows a song that plays, without --osc: --play <song> --watch".into());
+    }
+    if surface && song_path.is_none() {
+        return Err("--surface shows a song: patina <song> --surface".into());
     }
     if patch.is_some() && song_path.is_none() {
         return Err("--patch voices a MIDI file: --play <file.mid> --patch NAME".into());
@@ -1050,7 +1066,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let own = |text: Option<&str>| text.map(String::from);
     #[cfg(windows)]
     let unread = close_our_own_terminal();
-    let ended = run(Order { song: own(song_path), patch: own(patch), keys: own(keys), watch }, osc);
+    let ended = run(Order { song: own(song_path), patch: own(patch), keys: own(keys), watch, surface }, osc);
     #[cfg(windows)]
     if let (true, Err(e)) = (unread, &ended) {
         show_in_a_box(&e.to_string());
@@ -1065,7 +1081,7 @@ mod tests {
     /// The output isn't there yet, or it's still waking up.
     #[test]
     fn keys_pressed_before_the_first_block_do_not_strike_in_it() {
-        let order = super::Order { song: None, patch: None, keys: None, watch: false };
+        let order = super::Order { song: None, patch: None, keys: None, watch: false, surface: false };
         let (mut engine, ..) = order.set_up(48_000.0, false).unwrap();
         engine.note_on(60, 0.8);
         assert!(!engine.held_note_states().contains(&true));
@@ -1240,6 +1256,7 @@ mod tests {
             ("patina x.song", "patina --play x.song"),
             ("patina --watch x.song --keys acid", "patina --watch --play x.song --keys acid"),
             ("patina tune.mid --patch ember", "patina --play tune.mid --patch ember"),
+            ("patina x.song --surface", "patina --play x.song --surface"),
             ("patina x.song --render x.wav", "patina --play x.song --render x.wav"),
             ("patina --play x.song --export-midi x.mid", "patina --play x.song --export-midi x.mid"),
             ("patina x.song --multitrack parts", "patina --play x.song --multitrack parts"),
