@@ -1,0 +1,60 @@
+# Lab only, not for main: the film's choreography under a virtual screen. It needs no Mac, and isn't the film.
+name: lab choreography
+on:
+  push:
+    branches: ["lab/render-rocket-linux"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-choreography
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  # (named like main's job, so that it finds main's cache)
+  test-linux:
+    runs-on: ubuntu-latest  # (26.04: its machines come sooner)
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: A screen, a sound output, a hand
+        run: bash lab/linux.sh setup
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: "false"
+      - name: Patina, with eyes for the hand
+        run: |
+          python3 -I lab/eyes.py
+          cargo build --release --bin patina
+      - name: The short film with stand-ins
+        shell: bash
+        env:
+          SHORT: "1"
+          WHEEL: "1.4"
+          ENTER: "yes"
+        run: |
+          end=0
+          for b in no; do
+            O="$RUNNER_TEMP/out/$b"; mkdir -p "$O"
+            BAR8=$b timeout -k 10 1200 bash lab/linux.sh "$O" > "$O/log.txt" 2>&1 < /dev/null || end=$?
+            python3 -u lab/ruler.py "$O/film.mov" > "$O/ruler.txt" 2>&1 || end=$?
+            cat "$O/log.txt" "$O/ruler.txt"
+          done
+          exit $end
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: choreography
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/out/*/patina-film.mp4
+            ${{ runner.temp }}/out/*/stills
+            ${{ runner.temp }}/out/*/*.txt
+            ${{ runner.temp }}/out/*/*.json
+            ${{ runner.temp }}/out/*/*.song
+            ${{ runner.temp }}/out/*/*.csv.gz
+            ${{ runner.temp }}/out/*/*.flac
