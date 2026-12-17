@@ -105,6 +105,7 @@ impl Part {
                 curves: Curves { pitch: cut(&an.curves.pitch), slow: cut(&an.curves.slow) },
                 runs: runs.map(|(x, y)| (x - a, y - a)).collect(),
                 warnings: Vec::new(),
+                follow: an.follow.after(secs),
             },
             plans: plans[first..=last].iter().map(moved).collect(),
             from: secs,

@@ -84,6 +84,7 @@ pub fn tune(take: &SampleData, req: &Request) -> Result<(Analysis, Corrected), S
         curves: Curves::default(),
         runs: Vec::new(),
         warnings: Vec::new(),
+        follow: Default::default(),
     };
     let (plans, mut warnings) = plan(&an, req, &|_| 1.0);
     warnings.extend(doubts(&an, &plans, &heard.unwritten));

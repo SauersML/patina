@@ -1,0 +1,59 @@
+name: words together
+on:
+  push:
+    branches: ["lab/words-in-time*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-on-failure: true
+      - uses: actions/cache@v4
+        with:
+          path: public
+          key: said-and-sung-1
+      - name: Build
+        run: cargo build --release --no-default-features --example together
+      - name: Two speakers and the sung takes
+        run: bash lab-together.sh
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Tests
+        run: "cargo test --release --no-default-features --lib tune:: 2>&1 | tail -80"
+  mac:
+    runs-on: ubuntu-latest # plain Rust: zig links it for the Mac
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: A linker for the Mac
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install -q cargo-zigbuild==0.25.0 ziglang==0.17.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      - run: cargo zigbuild --release --no-default-features --example tune --target aarch64-apple-darwin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tune-mac
+          path: target/aarch64-apple-darwin/release/examples/tune
+          retention-days: 3

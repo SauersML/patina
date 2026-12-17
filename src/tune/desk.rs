@@ -751,7 +751,7 @@ mod tests {
         };
         let runs = notes::voiced_runs(&track);
         let (notes, curves, warnings) = notes::detect(&track, &Cuts::default());
-        Analysis { rate: 44100, track, notes, curves, runs, warnings }
+        Analysis { rate: 44100, track, notes, curves, runs, warnings, follow: Default::default() }
     }
 
     /// Cut the take as the song says, and list what it asks of each note.

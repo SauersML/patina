@@ -2986,6 +2986,9 @@ fn parse_song_pass(
                         } else if let Some(v) = opt.strip_prefix("grid=") {
                             req.grid = Some(crate::tune::parse_grid(v).map_err(err)?);
                             continue;
+                        } else if let Some(v) = opt.strip_prefix("follow=") {
+                            req.follow = Some(v.to_string());
+                            continue;
                         } else if req.defaults.parse_option(opt).map_err(err)? {
                             continue;
                         } else if ["chop=", "slice=", "loop", "psola", "stretch", "reverse", "beats=", "bits=", "rate=", "mode="]

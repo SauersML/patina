@@ -10,6 +10,7 @@
 //                                              (numbered for `tune` lines),
 //                                              before/after and the checks
 
+use super::follow::Take;
 use super::{
     analyze, check, chords, correct, mono_of, note_table, parse_grid, plan, Corrected, NoteSettings,
     Request, Scale,
@@ -35,6 +36,7 @@ TAKE OPTIONS (the track line's, applied to every note):
                         --edit \"chord @1.42s E2,B2,E3,G#3\" --edit \"@1.42s:G#3 pitch=G3\"
     --bpm N --at BEAT   print note starts as beats of a song at N bpm
     grid=BEATS timing=0..1   move onsets to the grid (needs --bpm)
+    follow=LEAD.wav     lay the words onto another take's; both start together
 
 OUTPUT:
     --out PATH     write the tuned take (a song: PATH-<track>.wav per track)
@@ -155,6 +157,9 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 } else if let Some(v) = a.strip_prefix("grid=") {
                     req.grid = Some(parse_grid(v)?);
                     asked = true;
+                } else if let Some(v) = a.strip_prefix("follow=") {
+                    req.follow = Some(v.to_string());
+                    asked = true;
                 } else if let Some(v) = a.strip_prefix("timing=") {
                     let t = v.parse::<f64>().ok().filter(|t| (0.0..=1.0).contains(t));
                     req.timing = Some(t.ok_or("timing= is 0..1")?);
@@ -194,6 +199,12 @@ pub fn cli(args: &[String]) -> Result<(), String> {
         let beat = bpm.map(|b| move |t: f64| at + t * b / 60.0);
         let beat_ref: Option<&dyn Fn(f64) -> f64> = beat.as_ref().map(|f| f as &dyn Fn(f64) -> f64);
         print!("{}", note_table(&an, beat_ref));
+        if let Some(path) = &req.follow {
+            let lead = crate::sampler::load_wav_stereo(path)?;
+            let (rate, lead) = (lead.rate, mono_of(&lead.left, &lead.right));
+            an.follow(&mono, Take { mono: &lead, an: &analyze(&lead, rate), from: 0.0 }, req.timing.unwrap_or(1.0));
+            print!("\n{}", an.follow.table());
+        }
         if !asked && out.is_none() {
             return Ok(());
         }
@@ -294,6 +305,9 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             print!("{}", chords::take::report(an, &r.corrected));
         } else {
             print!("{}", note_table(an, Some(&beat)));
+        }
+        if let Some(lead) = &v.request.follow {
+            print!("\nfollows {}\n{}", lead, an.follow.table());
         }
         if checks && !v.request.chords {
             let c = check::run(an, &r.corrected, &r.take.left, &r.take.right);

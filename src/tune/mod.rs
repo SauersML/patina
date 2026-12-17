@@ -29,6 +29,7 @@
 //   roll.rs     the page in the window where the hand makes them
 //   booth.rs    one phrase sung again and played alone, after an edit
 //   splice.rs   the edited take, for the song that is playing
+//   follow.rs   a double or a harmony laid onto the lead's words
 //
 // The new pitch of a note is its old pitch line moved and reshaped, never
 // a flat line drawn from scratch: target(t) = C + drift x (slow(t) - c)
@@ -45,6 +46,7 @@ pub mod check;
 pub mod chords;
 pub mod cli;
 pub mod desk;
+pub mod follow;
 pub mod notes;
 pub mod pyin;
 pub mod resynth;
@@ -54,6 +56,7 @@ pub mod roll;
 pub mod splice;
 
 use crate::sampler::{Placed, SampleData};
+use follow::{Follow, Take};
 use notes::{Curves, Cuts, Note};
 use pyin::PitchTrack;
 use resynth::{Mark, TimeMap};
@@ -461,6 +464,8 @@ pub struct Request {
     pub timing: Option<f64>,
     /// Grid spacing, beats.
     pub grid: Option<f64>,
+    /// The track whose words this take's are laid onto (follow.rs).
+    pub follow: Option<String>,
     /// The grid on the take's clock, seconds (`set_grid`).
     pub grid_lines: Vec<f64>,
     pub defaults: NoteSettings,
@@ -576,6 +581,8 @@ pub struct Analysis {
     pub runs: Vec<(usize, usize)>,
     /// Hand-set borders that could not be set.
     pub warnings: Vec<String>,
+    /// Where another take's words want this one's, before any edit by hand.
+    pub follow: Follow,
 }
 
 impl Analysis {
@@ -583,6 +590,11 @@ impl Analysis {
     /// slow part, the pitch track, is kept).
     pub fn cut(&mut self, cuts: &Cuts) {
         (self.notes, self.curves, self.warnings) = notes::detect(&self.track, cuts);
+    }
+
+    /// Lay this take (`mono`) onto the words of another, `amount` of the way.
+    pub fn follow(&mut self, mono: &[f32], lead: Take, amount: f64) {
+        self.follow = follow::follow(Take { mono, an: self, from: 0.0 }, lead, amount);
     }
 }
 
@@ -601,6 +613,7 @@ pub fn analyze(mono: &[f32], rate: u32) -> Analysis {
         curves,
         runs,
         warnings,
+        follow: Follow::default(),
     }
 }
 
@@ -715,6 +728,7 @@ pub fn plan(
     secs_per_beat: &dyn Fn(f64) -> f64,
 ) -> (Vec<Plan>, Vec<String>) {
     let mut warnings = an.warnings.clone();
+    warnings.extend(an.follow.doubts());
     let notes = &an.notes;
     for (sel, _) in &req.edits {
         warnings.extend(sel.missing(notes));
@@ -743,7 +757,12 @@ pub fn plan(
             })
         })
         .collect();
-    let timing = req.timing.unwrap_or(if req.grid.is_some() { 1.0 } else { 0.0 });
+    // (a take that follows another has its time from there)
+    let timing = match (&req.follow, &req.grid) {
+        (None, Some(_)) => req.timing.unwrap_or(1.0),
+        (None, None) => req.timing.unwrap_or(0.0),
+        (Some(_), _) => 0.0,
+    };
     let on_grid = (!req.grid_lines.is_empty()).then(|| to_grid(notes, &req.grid_lines, timing));
     if let Some((_, left)) = &on_grid {
         // (a written note goes where it is written all the same)
@@ -792,8 +811,8 @@ pub fn plan(
             transition: s.transition.flatten(),
             formant: s.formant.unwrap_or(0.0),
             gain_db: s.gain.unwrap_or(0.0),
-            out_start: n.start,
-            out_end: n.end,
+            out_start: an.follow.map.to_out(n.start),
+            out_end: an.follow.map.to_out(n.end),
         });
         // timing: onsets toward the written melody (first sung note of a
         // written one), or the grid where nothing is written
@@ -889,15 +908,29 @@ pub fn plan(
     (plans, warnings)
 }
 
-/// The time map a plan asks for (seconds on both sides), as sample knots.
-fn time_map(notes: &[Note], plans: &[Plan], rate: f64) -> TimeMap {
+/// The time map a plan asks for (seconds on both sides), as sample knots: first
+/// the way to the take that this one follows, then what the plan asks beyond it.
+fn time_map(an: &Analysis, plans: &[Plan], rate: f64) -> TimeMap {
+    let way = &an.follow.map;
+    let notes: Vec<Note> = an
+        .notes
+        .iter()
+        .map(|n| Note { start: way.to_out(n.start), end: way.to_out(n.end), ..n.clone() })
+        .collect();
     let moved = notes
         .iter()
         .zip(plans)
         .any(|(n, p)| (n.start - p.out_start).abs() > 1e-6 || (n.end - p.out_end).abs() > 1e-6);
-    if !moved {
-        return TimeMap::identity();
-    }
+    let asked = TimeMap { knots: if moved { asked_knots(&notes, plans) } else { Vec::new() } };
+    let mut knots: Vec<(f64, f64)> = asked.knots.iter().map(|&(o, t)| (o, way.to_take(t))).collect();
+    knots.extend(way.knots.iter().map(|&(o, t)| (asked.to_out(o), t)));
+    knots.sort_by(|a, b| a.0.total_cmp(&b.0));
+    knots.dedup_by(|b, a| b.0 <= a.0 + 1e-6 || b.1 <= a.1 + 1e-6);
+    TimeMap { knots: knots.into_iter().map(|(o, t)| (o * rate, t * rate)).collect() }
+}
+
+/// What the plans ask of the notes' time: (output, take) knots, seconds.
+fn asked_knots(notes: &[Note], plans: &[Plan]) -> Vec<(f64, f64)> {
     let mut knots: Vec<(f64, f64)> = Vec::new();
     let push = |o: f64, t: f64, knots: &mut Vec<(f64, f64)>| {
         if let Some(&(lo, lt)) = knots.last() {
@@ -925,12 +958,7 @@ fn time_map(notes: &[Note], plans: &[Plan], rate: f64) -> TimeMap {
         }
         push(p.out_end, n.end, &mut knots);
     }
-    TimeMap {
-        knots: knots
-            .into_iter()
-            .map(|(o, t)| (o * rate, t * rate))
-            .collect(),
-    }
+    knots
 }
 
 /// Build the target pitch line (cents per take frame) for the plans.
@@ -1181,7 +1209,7 @@ pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Co
     };
     let mono = mono_of(left, right);
     let marks: Vec<Mark> = resynth::marks(&mono, an.rate as f32, &f0_at, &runs_s);
-    let map = time_map(&an.notes, plans, rate);
+    let map = time_map(an, plans, rate);
     let lead = (-map.to_out(0.0)).round().max(0.0);
     let out_len = (lead + map.to_out(left.len() as f64)).round().max(0.0) as usize;
     let from_lead = TimeMap {
@@ -1242,6 +1270,19 @@ pub struct VocalResult {
 }
 
 impl Vocal {
+    /// Which of `vocals` this one follows.
+    fn lead(&self, vocals: &[Vocal]) -> Result<Option<usize>, String> {
+        let Some(name) = &self.request.follow else { return Ok(None) };
+        if self.request.chords {
+            return Err(format!("track {}: follow= is for a vocal= track", self.track));
+        }
+        if self.request.grid.is_some() {
+            return Err(format!("track {}: grid= belongs on the lead; follow={} takes its time from there", self.track, name));
+        }
+        let leads = |v: &Vocal| &v.track == name && v.request.follow.is_none() && !v.request.chords;
+        let lead = vocals.iter().position(leads);
+        lead.map(Some).ok_or(format!("track {}: follow={}: name a vocal= track that follows nobody", self.track, name))
+    }
     /// What its track line calls it.
     pub fn kind(&self) -> &'static str {
         if self.request.chords {
@@ -1302,7 +1343,21 @@ pub fn resolve(song: &mut crate::song::Song) -> Result<(), String> {
         return Ok(());
     }
     let mut vocals = std::mem::take(&mut song.vocals);
-    for v in vocals.iter_mut() {
+    // the takes that others follow come first
+    let mut order: Vec<usize> = (0..vocals.len()).collect();
+    order.sort_by_key(|&i| vocals[i].request.follow.is_some());
+    // (heard once each, as they were tuned)
+    let mut leads: std::collections::HashMap<usize, (Vec<f32>, Analysis, f64)> = Default::default();
+    for i in order {
+        let lead = vocals[i].lead(&vocals)?;
+        if let Some((k, r)) = lead.and_then(|k| Some((k, vocals[k].result.as_ref()?))) {
+            leads.entry(k).or_insert_with(|| {
+                let mono = mono_of(&r.corrected.left, &r.corrected.right);
+                let an = analyze(&mono, r.take.rate);
+                (mono, an, vocals[k].at_s - r.corrected.lead as f64 / r.take.rate.max(1) as f64)
+            });
+        }
+        let v = &mut vocals[i];
         let ch = v.channel;
         // the written melody: note-ons (with their tuning cents) to note-offs
         let mut open: Vec<(u8, f64, f64)> = Vec::new();
@@ -1357,6 +1412,10 @@ pub fn resolve(song: &mut crate::song::Song) -> Result<(), String> {
         } else {
             let mut analysis = analyze(&mono_of(&take.left, &take.right), take.rate);
             analysis.cut(&v.request.cuts);
+            if let Some((mono, an, start)) = lead.and_then(|k| leads.get(&k)) {
+                let lead = Take { mono, an, from: start - at_s };
+                analysis.follow(&mono_of(&take.left, &take.right), lead, v.request.timing.unwrap_or(1.0));
+            }
             let secs = take.frames() as f64 / take.rate.max(1) as f64;
             let mut request = std::mem::take(&mut v.request);
             request.set_grid(v.at_beat, secs, &|beat| v.secs_of(beat) - at_s);
