@@ -369,6 +369,9 @@ fn a_wild_line_never_gets_loud() {
         "harmonics(pitch*1000000, 1/k)",
         "saw(pitch)*env(0s, 0s, 9, 0s)",
         "smooth(saw(pitch), 0s)",
+        "metal(pitch*1000000, 1, 99)",
+        "metal(pitch - pitch, 1000*saw(pitch), 0 - 1)",
+        "metal(pitch*exp(t*1000), 1/(t - t))",
         "saw(pitch)*noise(t*1000000000000)",
         "hiss(t*1000000)*rand(t*1000000000000)",
     ] {
@@ -408,6 +411,73 @@ fn the_machines_work() {
     near(tone("out = sine(pitch*12st) * -6db", 500.0, 1000.0), 0.50119);
 }
 
+/// How much of a sound, up to 2 kHz, stands on the overtones of `hz` (8 cents
+/// to each side and what the window spreads), 0..1.
+fn on_overtones(x: &[f64], hz: f64) -> f64 {
+    let bin = SR as f64 / x.len() as f64;
+    let (mut on, mut all) = (0.0, 0.0);
+    for f in (1..).map(|i| i as f64 * bin).skip_while(|f| *f < 30.0).take_while(|f| *f < 2000.0) {
+        let home = (f / hz).round().max(1.0) * hz;
+        let e = level(x, f).powi(2);
+        all += e;
+        if (f - home).abs() <= 0.0046 * home + 2.0 * bin {
+            on += e;
+        }
+    }
+    on / all
+}
+
+/// Struck metal knows nothing of the key: it stands on the key's overtones no
+/// more than on those of a key it was not struck with. (One blow has a few
+/// loud tones, and one of them may sit on an overtone: so 120 blows, each with
+/// luck of its own, and every key as often its own as the other one.)
+#[test]
+fn metal_knows_no_key() {
+    let keys: Vec<f64> = (0..40).map(|i| 55.0 * (i as f64 / 12.0).exp2()).collect();
+    let mut s = synth("out = metal(pitch, 0)\nrelease = 10ms");
+    let (mut own, mut more) = (0.0, Vec::new());
+    for i in 0..120 {
+        let x: Vec<f64> = play(&mut s, keys[i % 40], 1.5, 1.7).iter().map(|x| x[0]).collect();
+        let [mine, other] = [i, i + 17].map(|i| on_overtones(&x[48_000..72_000], keys[i % 40]));
+        own += mine / 120.0;
+        more.push(mine - other);
+    }
+    let mean = more.iter().sum::<f64>() / 120.0;
+    let error = (more.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / 119.0 / 120.0).sqrt();
+    println!("on overtones: struck {own:.4}, {mean:+.4} more than on another key's, standard error {error:.4}");
+    assert!(mean.abs() < 3.0 * error && error < 0.02, "{own} {mean} {error}");
+}
+
+/// Pulled all the way it is the key's own overtones and in tune, and it moves
+/// with the key.
+#[test]
+fn metal_falls_into_step_with_the_key() {
+    let way = [55.0, 110.0, 220.0, 329.63, 440.0, 523.25].map(|hz| {
+        let part = |lock: f64| on_overtones(&hear(&format!("out = metal(pitch, {lock})"), hz, 1.5)[48_000..], hz);
+        (hz, [0.0, 0.5, 1.0].map(part))
+    });
+    let x = hear("out = metal(pitch*(t < 0.5s ? 1 : 1.5), 1)", 220.0, 1.5);
+    let (before, after) = (on_overtones(&x[4800..24_000], 220.0), on_overtones(&x[48_000..], 330.0));
+    println!("on overtones: struck, half way, standing {way:.3?}");
+    println!("on overtones: {before:.3}, a fifth up {after:.3}");
+    for (hz, [metal, half, chord]) in way {
+        assert!(metal < half && half < chord && chord > 0.85, "{hz} Hz: {metal} {half} {chord}");
+    }
+    assert!(before > 0.85 && after > 0.85, "{before} {after}");
+}
+
+/// On the way from metal to chord no hole opens and nothing jumps out.
+#[test]
+fn metal_stays_as_loud_on_its_way() {
+    for hz in [55.0, 110.0, 220.0, 440.0, 523.25] {
+        let x = hear("out = metal(pitch, (t/3s)^2)", hz, 5.0);
+        let db: Vec<f64> = x[38_400..].chunks_exact(24_000).map(|x| 20.0 * rms(x).log10()).collect();
+        let (low, high) = db.iter().fold((f64::MAX, f64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+        println!("loudness, {hz} Hz: {db:.1?} dB");
+        assert!(high - low < 6.0, "{hz} Hz: {db:.1?} dB");
+    }
+}
+
 #[test]
 fn errors_name_the_line_and_the_cure() {
     for (lines, line, says) in [
@@ -425,6 +495,7 @@ fn errors_name_the_line_and_the_cure() {
         ("out = saw(pitch)*k", 2, "it says k or f"),
         ("out = saw(pitch)*sum(2, i) + i", 2, "`i` counts the copies"),
         ("out = saw(pitch) | lowpass()", 2, "lowpass(sound, 800hz, resonance)"),
+        ("out = metal(pitch)", 2, "metal(pitch, how far it has locked"),
         ("out = delay(saw(pitch), 2s)", 2, "echo_send="),
         ("out saw(pitch)", 2, "`name = sound`"),
         ("gain = 3\nout = saw(pitch)", 2, "every track has"),
