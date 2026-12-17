@@ -8,9 +8,15 @@
 use super::lines::hash;
 use super::{wish, words};
 use std::collections::HashMap;
+use std::time::{Duration, SystemTime};
 
 /// About so many bytes, and then the older half goes.
 const MOST: usize = 1 << 24;
+
+/// Whoever saves so soon after a text has come into the file hasn't read it yet.
+const UNREAD: Duration = Duration::from_millis(250);
+/// For so long it's known when a text came.
+const LATELY: Duration = Duration::from_secs(10);
 
 /// The edits a text knew: the first so many, and these.
 pub(super) type Knew = (usize, Vec<usize>);
@@ -21,6 +27,8 @@ pub(super) struct Past {
     numbers: HashMap<String, u32>,
     texts: Vec<(Knew, Vec<u32>)>,
     bytes: usize,
+    /// When the last of them came into the file, as the disk says.
+    came: Vec<(SystemTime, Knew)>,
 }
 
 impl Past {
@@ -43,10 +51,18 @@ impl Past {
         self.texts.push((knew, all));
         if self.bytes > MOST && self.texts.len() > 1 {
             let old = std::mem::take(self);
+            self.came.clone_from(&old.came);
             for (knew, text) in &old.texts[old.texts.len().div_ceil(2)..] {
                 self.add(knew.clone(), &old.text(text));
             }
         }
+    }
+
+    /// What was added last came into the file at this moment.
+    pub fn came(&mut self, when: SystemTime) {
+        self.came.retain(|(then, _)| when < *then + LATELY);
+        let last = self.last().cloned();
+        self.came.extend(last.map(|knew| (when, knew)));
     }
 
     pub fn last(&self) -> Option<&Knew> {
@@ -84,6 +100,12 @@ impl Past {
     /// word, however many letters of it are others. From E4 to C4 it's no shorter
     /// way than from A3. None: the file has another song than any of them.
     pub fn closest(&self, file: &str) -> Option<(Knew, String)> {
+        self.closest_at(file, None)
+    }
+
+    /// The same for a file that was saved at this moment, in the place where all of them
+    /// stood: whoever wrote it may have gone on from a later one. With None they can't have.
+    pub fn closest_at(&self, file: &str, when: Option<SystemTime>) -> Option<(Knew, String)> {
         let mut has = vec![0u32; self.lines.len()];
         for n in file.split_inclusive('\n').filter_map(|line| self.numbers.get(line)) {
             has[*n as usize] += 1;
@@ -126,9 +148,13 @@ impl Past {
         let near = (0..far.len()).rev().filter(|i| far[*i] == least).map(with_text);
         let (at, text) = near.min_by_key(|(_, text)| differs(text))?;
         // A line that came later and has been changed since is one more in the file and one
-        // less, so whole lines speak for the text before it. But who has changed it has read it
+        // less, so whole lines speak for the text before it. But who has changed it has read it.
+        // (Two that were put there at the same moment look just like that, and both have to stay)
         let is_later = |i: &usize| far[*i] > least && self.texts[*i].0 > self.texts[at].0;
-        let later = (0..far.len()).rev().filter(is_later).map(with_text);
+        let is_new =
+            |knew: &Knew, when: SystemTime| self.came.iter().any(|(then, new)| new == knew && when < *then + UNREAD);
+        let is_read = |i: &usize| when.is_some_and(|when| !is_new(&self.texts[*i].0, when));
+        let later = (0..far.len()).rev().filter(is_later).filter(is_read).map(with_text);
         let later = later.filter(|(_, there)| words::went_on(&text, there, file)).min_by_key(|(i, _)| far[*i]);
         let (at, text) = later.unwrap_or((at, text));
         let near = (self.texts[at].0.clone(), text);
@@ -140,5 +166,30 @@ impl Past {
         let mut done = done.map(|((knew, text), _)| (knew.clone(), self.text(text)));
         let is_done = |text: &str| wish::done(text, file).is_some_and(|rest| differs(&rest) <= nearest);
         Some(done.find(|(_, text)| is_done(text)).unwrap_or(near))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A line comes into the file, and then one more is saved that is nearly the same, without
+    /// the first. After a while that is the first one, changed. At the same moment it's another.
+    #[test]
+    fn who_saves_at_the_moment_a_line_comes_has_not_read_it() {
+        let old = "bpm 120\ntrack bass\nC4:1 D4\n";
+        let [there, file] = ["C5", "D5"].map(|last| format!("{old}G4:1 A4 B4 {last}\n"));
+        let mut past = Past::default();
+        past.add((1, Vec::new()), old);
+        past.add((2, Vec::new()), &there);
+        let when = SystemTime::now();
+        past.came(when);
+        let from = |when| past.closest_at(&file, when).unwrap().1;
+        assert_eq!(from(Some(when + UNREAD / 2)), old);
+        // (a copy that keeps its time)
+        assert_eq!(from(Some(when - UNREAD)), old);
+        assert_eq!(from(Some(when + UNREAD * 2)), there);
+        // where the file stood before, nobody has read a later one
+        assert_eq!(from(None), old);
     }
 }

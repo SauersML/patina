@@ -883,6 +883,8 @@ mod tests {
             let mut lark = Song::open("lark.1", text).unwrap();
             let mut wren = Song::join("wren.2");
             talk(&mut lark, &mut wren);
+            // (their file has said both, one after the other)
+            assert!(wren.save().is_some());
             let mut told = Told::new(&news(&lark, 0, HERE), "x.song", None);
             change(&mut lark, &format!("{above}\n"), &format!("{above}\n{first}\n"));
             talk(&mut lark, &mut wren);

@@ -451,6 +451,11 @@ impl Sheet {
         !goes_on && self.saved.is_some_and(|since| since.elapsed() > TICK)
     }
 
+    /// When the file was written that stands there, as the disk says.
+    pub fn when(&self) -> SystemTime {
+        self.seen.map_or(UNIX_EPOCH, |(when, _)| when)
+    }
+
     /// Whoever has saved here is told now what came of it. False: nobody has.
     pub fn answered(&mut self) -> bool {
         self.saved.take().is_some()
