@@ -171,16 +171,46 @@ fn lacking(x: f32) -> f32 {
 /// one sample; Esqueda, Valimaki and Bilbao 2016).
 #[inline]
 fn corner(x: f32) -> f32 {
+    // (both before the question, so that several can be asked at once)
+    let w = 1.0 - x;
+    let w2 = 1.0 / 30.0 + w * (2.0 / 15.0 + w * (1.0 / 24.0 - w / 40.0));
+    let near = -1.0 / 120.0 + w * (-1.0 / 120.0 + w * w2);
+    let w = 2.0 - x;
+    let far = w * w * w * (w * w / 120.0 - 1.0 / 60.0);
     if x < 1.0 {
-        let w = 1.0 - x;
-        let w2 = 1.0 / 30.0 + w * (2.0 / 15.0 + w * (1.0 / 24.0 - w / 40.0));
-        -1.0 / 120.0 + w * (-1.0 / 120.0 + w * w2)
+        near
     } else if x < 2.0 {
-        let w = 2.0 - x;
-        w * w * w * (w * w / 120.0 - 1.0 / 60.0)
+        far
     } else {
         0.0
     }
+}
+
+/// Adds to `y` what rounds off corners at these places in a cycle, which turn
+/// this much, for a sample at `t`. All of them at once: on high notes a
+/// sample is seldom far from every one, and which one is near can't be
+/// guessed. `dt` is how far the ramp goes in a sample.
+#[inline(always)]
+fn round_corners<const N: usize>(mut y: f32, t: f32, dt: f32, places: [f32; N], turns: [f32; N]) -> f32 {
+    let mut round = [0.0; N];
+    for n in 0..N {
+        let far = (t - places[n]).abs();
+        round[n] = corner(far.min(1.0 - far) / dt);
+    }
+    // (only past a quarter of a cycle a sample is it near on both sides)
+    if dt > 0.25 {
+        for n in 0..N {
+            let far = (t - places[n]).abs();
+            round[n] += corner(far.max(1.0 - far) / dt);
+        }
+    }
+    for n in 0..N {
+        round[n] = round[n] * dt * turns[n];
+    }
+    for round in round {
+        y += round;
+    }
+    y
 }
 
 /// Where the second diode pair of the 901-B's sine converter starts to
@@ -498,21 +528,20 @@ impl Oscillator {
     #[inline(never)]
     fn corners(&self, t: f32, dt: f32) -> f32 {
         let mut y = 0.0;
-        let mut round = |at: f32, turn: f32| {
-            let far = (t - at).abs();
-            if far < 2.0 * dt || far > 1.0 - 2.0 * dt {
-                y += (corner(far / dt) + corner((1.0 - far) / dt)) * dt * turn;
-            }
-        };
-        let Settled { sounds: [.., triangle, sine], tips: [wrap, down, up], knees, .. } = self.settled;
+        let Settled { sounds: [_, pulse, triangle, sine], tips: [wrap, down, up], knees, .. } = self.settled;
         if triangle {
-            round(0.0, wrap);
-            round(0.5, if 0.5 < self.duty { up } else { down });
+            let half = if 0.5 < self.duty { up } else { down };
+            y = round_corners(y, t, dt, [0.0, 0.5], [wrap, half]);
         }
         if sine && self.model == CircuitModel::Moog {
-            for (n, at) in self.knees.into_iter().enumerate() {
-                round(at, knees[(at < self.duty) as usize][n]);
+            let mut turns = knees[0];
+            // (without a pulse in the mix it makes no difference where it is)
+            if pulse {
+                for n in 0..4 {
+                    turns[n] = knees[(self.knees[n] < self.duty) as usize][n];
+                }
             }
+            y = round_corners(y, t, dt, self.knees, turns);
         }
         y
     }
