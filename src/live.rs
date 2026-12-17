@@ -1306,3 +1306,38 @@ impl Song {
         page
     }
 }
+
+impl Song {
+    /// Trial only.
+    pub fn looked_for(&self, name: &str, file: &str, had: &[(&str, usize)]) -> String {
+        let past = Unheard::by(self, name).less(self.all_of_it(), file);
+        let Some((found, text)) = past.closest(file) else { return "nothing".to_string() };
+        let is_had = |i: &usize| {
+            let edit = &self.edits[*i];
+            *i == 0 || had.iter().any(|(who, n)| edit.who == *who && edit.n <= *n)
+        };
+        let truth: Vec<usize> = (0..self.edits.len()).filter(is_had).collect();
+        let was = self.page_in(0, &truth).text(&self.edits);
+        let lines = |a: &str, b: &str| {
+            let mut left: Vec<&str> = b.lines().collect();
+            let only = a.lines().filter(|l| left.iter().position(|it| it == l).map(|at| left.remove(at)).is_none()).count();
+            (only, left.len())
+        };
+        let far = |text: &str| format!("{:?} lines {} words", lines(text, file), words::apart(text, file));
+        let one = |i: usize| {
+            let edit = &self.edits[i];
+            let is_in = i < found.0 || found.1.contains(&i);
+            let old: Vec<String> = edit.rests_on().iter().map(|on| format!("{on}")).collect();
+            let what = match &edit.what {
+                What::Pieces(pieces) if pieces.iter().any(|p| matches!(p.old, Old::These(_))) => "for",
+                What::Pieces(_) => "by",
+                What::Back(_) => "back",
+            };
+            let says = edit.brings.trim_end().trim_start_matches("# ");
+            let (read, seen) = (if is_had(&i) { "had" } else { "-" }, if is_in { "found" } else { "-" });
+            format!("{i}={}{} {says:?} {what} {} {read}/{seen}", &edit.who[..1], edit.n, old.join("+"))
+        };
+        let differ: Vec<String> = (1..self.edits.len()).map(one).collect();
+        format!("TRUE {} FOUND {} | {}", far(&was), far(&text), differ.join(", "))
+    }
+}
