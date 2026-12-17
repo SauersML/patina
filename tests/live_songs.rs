@@ -1208,6 +1208,7 @@ fn what_a_killed_program_had_not_heard_stays() {
         if newt.remembers(hash(file.as_bytes())) {
             continue;
         }
+        let found = newt.looked_for("newt", &file, &had);
         let Some(stood) = newt.read_by("newt", &file) else { continue };
         newt.save().unwrap();
         newt.outside_left(&file, stood).unwrap();
