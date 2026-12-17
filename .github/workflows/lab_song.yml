@@ -1,0 +1,47 @@
+# Lab only, not for main. The program as people get it on Windows, closed right after a change. (Nothing records its sound.)
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song-*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  COMMIT: 46889942e580b5e57ddb7c3f7adc28f2efc1ffd8
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      # (named like main's job, so that it finds main's cache)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: bundle-app-and-tests
+          save-if: "false"
+      - name: The program
+        timeout-minutes: 50
+        run: |
+          mkdir -p "$RUNNER_TEMP/lab"
+          git show ${{ github.sha }}:lab/closing.py > "$RUNNER_TEMP/lab/closing.py"
+          cargo build --release --bin patina 2>&1 | tail -5
+      - name: Closed
+        timeout-minutes: 8
+        run: python -I "$RUNNER_TEMP/lab/closing.py" target/release/patina.exe "$RUNNER_TEMP/closed"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: closed-windows
+          path: |
+            ${{ runner.temp }}/closed/*.txt
+            ${{ runner.temp }}/closed/*/*.song
