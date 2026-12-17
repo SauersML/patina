@@ -46,6 +46,7 @@ use crate::live::wish::sounds_same;
 use crate::live::Aside;
 use crate::metal::lerp;
 use crate::panel::{TXT, TXT_LOW};
+use crate::sing::leave;
 use crate::song::places::Step;
 use crate::song::Song;
 use crate::tune::booth::Booth;
@@ -302,6 +303,8 @@ pub struct Page {
     /// How late what is sung here is, seconds. And nobody has sung yet.
     late: f64,
     new_voice: bool,
+    /// (the Mac app doesn't, for now)
+    can_listen: bool,
     /// The copper and the notes on it, while nothing about them moves, and what they
     /// were painted for.
     copper: Option<Copper>,
@@ -370,6 +373,7 @@ impl Page {
             sung: None,
             late: 0.0,
             new_voice: true,
+            can_listen: leave::can_listen(),
             copper: None,
             notes: None,
         };
@@ -1418,7 +1422,8 @@ impl Page {
     fn draw_space(&self, painter: &Painter, view: &View) {
         if self.new_here {
             let at = pos2(view.field.center().x, view.field.bottom() - 0.5 * UNDER);
-            painter.text(at, Align2::CENTER_CENTER, "Space to play, hold Tab to sing", FontId::proportional(16.0), TXT_LOW);
+            let words = if self.can_listen { "Space to play, hold Tab to sing" } else { "Space to play" };
+            painter.text(at, Align2::CENTER_CENTER, words, FontId::proportional(16.0), TXT_LOW);
         }
     }
 
