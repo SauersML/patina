@@ -1,8 +1,7 @@
 // src/tune/resynth.rs
 //
-// TD-PSOLA (Moulines and Charpentier 1990) with the take's own glottal
-// periods as grains, so the throat (formants) stays where it was while
-// the pitch and the timing move.
+// A read head that runs through the take a little faster or slower: the
+// pitch moves, and breath, rasp and every cycle stay as they were sung.
 //
 // Analysis marks. In a voiced run the first mark is the run's largest
 // sample within its first period; each next mark is predicted one local
@@ -10,30 +9,26 @@
 // around it best matches the one around the mark before (normalized
 // cross-correlation over +/-25% of the period, parabolic refinement).
 // Marks are therefore exactly one waveform period apart and sit on the
-// same feature of every cycle, which is what PSOLA needs (a glottal
-// closure instant is one such feature; consistency is what matters). In
-// unvoiced stretches (breaths, s, t, k, silence) marks are evenly spaced
-// about 5 ms apart. Mark 0 is always sample 0.
+// same feature of every cycle (a glottal closure instant is one such
+// feature; consistency is what matters). In unvoiced stretches (breaths,
+// s, t, k, silence) marks are evenly spaced about 5 ms apart. Mark 0 is
+// always sample 0.
 //
-// Synthesis. An output clock t' walks the output; the time map gives the
-// take time tau(t'). On a voiced mark the grain is the take around the
-// analysis mark nearest tau, the next output mark comes one analysis
-// period divided by the pitch ratio later, and the grain's half-windows
-// are as long as the gap to each neighbouring output mark but never
-// longer than the analysis period on that side (a grain longer than its
-// period would carry its neighbour's pulse: an echo). In unvoiced
-// stretches the grain is read at tau itself (noise is not repeated
-// period by period, so a stretched breath does not buzz) and the marks
-// keep their analysis spacing. Every voiced run starts at its own place on
-// the output clock: a corrected phrase ends up to half a period off the
-// marks, and without that start every later phrase would come out as much
-// too early or late. Half-windows are raised cosines whose
-// neighbours' halves sum to exactly one, so with no pitch or time change
-// the output is the take itself (to rounding): what nobody asked to
-// change is not touched.
+// The way of the head. Inside a voiced run it moves `ratio` take samples
+// for every output sample. That takes it off the clock (the time map's take
+// time), so once in every cycle, in the quiet part before the next pulse,
+// it asks which cycle to go on in: the one it is in, or one that is nearer
+// to the clock, unless that one sounds less alike. Twenty cents need one
+// such change in about eighty cycles; everything between two changes is
+// the take in one piece. Where the run ends the head goes back to the
+// clock, so consonants, breaths and the next phrase stand where they were
+// sung. With no pitch or time change the output is the take itself.
 //
-// A formant factor k reads each grain k times as fast (formants up by k)
-// with its window shrunk by k; the reads are 12-tap windowed sinc.
+// The throat. A head that runs faster raises the formants too. A filter,
+// new every 256 samples, puts the colour back: the level the take has at a
+// frequency over the level the head brought there, both read on straight
+// lines between the levels of the sung harmonics (in dB), as a minimum
+// phase filter. A formant factor k asks for the colour at 1/k instead.
 
 use std::f64::consts::PI;
 
@@ -423,88 +418,371 @@ pub struct Controls<'a> {
     pub gain: &'a dyn Fn(f64) -> f64,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Grain {
-    t: f64,
-    src: f64,
-    cap_l: f64,
-    cap_r: f64,
-    k: f64,
-    gain: f64,
-}
+/// Taps of the reader to each side of the place it reads, and the steps of
+/// its table from one tap to the next.
+const SIDE: usize = 12;
+const STEPS: usize = 512;
 
-const SINC_TAPS: usize = 12;
-const SINC_PHASES: usize = 512;
-
+/// Half of a windowed sinc (Blackman), from its middle outwards.
 fn sinc_table() -> &'static [f32] {
     static T: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
     T.get_or_init(|| {
-        let mut v = vec![0.0f32; (SINC_PHASES + 1) * SINC_TAPS];
-        let half = (SINC_TAPS / 2) as f64;
-        for ph in 0..=SINC_PHASES {
-            let frac = ph as f64 / SINC_PHASES as f64;
-            let mut sum = 0.0;
-            let mut row = [0.0f64; SINC_TAPS];
-            for (t, r) in row.iter_mut().enumerate() {
-                // tap t sits at offset (t - half + 1) - frac from the read point
-                let x = (t as f64 - half + 1.0) - frac;
-                let s = if x.abs() < 1e-12 {
-                    1.0
-                } else {
-                    (PI * x).sin() / (PI * x)
-                };
-                // Blackman window over [-half, half]
-                let wpos = (x + half) / (2.0 * half);
-                let w = if (0.0..=1.0).contains(&wpos) {
-                    0.42 - 0.5 * (2.0 * PI * wpos).cos() + 0.08 * (4.0 * PI * wpos).cos()
-                } else {
-                    0.0
-                };
-                *r = s * w;
-                sum += *r;
-            }
-            for t in 0..SINC_TAPS {
-                v[ph * SINC_TAPS + t] = (row[t] / sum) as f32;
-            }
-        }
-        v
+        let side = SIDE as f64;
+        (0..=SIDE * STEPS + 1)
+            .map(|i| {
+                let x = i as f64 / STEPS as f64;
+                if x >= side {
+                    return 0.0;
+                }
+                let sinc = if i == 0 { 1.0 } else { (PI * x).sin() / (PI * x) };
+                let w = 0.42 + 0.5 * (PI * x / side).cos() + 0.08 * (2.0 * PI * x / side).cos();
+                (sinc * w) as f32
+            })
+            .collect()
     })
 }
 
-#[inline]
-pub(super) fn read(x: &[f32], pos: f64) -> f32 {
+/// The take at `pos`, between its samples; silence outside it. A read head
+/// that runs at `speed` over 1 hears nothing above what still fits.
+fn read_at(x: &[f32], pos: f64, speed: f64) -> f32 {
     let k = pos.floor();
-    let frac = pos - k;
-    let k = k as isize;
-    if frac < 1e-9 {
-        return if k >= 0 && (k as usize) < x.len() {
-            x[k as usize]
-        } else {
-            0.0
-        };
+    if pos - k < 1e-9 && speed <= 1.0 {
+        return x.get(k as isize as usize).copied().unwrap_or(0.0);
     }
     let tab = sinc_table();
-    let ph = (frac * SINC_PHASES as f64).round() as usize;
-    let row = &tab[ph * SINC_TAPS..(ph + 1) * SINC_TAPS];
-    let base = k - (SINC_TAPS as isize / 2 - 1);
-    let mut acc = 0.0f32;
-    if base >= 0 && (base as usize + SINC_TAPS) <= x.len() {
-        let s = &x[base as usize..base as usize + SINC_TAPS];
-        for t in 0..SINC_TAPS {
-            acc += row[t] * s[t];
+    let wide = speed.max(1.0);
+    let from = (pos - SIDE as f64 * wide).ceil().max(0.0) as usize;
+    let to = (pos + SIDE as f64 * wide).floor().min(x.len() as f64 - 1.0);
+    let scale = STEPS as f64 / wide;
+    let mut sum = 0.0f32;
+    let mut i = from;
+    while i as f64 <= to {
+        let u = (i as f64 - pos).abs() * scale;
+        let j = u as usize;
+        let f = (u - j as f64) as f32;
+        let w = tab[j] * (1.0 - f) + tab[j + 1] * f;
+        sum += w * x[i];
+        i += 1;
+    }
+    sum / wide as f32
+}
+
+/// The take at `pos`, between its samples.
+#[inline]
+pub(super) fn read(x: &[f32], pos: f64) -> f32 {
+    read_at(x, pos, 1.0)
+}
+
+/// The part of a cycle after which the head may change to another one, and
+/// how long the change takes: over before the next pulse begins.
+const QUIET: f64 = 0.45;
+const FADE: f64 = 0.5;
+/// What an unlike cycle costs against being off the clock.
+const UNLIKE: f64 = 1.0;
+
+/// The marks and what follows from them.
+struct Cycles<'a> {
+    marks: &'a [Mark],
+    /// Which voiced run each mark is in.
+    run: Vec<Option<usize>>,
+}
+
+impl<'a> Cycles<'a> {
+    fn new(marks: &'a [Mark]) -> Self {
+        let mut n = 0;
+        let run = (0..marks.len())
+            .map(|i| {
+                if !marks[i].voiced {
+                    return None;
+                }
+                n += (i == 0 || !marks[i - 1].voiced) as usize;
+                Some(n)
+            })
+            .collect();
+        Cycles { marks, run }
+    }
+    /// The mark at or before `p`.
+    fn at(&self, p: f64) -> usize {
+        self.marks.partition_point(|m| m.pos <= p).saturating_sub(1)
+    }
+    /// From mark `i` to the next.
+    fn len(&self, i: usize) -> f64 {
+        let i = i.min(self.marks.len().saturating_sub(2));
+        match self.marks.get(i + 1) {
+            Some(next) => (next.pos - self.marks[i].pos).clamp(8.0, 2048.0),
+            None => 256.0,
         }
-    } else {
-        for t in 0..SINC_TAPS {
-            let j = base + t as isize;
-            if j >= 0 && (j as usize) < x.len() {
-                acc += row[t] * x[j as usize];
+    }
+}
+
+/// Where the read head changed its place: from output sample `t` on, for
+/// `len` samples, the take `back` samples further on is still heard, fading.
+struct Splice {
+    t: usize,
+    len: usize,
+    back: f64,
+    /// How alike the two places are, 0 to 1.
+    like: f64,
+}
+
+/// The way of the read head through the take.
+struct Path {
+    at: Vec<f64>,
+    speed: Vec<f64>,
+    splices: Vec<Splice>,
+}
+
+/// How alike the take is around `p` and `q`, `half` samples to each side:
+/// 1 for the same, 0 for no likeness.
+fn likeness(x: &[f32], p: f64, q: f64, half: f64) -> f64 {
+    let (a, b, h) = (p.round() as isize, q.round() as isize, half as isize);
+    let get = |i: isize| x.get(i as usize).map_or(0.0, |v| *v as f64);
+    let (mut apart, mut all) = (0.0, 1e-12);
+    for k in -h..=h {
+        let (u, v) = (get(a + k), get(b + k));
+        apart += (u - v) * (u - v);
+        all += u * u + v * v;
+    }
+    (1.0 - apart / all).max(0.0)
+}
+
+fn walk(x: &[f32], cycles: &Cycles, map: &TimeMap, out_len: usize, ctl: &Controls) -> Path {
+    let marks = cycles.marks;
+    let mut path = Path {
+        at: Vec::with_capacity(out_len),
+        speed: Vec::with_capacity(out_len),
+        splices: Vec::new(),
+    };
+    let mut p = map.to_take(0.0);
+    let mut home = None; // the run it keeps the cycles of
+    let mut asked = usize::MAX;
+    let mut free = 0; // when the last splice is over
+    for t in 0..out_len {
+        let clock = map.to_take(t as f64);
+        let mut i = cycles.at(p);
+        let len = cycles.len(i);
+        let mut speed = match cycles.run[i] {
+            Some(_) => (ctl.ratio)(p).clamp(0.25, 4.0),
+            None => 1.0,
+        };
+        let slip = p - clock;
+        if slip.abs() < 1e-3 {
+            home = cycles.run[i];
+        } else if t >= free {
+            let mut to = None;
+            let mut fade = len;
+            if cycles.run[i].is_none() || cycles.run[i] != home {
+                // out of its run: back to the clock
+                to = Some(clock);
+            } else if asked != i && p - marks[i].pos >= QUIET * len {
+                // once a cycle: which one to go on in?
+                asked = i;
+                let within = p - marks[i].pos;
+                let near = cycles.at(clock - within + 0.5 * len);
+                let mut best = (slip / len).powi(2);
+                for j in near.saturating_sub(1)..=(near + 1).min(marks.len() - 1) {
+                    if j == i || cycles.run[j] != home {
+                        continue;
+                    }
+                    let q = marks[j].pos + within;
+                    let off = ((q - clock) / len).powi(2) + 0.02;
+                    if off < best {
+                        let cost = off + UNLIKE * (1.0 - likeness(x, p, q, 0.5 * len));
+                        if cost < best {
+                            best = cost;
+                            to = Some(q);
+                            asked = j;
+                        }
+                    }
+                }
+                fade = FADE * len / speed;
+            }
+            if let Some(q) = to {
+                let n = (fade as usize).max(8);
+                path.splices.push(Splice {
+                    t,
+                    len: n,
+                    back: p - q,
+                    like: likeness(x, p, q, 0.5 * len),
+                });
+                free = t + n;
+                p = q;
+                i = cycles.at(p);
+                if cycles.run[i].is_none() || cycles.run[i] != home {
+                    home = cycles.run[i];
+                    speed = home.map_or(1.0, |_| (ctl.ratio)(p).clamp(0.25, 4.0));
+                }
+            }
+        }
+        path.at.push(p);
+        path.speed.push(speed);
+        p += speed;
+    }
+    path
+}
+
+fn play(x: &[f32], path: &Path, ctl: &Controls) -> Vec<f32> {
+    let mut y: Vec<f32> = path
+        .at
+        .iter()
+        .zip(&path.speed)
+        .map(|(&p, &s)| read_at(x, p, s))
+        .collect();
+    for s in &path.splices {
+        for (k, y) in y.iter_mut().skip(s.t).take(s.len).enumerate() {
+            let old = 0.5 + 0.5 * (PI * k as f64 / s.len as f64).cos();
+            let new = 1.0 - old;
+            // as strong as either of them, however alike the two are
+            let g = 1.0 / (old * old + new * new + 2.0 * old * new * s.like).sqrt();
+            let was = read_at(x, path.at[s.t + k] + s.back, path.speed[s.t + k]);
+            *y = (g * (new * *y as f64 + old * was as f64)) as f32;
+        }
+    }
+    for (y, &p) in y.iter_mut().zip(&path.at) {
+        *y *= (ctl.gain)(p) as f32;
+    }
+    y
+}
+
+/// Samples from one of the throat's filters to the next, and the length of
+/// its transforms.
+const HOP: usize = 256;
+const SIZE: usize = 2048;
+/// Pieces to each side whose levels a filter averages: breath makes the
+/// levels of one place uneven.
+const AROUND: usize = 3;
+
+/// The level of every harmonic of the take around `p`, in nepers.
+fn levels(x: &[f32], p: f64, len: f64) -> Vec<f32> {
+    let half = (1.5 * len) as isize;
+    let n = (2 * half as usize + 2).next_power_of_two().max(4096);
+    let (mut re, mut im) = (vec![0.0f32; n], vec![0.0f32; n]);
+    let mid = p.round() as isize;
+    for k in -half..=half {
+        let w = 0.5 + 0.5 * (PI * k as f64 / (half + 1) as f64).cos();
+        re[(k + half) as usize] = x.get((mid + k) as usize).map_or(0.0, |v| v * w as f32);
+    }
+    crate::spectral::fft(&mut re, &mut im, false);
+    let power = |f: f64| {
+        let i = (f as usize).min(n / 2 - 1);
+        let d = (f - i as f64) as f32;
+        let e = |i: usize| re[i] * re[i] + im[i] * im[i];
+        e(i) * (1.0 - d) + e(i + 1) * d
+    };
+    (1..=(0.5 * len) as usize)
+        .map(|k| {
+            // the strongest place within a tenth of the way to the next one
+            let line = (-2..=2).map(|d| power((k as f64 + 0.05 * d as f64) * n as f64 / len));
+            0.5 * (line.fold(0.0, f32::max) + 1e-14).ln()
+        })
+        .collect()
+}
+
+/// The filters that put the take's own colour back on what the read head
+/// played, one every HOP samples; None where it changed nothing.
+fn throat(
+    x: &[f32],
+    cycles: &Cycles,
+    path: &Path,
+    ctl: &Controls,
+) -> Vec<Option<(Vec<f32>, Vec<f32>)>> {
+    let places: Vec<(f64, f64, f64)> = (0..path.at.len().div_ceil(HOP) + 1)
+        .map(|i| {
+            let t = (i * HOP).min(path.at.len().saturating_sub(1));
+            let p = path.at.get(t).copied().unwrap_or(0.0);
+            (p, path.speed.get(t).copied().unwrap_or(1.0), (ctl.formant)(p).clamp(0.25, 4.0))
+        })
+        .collect();
+    let run = |p: f64| cycles.run[cycles.at(p)];
+    let len = |p: f64| cycles.len(cycles.at(p));
+    let mut known: Vec<Option<Vec<f32>>> = vec![None; places.len()];
+    (0..places.len())
+        .map(|i| {
+            let (p, speed, formant) = places[i];
+            if speed == formant {
+                return None;
+            }
+            // the levels here, averaged with those close by
+            let mut sum: Vec<f32> = Vec::new();
+            let mut share = 0.0;
+            let near = i.saturating_sub(AROUND)..=(i + AROUND).min(places.len() - 1);
+            for j in near.filter(|&j| run(places[j].0) == run(p)) {
+                let q = places[j].0;
+                let l = known[j].get_or_insert_with(|| levels(x, q, len(q)));
+                let w = 1.0 - i.abs_diff(j) as f32 / (AROUND + 1) as f32;
+                if share == 0.0 {
+                    sum = vec![0.0; l.len()];
+                }
+                sum.truncate(l.len());
+                sum.iter_mut().zip(l).for_each(|(s, l)| *s += w * *l);
+                share += w;
+            }
+            let level = |k: f64| {
+                let k = (k - 1.0).clamp(0.0, sum.len() as f64 - 1.0);
+                let i = k as usize;
+                let d = (k - i as f64) as f32;
+                (sum[i] * (1.0 - d) + sum[(i + 1).min(sum.len() - 1)] * d) / share
+            };
+            // what the take has at a place, over what the head brought there,
+            // as the shortest filter of that colour (minimum phase)
+            let harmonics = len(p) / SIZE as f64;
+            let (mut re, mut im) = (vec![0.0f32; SIZE], vec![0.0f32; SIZE]);
+            for k in 0..=SIZE / 2 {
+                let h = k as f64 * harmonics;
+                re[k] = (level(h / formant) - level(h / speed)).clamp(-2.8, 2.8);
+                re[(SIZE - k) % SIZE] = re[k];
+            }
+            crate::spectral::fft(&mut re, &mut im, true);
+            im.fill(0.0);
+            re[1..SIZE / 2].iter_mut().for_each(|v| *v *= 2.0);
+            re[SIZE / 2 + 1..].fill(0.0);
+            crate::spectral::fft(&mut re, &mut im, false);
+            for (re, im) in re.iter_mut().zip(&mut im) {
+                let e = re.exp();
+                (*re, *im) = (e * im.cos() - 1.0, e * im.sin());
+            }
+            Some((re, im))
+        })
+        .collect()
+}
+
+/// Lay the throat's filters over one or two channels: each adds what it
+/// changes in the 2 * HOP samples around its place.
+fn colour(y: &mut [Vec<f32>], filters: &[Option<(Vec<f32>, Vec<f32>)>]) {
+    let len = y[0].len();
+    let dry: Vec<Vec<f32>> = y.to_vec();
+    let window: Vec<f32> = (0..2 * HOP)
+        .map(|k| (0.5 - 0.5 * (PI * k as f64 / HOP as f64).cos()) as f32)
+        .collect();
+    for (i, h) in filters.iter().enumerate() {
+        let Some((hr, hi)) = h else { continue };
+        let from = (i * HOP) as isize - HOP as isize;
+        let piece = |c: &Vec<f32>| -> Vec<f32> {
+            let mut p: Vec<f32> = (from..)
+                .zip(&window)
+                .map(|(t, w)| c.get(t as usize).map_or(0.0, |v| v * w))
+                .collect();
+            p.resize(SIZE, 0.0);
+            p
+        };
+        let mut re = piece(&dry[0]);
+        let mut im = dry.get(1).map_or_else(|| vec![0.0; SIZE], piece);
+        crate::spectral::fft(&mut re, &mut im, false);
+        for k in 0..SIZE {
+            (re[k], im[k]) = (re[k] * hr[k] - im[k] * hi[k], re[k] * hi[k] + im[k] * hr[k]);
+        }
+        crate::spectral::fft(&mut re, &mut im, true);
+        for (y, add) in y.iter_mut().zip([&re, &im]) {
+            for (t, add) in (from..len as isize).zip(add) {
+                if t >= 0 {
+                    y[t as usize] += add;
+                }
             }
         }
     }
-    acc
 }
 
-/// Render every channel of the take through one grain plan.
+/// Render every channel of the take along one way of the read head.
 pub fn render(
     channels: &[&[f32]],
     marks: &[Mark],
@@ -512,123 +790,19 @@ pub fn render(
     out_len: usize,
     ctl: &Controls,
 ) -> Vec<Vec<f32>> {
-    let take_len = channels.first().map_or(0, |c| c.len()) as f64;
-    // plan the grains
-    let mut grains: Vec<Grain> = Vec::new();
-    if !marks.is_empty() {
-        let nearest = |tau: f64| -> usize {
-            let i = marks.partition_point(|m| m.pos < tau);
-            if i == 0 {
-                0
-            } else if i >= marks.len() {
-                marks.len() - 1
-            } else if (marks[i].pos - tau) < (tau - marks[i - 1].pos) {
-                i
-            } else {
-                i - 1
-            }
-        };
-        let spacing = |m: usize| -> f64 {
-            if m + 1 < marks.len() {
-                marks[m + 1].pos - marks[m].pos
-            } else if m > 0 {
-                marks[m].pos - marks[m - 1].pos
-            } else {
-                take_len.max(1.0)
-            }
-        };
-        // the first mark of every voiced run, and its place in the output
-        let starts: Vec<(usize, f64)> = (1..marks.len())
-            .filter(|&i| marks[i].voiced && !marks[i - 1].voiced)
-            .map(|i| (i, map.to_out(marks[i].pos)))
-            .collect();
-        let mut coming = 0;
-        let mut t = 0.0f64;
-        let end = out_len as f64;
-        while t < end + 1.0 {
-            while coming < starts.len() && starts[coming].1 <= t + 1e-6 {
-                coming += 1;
-            }
-            let start = starts.get(coming).copied();
-            let tau = map.to_take(t);
-            let mut m = nearest(tau);
-            if let Some((first, _)) = start {
-                m = m.min(first - 1); // not before its place
-            }
-            let mk = marks[m];
-            let (src, cap_l, cap_r, step) = if mk.voiced {
-                let r = (ctl.ratio)(mk.pos).clamp(0.25, 4.0);
-                let right = spacing(m);
-                // back to the pulse before; the breath between two runs has none
-                let left = marks[..m]
-                    .iter()
-                    .rev()
-                    .find(|k| k.voiced)
-                    .map_or(f64::INFINITY, |k| mk.pos - k.pos);
-                (mk.pos, left, right, right / r)
-            } else {
-                // unvoiced: read where the clock is, keep the analysis spacing
-                let s = spacing(m).min(2048.0);
-                (tau, f64::INFINITY, f64::INFINITY, s)
-            };
-            let k = (ctl.formant)(src).clamp(0.25, 4.0);
-            let gain = (ctl.gain)(src);
-            grains.push(Grain {
-                t,
-                src,
-                cap_l,
-                cap_r,
-                k,
-                gain,
-            });
-            let step = step.max(1.0);
-            t = match start {
-                Some((_, place)) if place - t < step + 1e-6 => place,
-                // two even steps rather than a whole one and a sliver
-                Some((_, place)) if !mk.voiced && place - t < 2.0 * step => {
-                    t + 0.5 * (place - t)
-                }
-                _ => t + step,
-            };
-        }
+    let take_len = channels.first().map_or(0, |c| c.len());
+    if marks.is_empty() || out_len == 0 {
+        return channels.iter().map(|_| vec![0.0; out_len]).collect();
     }
-    let mut outs: Vec<Vec<f32>> = channels.iter().map(|_| vec![0.0f32; out_len]).collect();
-    for (gi, g) in grains.iter().enumerate() {
-        let prev = if gi > 0 {
-            g.t - grains[gi - 1].t
-        } else {
-            f64::INFINITY
-        };
-        let next = if gi + 1 < grains.len() {
-            grains[gi + 1].t - g.t
-        } else {
-            f64::INFINITY
-        };
-        let prev = if prev.is_finite() { prev } else { next };
-        let next = if next.is_finite() { next } else { prev };
-        let l = prev.min(g.cap_l / g.k);
-        let r = next.min(g.cap_r / g.k);
-        if !(l.is_finite() && r.is_finite()) {
-            continue;
-        }
-        let a = ((g.t - l).ceil().max(0.0)) as usize;
-        let b = ((g.t + r).ceil().max(0.0) as usize).min(out_len);
-        for n in a..b {
-            let x = n as f64 - g.t;
-            let w = if x < 0.0 {
-                0.5 * (1.0 + (PI * x / l).cos())
-            } else {
-                0.5 * (1.0 + (PI * x / r).cos())
-            };
-            if w <= 0.0 {
-                continue;
-            }
-            let pos = g.src + x * g.k;
-            let wg = (w * g.gain) as f32;
-            for (c, ch) in channels.iter().enumerate() {
-                outs[c][n] += wg * read(ch, pos);
-            }
-        }
+    let mono: Vec<f32> = (0..take_len)
+        .map(|i| channels.iter().map(|c| c[i]).sum::<f32>() / channels.len() as f32)
+        .collect();
+    let cycles = Cycles::new(marks);
+    let path = walk(&mono, &cycles, map, out_len, ctl);
+    let filters = throat(&mono, &cycles, &path, ctl);
+    let mut outs: Vec<Vec<f32>> = channels.iter().map(|x| play(x, &path, ctl)).collect();
+    for pair in outs.chunks_mut(2) {
+        colour(pair, &filters);
     }
     outs
 }
