@@ -4,25 +4,37 @@
 
 use super::page::{Chars, Edit, Old, Piece, What};
 use super::{Refused, Song, LATER, LONGEST_LINE};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+
+/// Nobody is reached over more than so many others: what is told in a circle
+/// about somebody who has left ends there.
+const FAR: u32 = 8;
+/// And of more than so many nothing is told.
+const CROWD: usize = 64;
 
 fn is_name(who: &str) -> bool {
     (1..=48).contains(&who.chars().count()) && who.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
 }
 
 /// FNV-1a, to tell two songs apart.
-fn hash(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+pub fn hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
 }
+
+/// The rules that everybody puts the edits together by. Each works out alone what fits, so
+/// two with different rules would end with two songs, and nobody would hear of it. Whoever
+/// changes what fits, or where it goes, raises this number: then the two don't meet, and
+/// both are told why.
+const RULES: &str = "2";
 
 impl Song {
     /// Who I am, and what I have.
     pub(super) fn hello(&self) -> String {
-        let mut hello = format!("patina 1 {} has", self.me);
+        let mut hello = format!("patina {RULES} {} has", self.me);
         match self.edits.first() {
             None => hello.push_str(" nothing"),
             Some(start) => {
-                hello.push_str(&format!(" {} {:016x}", start.brings.len(), hash(&start.brings)));
+                hello.push_str(&format!(" {} {:016x}", start.brings.len(), hash(start.brings.as_bytes())));
                 for (who, own) in self.makers.iter().filter(|(who, _)| !who.is_empty()) {
                     match own.iter().filter(|i| self.edits[**i].count < LATER).count() {
                         0 => {}
@@ -47,6 +59,17 @@ impl Song {
         let Some(from) = self.links.get_mut(&link).filter(|l| l.open) else { return Err(Refused::Unclear) };
         match first {
             "ready" => from.ready = true,
+            "here" => {
+                let mut all = BTreeMap::new();
+                while let Some(word) = words.word() {
+                    let (who, over) = word.rsplit_once('/').filter(|(who, _)| is_name(who)).ok_or(Refused::Unclear)?;
+                    all.insert(who.to_string(), over.parse().map_err(|_| Refused::Unclear)?);
+                }
+                if all.len() > CROWD {
+                    return Err(Refused::TooLong);
+                }
+                from.beyond = all;
+            }
             "bye" => drop(self.links.remove(&link)),
             "song" => {
                 let text = words.quoted().ok_or(Refused::Unclear)?;
@@ -88,9 +111,39 @@ impl Song {
         Ok(())
     }
 
+    /// Whom I can reach without this link, and over how many.
+    pub(super) fn reach(&self, without: usize) -> BTreeMap<String, u32> {
+        let mut all = BTreeMap::new();
+        for link in self.links.iter().filter(|(id, link)| **id != without && link.open).map(|(_, link)| link) {
+            let further = link.beyond.iter().map(|(who, over)| (who, over.saturating_add(1)));
+            for (who, over) in std::iter::once((&link.who, 1)).chain(further) {
+                if *who != self.me && over <= FAR {
+                    let known = all.entry(who.clone()).or_insert(over);
+                    *known = over.min(*known);
+                }
+            }
+        }
+        all
+    }
+
+    /// If somebody came or went, say so to those who didn't see it.
+    pub(super) fn tell_who_is_here(&mut self) {
+        let ids: Vec<usize> = self.links.iter().filter(|(_, link)| link.open).map(|(id, _)| *id).collect();
+        for id in ids {
+            let mut reach = self.reach(id);
+            let Some(link) = self.links.get_mut(&id) else { continue };
+            reach.remove(&link.who);
+            if reach != link.told && reach.len() <= CROWD {
+                let names: Vec<String> = reach.iter().map(|(who, over)| format!(" {who}/{over}")).collect();
+                link.lines.push(format!("here{}", names.concat()));
+                link.told = reach;
+            }
+        }
+    }
+
     /// They say who they are and what they have, and hear what they lack.
     fn greet(&mut self, link: usize, mut words: Words) -> Result<(), Refused> {
-        if words.word() != Some("1") {
+        if words.word() != Some(RULES) {
             return Err(Refused::OtherVersion);
         }
         if self.links.get(&link).ok_or(Refused::Unclear)?.open {
@@ -106,7 +159,7 @@ impl Song {
         if size != "nothing" {
             let same = |start: &Edit| {
                 size.parse::<usize>() == Ok(start.brings.len())
-                    && words.word() == Some(format!("{:016x}", hash(&start.brings)).as_str())
+                    && words.word() == Some(format!("{:016x}", hash(start.brings.as_bytes())).as_str())
             };
             if !self.edits.first().map_or(true, same) {
                 return Err(Refused::OtherSong);
@@ -142,6 +195,10 @@ impl Song {
         let n: usize = n.parse().map_err(|_| Refused::Unclear)?;
         if !is_name(who) || n == 0 || count == LATER {
             return Err(Refused::Unclear);
+        }
+        let asks = !back && words.0.starts_with(" asks ");
+        if asks {
+            words.word();
         }
         let mut brings = String::new();
         let what = if back {
@@ -188,7 +245,7 @@ impl Song {
             }
             What::Pieces(pieces)
         };
-        Ok(Edit { count, who: who.to_string(), n, what, brings })
+        Ok(Edit { count, who: who.to_string(), n, what, brings, asks })
     }
 
     /// `otter.k3x9/12`: an edit that came before the one with this count.
@@ -233,7 +290,8 @@ impl Song {
             What::Back(of) => return format!("back {} {} of {}", edit.count, edit.name(), named(*of)),
             What::Pieces(pieces) => pieces,
         };
-        let mut line = format!("edit {} {}", edit.count, edit.name());
+        let asks = if edit.asks { " asks" } else { "" };
+        let mut line = format!("edit {} {}{asks}", edit.count, edit.name());
         for piece in pieces {
             let old = match &piece.old {
                 Old::These(chars) => chars.iter().map(quoted).collect::<Vec<_>>().join(" + "),

@@ -5,7 +5,8 @@
 // texts as long as the longest song Patina has, and for many more of others.
 // To compare them all with a file is then a matter of counting.
 
-use super::words;
+use super::lines::hash;
+use super::{wish, words};
 use std::collections::HashMap;
 
 /// About so many bytes, and then the older half goes.
@@ -14,7 +15,7 @@ const MOST: usize = 1 << 24;
 /// The edits a text knew: the first so many, and these.
 pub(super) type Knew = (usize, Vec<usize>);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Past {
     lines: Vec<String>,
     numbers: HashMap<String, u32>,
@@ -48,42 +49,88 @@ impl Past {
         }
     }
 
+    pub fn last(&self) -> Option<&Knew> {
+        self.texts.last().map(|(knew, _)| knew)
+    }
+
+    /// Take out what was added last.
+    pub fn pop(&mut self) -> Option<(Knew, String)> {
+        let (knew, text) = self.texts.pop()?;
+        self.bytes -= 4 * text.len();
+        Some((knew, self.text(&text)))
+    }
+
+    pub fn has(&self, stood: u64) -> bool {
+        self.texts.iter().any(|(_, text)| hash(self.text(text).as_bytes()) == stood)
+    }
+
+    /// The same without all that was added after the text with this hash. None: there is
+    /// no such text.
+    pub fn up_to(&self, stood: u64) -> Option<Past> {
+        let is_it = |(_, text): &(Knew, Vec<u32>)| hash(self.text(text).as_bytes()) == stood;
+        let at = self.texts.iter().rposition(is_it)?;
+        let mut past = self.clone();
+        let later = past.texts.split_off(at + 1);
+        past.bytes -= later.iter().map(|(_, text)| 4 * text.len()).sum::<usize>();
+        Some(past)
+    }
+
     fn text(&self, lines: &[u32]) -> String {
         lines.iter().map(|n| self.lines[*n as usize].as_str()).collect()
     }
 
     /// The text with the fewest changes from there to `file`, and of those the
-    /// last. None: the file has another song than any of them.
+    /// last: whoever writes in the file has usually just read it. So a change is a
+    /// word, however many letters of it are others. From E4 to C4 it's no shorter
+    /// way than from A3. None: the file has another song than any of them.
     pub fn closest(&self, file: &str) -> Option<(Knew, String)> {
         let mut has = vec![0u32; self.lines.len()];
         for n in file.split_inclusive('\n').filter_map(|line| self.numbers.get(line)) {
             has[*n as usize] += 1;
         }
-        // How long the lines are that only one of the two has
+        // How many lines only one of the two has, and how long they are
+        let in_file = file.split_inclusive('\n').count();
         let mut left = has.clone();
-        let mut far = Vec::new();
+        let (mut far, mut apart) = (Vec::new(), Vec::new());
+        // And how many of them say a wish
+        let mut wished = Vec::new();
         for (_, text) in &self.texts {
-            let (mut long, mut same) = (0, 0);
+            let (mut long, mut same, mut alike, mut wishes) = (0, 0, 0, 0);
             for n in text.iter().map(|n| *n as usize) {
                 long += self.lines[n].len();
                 if left[n] > 0 {
                     left[n] -= 1;
                     same += self.lines[n].len();
+                    alike += 1;
+                } else if wish::is_wish(&self.lines[n]) {
+                    wishes += 1;
                 }
             }
             text.iter().for_each(|n| left[*n as usize] = has[*n as usize]);
-            far.push(long + file.len() - 2 * same);
+            far.push(text.len() + in_file - 2 * alike);
+            apart.push(long + file.len() - 2 * same);
+            wished.push(wishes);
         }
         let least = *far.iter().min()?;
-        let near = || self.texts.iter().zip(&far).rev().filter(|(_, far)| **far == least).map(|(text, _)| text);
-        let differs = |text: &str| words::differences(text, file).iter().map(words::size).sum::<usize>();
         // With hardly a line in common, the closest would only be the shortest
-        let last = self.text(&near().next()?.1);
-        let both = last.len() + file.len();
-        if least * 4 > both * 3 && differs(&last) * 2 > both {
+        let last = far.iter().rposition(|far| *far == least)?;
+        let text = self.text(&self.texts[last].1);
+        let both = text.len() + file.len();
+        let size: usize = words::differences(&text, file).iter().map(words::size).sum();
+        if apart[last] * 4 > both * 3 && size * 2 > both {
             return None;
         }
+        let near = self.texts.iter().zip(&far).rev().filter(|(_, far)| **far == least).map(|(text, _)| text);
+        let differs = |text: &str| words::apart(text, file);
         // Words decide where whole lines don't
-        near().map(|(knew, text)| (knew.clone(), self.text(text))).min_by_key(|(_, text)| differs(text))
+        let near = near.map(|(knew, text)| (knew.clone(), self.text(text))).min_by_key(|(_, text)| differs(text))?;
+        // Who does a wish takes its line out, and then the file looks like a copy from
+        // before it was said. It is none if it has done what it lacks, and is as close
+        let nearest = differs(&near.1);
+        let done = self.texts.iter().zip(far.iter().zip(&wished)).rev();
+        let done = done.filter(|(_, (far, wished))| **wished > 0 && **far - **wished <= least);
+        let mut done = done.map(|((knew, text), _)| (knew.clone(), self.text(text)));
+        let is_done = |text: &str| wish::done(text, file).is_some_and(|rest| differs(&rest) <= nearest);
+        Some(done.find(|(_, text)| is_done(text)).unwrap_or(near))
     }
 }
