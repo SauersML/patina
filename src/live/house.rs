@@ -13,7 +13,7 @@
 // and what the song is the new `file` hears from there.
 
 use super::door::{Door, Knock};
-use super::sheet::{patiently, put_away, Sheet, BLINK};
+use super::sheet::{clear_up, make_way, patiently, Sheet, BLINK, GONE};
 use super::{called, fence, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
@@ -319,6 +319,7 @@ impl House {
             doubt: None,
             tried: Instant::now(),
             portion: 10,
+            cleared: Instant::now(),
         };
         let thread = std::thread::spawn(move || host.run());
         House(Arc::new(Roof { inner, thread: Some(thread), place }))
@@ -531,6 +532,8 @@ struct Host {
     tried: Instant,
     /// So many lines are heard in one step.
     portion: usize,
+    /// When we last cleared up after those who haven't come back.
+    cleared: Instant,
 }
 
 impl Host {
@@ -583,6 +586,8 @@ impl Host {
         let (home, cable) = (room.home == Some(link), room.cable == Some(link));
         let heard = room.song.hear(link, &lines);
         match heard {
+            // (they may go on talking after we have hung up: the first reason stays)
+            _ if cable && room.ended.is_some() => {}
             Err(Refused::OtherSong) if room.far => {
                 let name = self.song.file_name().unwrap_or_default().to_string_lossy();
                 let why = format!("both sides have a {name}, and they are two songs. Give one of them another name");
@@ -593,8 +598,7 @@ impl Host {
                 (room.home, room.trouble) = (None, Some(format!("I can't get to the song's file: {why}")));
             }
             Ok(()) if home => room.trouble = None,
-            // (they may go on talking after we have hung up: the reason stays)
-            Ok(()) if cable && room.ended.is_none() && !room.song.is_linked(link) => room.ended = Some(String::new()),
+            Ok(()) if cable && !room.song.is_linked(link) => room.ended = Some(String::new()),
             _ => {}
         }
         if !room.fenced && (room.far || room.song.here().iter().any(|who| called(who) == CABLE)) {
@@ -631,6 +635,7 @@ impl Host {
     /// Has somebody written in the file, and does something new have to go there?
     fn look(&mut self) {
         self.tell_the_door();
+        self.clear_up();
         if matches!(self.paper, Paper::Its(_) | Paper::Own(_)) {
             let done = self.write_down();
             self.trouble(done.err());
@@ -713,10 +718,30 @@ impl Host {
     /// can see that it's there.
     fn set_aside(&mut self) {
         let Paper::Open(sheet) = &mut self.paper else { return };
-        let to = match sheet.set_aside() {
-            Ok(to) => to,
-            Err(why) => return self.trouble(Some(why)),
-        };
+        match sheet.set_aside() {
+            Ok(to) => self.say_where(&to),
+            Err(why) => self.trouble(Some(why)),
+        }
+    }
+
+    /// Whoever has the song's file looks once a minute for what somebody has left there who
+    /// was killed and hasn't come back. (Whoever comes back hears the song from this thread,
+    /// so they are here before they look there themselves.)
+    fn clear_up(&mut self) {
+        let room = self.inner.room.lock();
+        if self.cleared.elapsed() < GONE || room.own || !matches!(self.paper, Paper::Open(_)) {
+            return;
+        }
+        self.cleared = Instant::now();
+        let here = room.song.here();
+        let is_here = |name: &str| here.iter().any(|who| called(who) == name);
+        let shown = clear_up(&self.song, is_here, |text| room.song.remembers(text));
+        drop(room);
+        shown.iter().for_each(|to| self.say_where(to));
+    }
+
+    /// This has a name now that everybody sees.
+    fn say_where(&self, to: &Path) {
         let name = to.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut room = self.inner.room.lock();
         let (mut files, _) = room.left.take().unwrap_or((Vec::new(), Instant::now()));
@@ -805,7 +830,9 @@ impl Host {
             }
             Paper::Own(path) => {
                 if path.exists() {
-                    put_away(path, path)?;
+                    let song = &room.song;
+                    make_way(path, song.text(), |text| song.remembers(text))
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
                 }
                 let sheet = Sheet::new(path, room.song.text())?;
                 room.song.save();

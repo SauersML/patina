@@ -25,6 +25,8 @@ pub(super) const BLINK: Duration = Duration::from_millis(250);
 /// So long a file that has given its place is looked at, if nothing happens there.
 /// Whoever had it open has written by then.
 const STAYS: Duration = Duration::from_secs(2);
+/// Whoever was killed and hasn't come back for so long isn't waited for.
+pub(super) const GONE: Duration = Duration::from_secs(60);
 
 type Stamp = Option<(SystemTime, u64)>;
 
@@ -86,15 +88,81 @@ fn beside(path: &Path, end: &str) -> Vec<(String, PathBuf)> {
 /// first: the number, what had been read there, what came instead, and where it is. They
 /// are called `.x.song.NUMBER-HASH-HASH.was`, and the number is the time in milliseconds.
 pub(super) fn were(path: &Path) -> Vec<(u64, u64, u64, PathBuf)> {
-    let read = |(what, path): (String, PathBuf)| {
-        let (number, texts) = what.split_once('-')?;
-        let (stood, new) = texts.split_once('-')?;
-        let text = |hash| u64::from_str_radix(hash, 16).ok();
-        Some((number.parse().ok()?, text(stood)?, text(new)?, path))
-    };
+    let read = |(what, path): (String, PathBuf)| texts(&what).map(|(number, stood, new)| (number, stood, new, path));
     let mut all: Vec<_> = beside(path, ".was").into_iter().filter_map(read).collect();
     all.sort();
     all
+}
+
+/// The number and the two texts in such a name.
+fn texts(what: &str) -> Option<(u64, u64, u64)> {
+    let (number, texts) = what.split_once('-')?;
+    let (stood, new) = texts.split_once('-')?;
+    let text = |hash| u64::from_str_radix(hash, 16).ok();
+    Some((number.parse().ok()?, text(stood)?, text(new)?))
+}
+
+/// The time in milliseconds.
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+/// What a file is called once it has given its place. (The number is the time, or one more
+/// than the last one's.)
+fn was(path: &Path, last: u64, stood: u64, new: u64) -> (u64, PathBuf) {
+    let number = now().max(last + 1);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    (number, path.with_file_name(format!(".{name}.{number}-{stood:016x}-{new:016x}.was")))
+}
+
+/// One's own file is there already, so whoever had it was killed, and may not have come to
+/// all that was saved there. It gives its place to one with this text, and `look` reads it
+/// then like any other. What had been read there is a text that the song `remembers`, or
+/// else the one that came there last. If nobody can tell, it's set aside.
+pub(super) fn make_way(path: &Path, text: &str, remembers: impl Fn(u64) -> bool) -> io::Result<()> {
+    let is = hash(&patiently(|| std::fs::read(path))?);
+    let all = were(path);
+    let number = all.last().map_or(0, |(number, ..)| *number);
+    // (0: whoever put it there didn't know either)
+    let last = all.into_iter().rev().find(|(_, stood, new, _)| *stood != 0 && *new != 0);
+    let last = last.map(|(_, stood, new, was)| (stood, new, std::fs::read(was).map_or(0, |text| hash(&text))));
+    let stood = match last {
+        // (two that say the same: that is read once, and only what comes later is new)
+        Some((.., was)) if was == is => is,
+        _ if remembers(is) => is,
+        // (killed before the two had changed places: the new one lies there, and this is
+        // still the one that stood here)
+        Some((stood, new, was)) if was == new => stood,
+        Some((_, new, _)) => new,
+        None => 0,
+    };
+    patiently(|| std::fs::rename(path, was(path, number, stood, hash(text.as_bytes())).1))
+}
+
+/// What still lies beside somebody's own file, a minute after they were killed. It goes if
+/// it says what they had read there, or what the song `remembers`. Otherwise it gets a name
+/// that everybody sees.
+pub(super) fn clear_up(
+    song: &Path,
+    is_here: impl Fn(&str) -> bool,
+    remembers: impl Fn(u64) -> bool,
+) -> Vec<PathBuf> {
+    let show = |(what, was): (String, PathBuf)| {
+        let (name, what) = what.rsplit_once(".song.")?;
+        let (number, stood, _) = texts(what)?;
+        if is_here(name) || now() < number.saturating_add(GONE.as_millis() as u64) {
+            return None;
+        }
+        let text = hash(&std::fs::read(&was).ok()?);
+        if text == stood || remembers(text) {
+            let _ = std::fs::remove_file(&was);
+            return None;
+        }
+        put_away(&was, &song.with_extension(format!("{name}.song"))).ok()
+    };
+    let mut all = beside(&song.with_extension(""), ".was");
+    all.sort();
+    all.into_iter().filter_map(show).collect()
 }
 
 /// What a new file is called until it's whole.
@@ -104,7 +172,7 @@ fn coming(path: &Path) -> PathBuf {
 }
 
 /// A file that was left there gets a name that everybody sees: `x.before.song`.
-pub(super) fn put_away(from: &Path, path: &Path) -> Result<PathBuf, String> {
+fn put_away(from: &Path, path: &Path) -> Result<PathBuf, String> {
     let mut n = 1;
     loop {
         let to = path.with_extension(if n == 1 { "before.song".to_string() } else { format!("before-{n}.song") });
@@ -346,11 +414,10 @@ impl Sheet {
 
     /// What the file is called once it has given its place to one with this text.
     fn was(&mut self, path: &Path, new: &str) -> PathBuf {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-        self.number = now.max(self.number + 1);
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
         let [stood, new] = [&self.says, new].map(|text| hash(text.as_bytes()));
-        path.with_file_name(format!(".{name}.{}-{stood:016x}-{new:016x}.was", self.number))
+        let (number, was) = was(path, self.number, stood, new);
+        self.number = number;
+        was
     }
 
     /// The file is here now, and one with the text `new` has its place.
@@ -495,7 +562,7 @@ fn swap(_: &Path, _: &Path, _: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hash, patiently, place, put_away, swap, Sheet, STAYS};
+    use super::{clear_up, hash, now, patiently, place, put_away, swap, Sheet, STAYS};
     use crate::hand::Splice;
     use crate::live::house::House;
     use std::path::{Path, PathBuf};
@@ -585,6 +652,36 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "bpm 121\n");
         until_the_old_ones_go(&mut sheet);
         assert_eq!(names(&dir), ["x.song"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Newt and Crow were killed a while ago and haven't come back. What says nothing new
+    /// goes, and what does gets a name that everybody sees. What Lark has is Lark's, who is
+    /// here, and Wren may come back any moment.
+    #[test]
+    fn what_was_left_by_those_who_never_came_back_is_cleared_up() {
+        let dir = std::env::temp_dir().join(format!("patina-cleared-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [had, new] = ["bpm 120\n", "bpm 121\n"].map(|text| hash(text.as_bytes()));
+        let name = |own: &str, number: u64| format!(".{own}.{number}-{had:016x}-{new:016x}.was");
+        let leave = |own: &str, number, says: &str| std::fs::write(dir.join(name(own, number)), says).unwrap();
+        std::fs::write(dir.join("x.song"), "bpm 121\n").unwrap();
+        leave("x.newt.song", 1000, "bpm 120\n");
+        leave("x.newt.song", 2000, "bpm 90\n");
+        leave("x.crow.song", 1000, "bpm 77\n");
+        leave("x.lark.song", 1000, "bpm 77\n");
+        leave("x.song", 1000, "bpm 77\n");
+        let just_now = now();
+        leave("x.wren.song", just_now, "bpm 77\n");
+
+        let (is_here, remembers) = (|name: &str| name == "lark", |text: u64| text == hash(b"bpm 90\n"));
+        let clear = || clear_up(&dir.join("x.song"), is_here, remembers);
+        assert_eq!(clear(), [dir.join("x.crow.before.song")]);
+        assert_eq!(std::fs::read_to_string(dir.join("x.crow.before.song")).unwrap(), "bpm 77\n");
+        let mut left = [name("x.lark.song", 1000), name("x.song", 1000), name("x.wren.song", just_now)].to_vec();
+        left.extend(["x.crow.before.song", "x.song"].map(String::from));
+        assert_eq!(names(&dir), left);
+        assert!(clear().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

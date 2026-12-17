@@ -19,7 +19,10 @@ struct File(PathBuf);
 
 impl File {
     fn new(name: &str, text: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("patina-house-{name}-{}", std::process::id()));
+        // (two tests may choose the same name)
+        static NUMBER: AtomicUsize = AtomicUsize::new(0);
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("patina-house-{name}-{}-{number}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("x.song"), text).unwrap();
         Self(dir)
@@ -74,8 +77,13 @@ impl File {
 /// What is there beside the song after a program was killed: a file that had this text
 /// and was to be replaced by one with the text `new`.
 fn leave(file: &File, number: usize, had: &str, new: &str, says: impl AsRef<[u8]>) {
+    leave_of("x.song", file, number, had, new, says);
+}
+
+/// The same beside a file of one's own.
+fn leave_of(own: &str, file: &File, number: usize, had: &str, new: &str, says: impl AsRef<[u8]>) {
     let [had, new] = [had, new].map(|text| hash(text.as_bytes()));
-    std::fs::write(file.0.join(format!(".x.song.{number}-{had:016x}-{new:016x}.was")), says).unwrap();
+    std::fs::write(file.0.join(format!(".{own}.{number}-{had:016x}-{new:016x}.was")), says).unwrap();
 }
 
 impl Drop for File {
@@ -535,6 +543,98 @@ fn what_never_got_into_the_file_is_not_lost() {
     leave(&file, 1, BASS, &two, &two);
     let house = House::open(&file.path(), None).unwrap();
     wait("both changes", || house.news(0).text == two && file.text() == two);
+}
+
+/// Newt's program was killed before it had read what Newt saved. The others have gone on
+/// since. Whoever comes back as Newt brings it, and nothing is taken back.
+#[test]
+fn what_was_saved_before_a_kill_comes_in_with_the_next_of_that_name() {
+    let file = File::new("newt", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    change(&window, "C4", "E4");
+    let read = BASS.replace("C4", "E4");
+    std::fs::write(file.0.join("x.newt.song"), read.replace("D4", "F4")).unwrap();
+    leave_of("x.newt.song", &file, 1000, BASS, &read, BASS);
+    change(&window, "120", "90");
+
+    let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    let all = read.replace("D4", "F4").replace("120", "90");
+    wait("what Newt saved", || window.news(0).text == all);
+    wait("all of it in both files", || says(&own) == all && file.text() == all);
+    file.has_only(&["x.newt.song", "x.song"]);
+    assert!(newt.news(0).left.is_none() && window.news(0).text == all);
+}
+
+/// Newt's program was killed just before a new text got there. That one lies beside the
+/// file, which still says what stood there, or by now what Newt has saved on top of that.
+/// The song keeps what is new in either of them.
+#[test]
+fn what_never_got_there_before_a_kill_is_not_taken_back() {
+    for name in ["stood", "saved"] {
+        let file = File::new(name, BASS);
+        let window = House::open(&file.path(), Some("ada")).unwrap();
+        change(&window, "120", "100");
+        let read = BASS.replace("120", "100");
+        change(&window, "C4", "E4");
+        let now = window.news(0).text;
+        let own = if name == "saved" { read.replace("D4", "F4") } else { read.clone() };
+        std::fs::write(file.0.join("x.newt.song"), &own).unwrap();
+        leave_of("x.newt.song", &file, 1000, &read, &now, &now);
+        let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        let all = if name == "saved" { now.replace("D4", "F4") } else { now };
+        wait("what is new", || window.news(0).text == all && says(&own) == all && file.text() == all);
+        file.has_only(&["x.newt.song", "x.song"]);
+        assert!(newt.news(0).left.is_none() && window.news(0).text == all, "{}", window.news(0).text);
+    }
+}
+
+/// Newt's old file says something, and nobody can tell what Newt had read by then. So it
+/// changes nothing. It gets a name that everybody sees, and Newt is told.
+#[test]
+fn what_nobody_can_place_after_a_kill_is_set_aside_and_said() {
+    let file = File::new("unknown", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    let old = BASS.replace("120", "77").replace("D4", "A2");
+    std::fs::write(file.0.join("x.newt.song"), &old).unwrap();
+    let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    wait("word of it", || newt.news(0).left.is_some());
+    let said = newt.news(0).left.unwrap();
+    assert!(said.ends_with(" x.newt.before.song"), "{said}");
+    file.has_only(&["x.newt.before.song", "x.newt.song", "x.song"]);
+    assert_eq!(says(&file.0.join("x.newt.before.song")), old);
+    assert_eq!((window.news(0).text.as_str(), says(&own).as_str(), file.text().as_str()), (BASS, BASS, BASS));
+}
+
+/// Newt never comes back. After a minute what lay hidden is gone if it says nothing new,
+/// and otherwise there for everybody to see. It doesn't go into the song by itself.
+#[test]
+#[ignore = "takes a minute"]
+fn what_newt_left_is_shown_after_a_minute() {
+    let file = File::new("never", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    leave_of("x.newt.song", &file, 1000, BASS, BASS, BASS);
+    leave_of("x.newt.song", &file, 2000, BASS, BASS, BASS.replace("D4", "F4"));
+    std::thread::sleep(Duration::from_secs(55));
+    assert_eq!(file.names().len(), 3, "too early: {:?}", file.names());
+    wait("word of it", || window.news(0).left.is_some());
+    assert!(window.news(0).left.unwrap().ends_with(" x.newt.before.song"));
+    file.has_only(&["x.newt.before.song", "x.song"]);
+    assert_eq!(says(&file.0.join("x.newt.before.song")), BASS.replace("D4", "F4"));
+    assert_eq!((window.news(0).text.as_str(), file.text().as_str()), (BASS, BASS));
+}
+
+/// If Newt's old file says nothing that the song hasn't said, it goes and changes nothing.
+#[test]
+fn a_file_that_says_nothing_new_after_a_kill_goes() {
+    let file = File::new("nothing", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    change(&window, "C4", "E4");
+    std::fs::write(file.0.join("x.newt.song"), BASS).unwrap();
+    let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    file.has_only(&["x.newt.song", "x.song"]);
+    let now = BASS.replace("C4", "E4");
+    assert!(newt.news(0).left.is_none(), "{:?}", newt.news(0).left);
+    assert_eq!((window.news(0).text, says(&own), file.text()), (now.clone(), now.clone(), now));
 }
 
 /// A cable from one to the other, as islandmail lays it.
