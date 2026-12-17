@@ -1,5 +1,10 @@
 # 🎹 Patina: An Analog Synth Simulator 🎛️
 
+[![A whole song in Patina: six bands of leather with ivory notes on them](docs/song.webp)](docs/playing.md#the-whole-song-as-one-picture)
+
+This is a song, and it is a text file. Pull a note here and the file changes; save the
+file and the picture does. The blue notes have just come from there.
+
 Patina is a synthesizer in Rust, modelled on analog circuits: a Moog-style ladder
 filter, a Juno-style chorus, a TR-909, tape. Play it on the keys, open it as a
 plug-in in Logic or another host, or write a song in a text file and render it.
@@ -11,6 +16,8 @@ plug-in in Logic or another host, or write a song in a text file and render it.
 sound at the top and play on Z to M and Q to ]. A Mac refuses the first start:
 [what to click](docs/install.md). For Logic or another DAW there are
 [plug-ins](docs/install.md#the-audio-unit-from-a-release).
+
+![Patina's window with a chord held: what differs from the plain sound is lit in brass](docs/window.webp)
 
 ## 📜 A song is a text file
 
@@ -27,10 +34,10 @@ A1 A1 A2 A1 | R A1 G1 E1
 track drums kit=909 vel=0.8
 (BD=x... SD=....x... HH=..x.)x8
 
-track bass patch=sunbass duck=0.5
+track bass patch=sunbass gain=3 duck=0.5
 riff riff riff+3 riff-2
 
-track pad patch=aurora gain=0.5 reverb_send=0.4
+track pad patch=aurora gain=0.25 reverb_send=0.4
 [A3 C4 E4]:8 [C4 E4 G4]:4 [G3 B3 D4]:4
 
 automate bass.cutoff
@@ -63,12 +70,15 @@ patina first.song                       # open it
 patina first.song --keys bass           # play along on its bass
 patina first.song --render first.wav    # into a file
 patina listen first.song                # what a mixing engineer would notice
+patina patches                          # every sound for patch=, and what it is for
+patina patches kitchen-light --song     # one of them as a song, to go on from
 patina --params                         # every knob a song can turn
 patina --help                           # every command
 ```
 
-More songs are in [`songs/`](songs), each with notes at the top. Their sounds are in the
-app; some need a recording that isn't here, and Patina says which.
+More songs are in [`songs/`](songs), each with notes at the top; the one in the picture is
+[`the-long-way-home.song`](songs/the-long-way-home.song). Their sounds are in the app; some
+need a recording that isn't here, and Patina says which.
 
 ## 📚 The manual
 
