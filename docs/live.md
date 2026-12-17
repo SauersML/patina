@@ -3,9 +3,11 @@
 Several people and several agents can be in one song at once, each with a Patina of their
 own. What one of them changes, the others see and hear while the music goes on.
 
-**Not finished yet.** In our trials a line that was saved at the very moment somebody else's
-change arrived could vanish without a word. The causes we know are mended, the long trial
-isn't through. Until it is, look once at the end whether what you saved is there.
+**Not finished yet.** Whoever works alone in a song loses nothing. With several in it, a line
+that is saved at the very moment somebody else's change arrives can still vanish without a
+word. In our hardest trial, six of them with about twenty saves a second, that was none on
+Linux, fewer than one save in a hundred on a Mac and on Windows, and up to four in a hundred
+on network drives. So look once at the end whether what you saved is there.
 If two people change the same note at the same moment, the line can be unreadable until one
 of them mends it; what was there before goes on playing.
 
@@ -30,7 +32,8 @@ Tell it this, and what it is to play:
 
 It gets a file of its own next to the song, `x.lark.song`, and works on it with whatever it
 edits files with: each save is heard, and what the others do appears in it. The command prints
-a line for everything that happens. The [song language](songs.md) is all it has to know.
+a line for everything that happens. Every save gets one too, `yours: line 3 is in` or why it
+isn't; if none comes within a few seconds, look into the file and save it again. The [song language](songs.md) is all it has to know.
 An agent that can't keep a command open while it works asks with
 `patina join x.song --as lark --next`: that waits for the next lines and ends.
 
