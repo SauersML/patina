@@ -687,6 +687,39 @@ fn going_back_leaves_what_others_have_changed_since() {
     assert_eq!(player.find("has changed this since"), None);
 }
 
+/// Somebody else who has the song open puts `new` in the place of the first `old`.
+fn change(house: &House, old: &str, new: &str) {
+    let news = house.news(0);
+    let at = news.text.find(old).unwrap();
+    house.edit(news.version, &[Splice { at, old: old.to_string(), new: new.to_string() }]).unwrap();
+}
+
+/// The hand has pulled Lark's note and takes that back: the note is Lark's again.
+#[test]
+fn what_a_step_back_brings_back_is_its_writers() {
+    let file = File::new("whose", SONG);
+    let mut player = Player::playing(&file);
+    let lark = House::open(&file.path(), Some("lark")).unwrap();
+    change(&lark, "A4:1 R:1", "B4:1 R:1");
+    let theirs = SONG.replace("A4:1 R:1", "B4:1 R:1");
+    player.until("Lark's note", |page| page.hand.text == theirs);
+    let whose = |player: &Player| {
+        let glow = player.page.glow.values().map(|glow| (called(&glow.who).to_string(), glow.yours));
+        glow.collect::<Vec<_>>()
+    };
+    assert_eq!(whose(&player), [("lark".to_string(), false)]);
+
+    let at = player.note(18.0, 71.0).center();
+    let down = player.up(-4.0);
+    player.drag(at, down);
+    assert_eq!(file.text(), theirs.replace("B4:1 R:1", "G4:1 R:1"));
+    assert!(whose(&player).iter().any(|(_, yours)| *yours));
+    player.page.glow.clear();
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file.text(), theirs);
+    assert_eq!(whose(&player), [("lark".to_string(), false)]);
+}
+
 /// Somebody comes in by the song's door, while the hand holds a note: what they do is
 /// theirs by name, one step back is the hand's own, and when they go they are gone.
 #[test]
@@ -698,12 +731,7 @@ fn lark_is_here_too() {
     player.take(at, down);
     let lark = House::open(&file.path(), Some("lark")).unwrap();
     player.until("Lark", |page| page.here.iter().any(|who| called(who) == "lark"));
-    let change = |old: &str, new: &str| {
-        let news = lark.news(0);
-        let at = news.text.find(old).unwrap();
-        lark.edit(news.version, &[Splice { at, old: old.to_string(), new: new.to_string() }]).unwrap();
-    };
-    change("(C4:1", "(D4:1");
+    change(&lark, "(C4:1", "(D4:1");
     let theirs = SONG.replace("(C4:1", "(D4:1");
     player.until("Lark's note", |page| page.hand.text == theirs);
     let of_lark = |glow: &&Glow| called(&glow.who) == "lark" && !glow.yours;
@@ -719,7 +747,7 @@ fn lark_is_here_too() {
         std::thread::sleep(Duration::from_millis(2));
     }
     // (theirs is the last change, and mine the one that goes)
-    change("SD:0.5", "SD:0.25 SD:0.25");
+    change(&lark, "SD:0.5", "SD:0.25 SD:0.25");
     let last = both.replace("SD:0.5", "SD:0.25 SD:0.25");
     player.until("Lark's drum", |page| page.hand.text == last);
     player.press(Modifiers::COMMAND, Key::Z);
