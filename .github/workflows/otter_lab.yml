@@ -1,0 +1,60 @@
+name: lab-plug-otter
+# plug-otter: five small commits for Logic. Two jobs, as maestro wants it (lab branch only, never merged):
+# the last commit with everything and Apple's validator, and the one before it, because the groups land later.
+on:
+  push:
+    branches: ["lab/plug-otter-7"]
+jobs:
+  suite:
+    name: ${{ matrix.what }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { back: 1, what: "all, with groups" }
+          - { back: 2, what: "without the groups" }
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The commit
+        run: |
+          git checkout -q --detach HEAD~${{ matrix.back }}
+          git log --oneline -5
+      - run: cargo test --no-fail-fast
+      - if: ${{ !cancelled() }}
+        run: "cargo test --no-default-features --features plugin,editor --lib --test window -- plugin:: host_params::"
+      - if: ${{ !cancelled() }}
+        run: "cargo test --no-default-features --features au --lib --test au_window -- au:: editor:: mac_view:: pages:: panel:: host_params:: aupreset::"
+      - name: The bank as files, read by Apple's own tool
+        if: ${{ !cancelled() }}
+        run: |
+          cargo run --bin patina -- --sounds "$RUNNER_TEMP/bank"
+          for f in "$RUNNER_TEMP"/bank/*.aupreset; do plutil -lint -s "$f" || exit 1; done
+          ls "$RUNNER_TEMP/bank"
+      - name: Patina Test, both halves, with Apple's validator
+        if: ${{ !cancelled() }}
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          PATINA_TEST=1 scripts/bundle-au.sh --ship
+          shasum -a 256 "$HOME/Library/Audio/Plug-Ins/Components/Patina Test.component/Contents/MacOS/Patina"
+      - name: The list inside the installed plug-in fits its commit and the app's own list
+        if: ${{ !cancelled() }}
+        run: |
+          cat > "$RUNNER_TEMP/fits.py" <<'PY'
+          import json, subprocess, sys
+          mine, app = (json.load(open(f)) for f in sys.argv[1:])
+          commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout
+          assert commit.startswith(mine.pop("build")), "another commit, or files changed"
+          assert mine == app, "the plug-in and the app disagree"
+          print("fits:", mine["version"], len(mine["knobs"]), "knobs", len(mine["sounds"]), "sounds")
+          PY
+          python3 -I "$RUNNER_TEMP/fits.py" "$HOME/Library/Audio/Plug-Ins/Components/Patina Test.component/Contents/Resources/patina.json" "$RUNNER_TEMP/bank/patina.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: patina-test-${{ matrix.back }}
+          path: target/bundled/Patina-Test-AudioUnit-macos.zip
