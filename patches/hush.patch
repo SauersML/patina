@@ -1,6 +1,10 @@
 # Wind turns into a choir. Nothing is faded in and no filter opens: the same
 # puffs of air come at random first and then in step. Made for A1 to C5: higher
 # up the choir comes close to a plain tone. In a song: track wind synth=hush
+#
+# tags: morph wind choir
+# keys: A1..C5
+# wheel: together
 synth hush
   together = 1 0..1           # how many are in step: 0 is wind, 1 a choir
   wake  = 3s 0.02s..30s       # how long a held note takes to get there
