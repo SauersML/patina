@@ -703,6 +703,43 @@ fn another_song_in_the_file_replaces_this_one() {
     assert_eq!(room.text(), other);
 }
 
+/// A save that takes everything away can be a mishap. It waits, with everyone, and what
+/// others do meanwhile stands. The same once more is meant.
+#[test]
+fn what_takes_the_whole_song_away_counts_the_second_time() {
+    for wants in ["", "# Rain\nbpm 90\n\ntrack keys\nR:3 A5:2 B5:2 R C6:4\n"] {
+        let mut room = Room::new(vec![open("a.1", BASS), open("b.1", BASS)], 1);
+        room.meet();
+        assert!(room.songs[0].takes_all(wants) && !room.songs[0].takes_all(&BASS.replace("C4", "E4")));
+        room.songs[0].ask(wants, false).unwrap();
+        room.meet();
+        assert_eq!(room.text(), BASS);
+        for song in &room.songs {
+            let all = song.aside();
+            let [aside] = &all[..] else { panic!("{all:?}") };
+            assert_eq!((aside.who.as_str(), aside.wanted.as_str(), aside.asks), ("a.1", wants, true));
+        }
+        assert_eq!(room.songs[0].save(), Some(BASS), "the file has the song again");
+        change(&mut room.songs[1], "D4", "F4");
+        room.meet();
+        assert!(!room.songs[0].takes_all(wants), "it has been asked");
+        // (on the way to the second save somebody may have gone on writing)
+        let wants = wants.replace("C6", "D6");
+        room.songs[0].outside(&wants).unwrap().unwrap();
+        room.meet();
+        assert_eq!(room.text(), wants);
+    }
+}
+
+/// Much that is new takes nothing away, and neither does what comes where nothing was.
+#[test]
+fn a_song_that_grows_takes_nothing_away() {
+    let more: String = (0..60).map(|n| format!("track t{n}\nA{}:1 B2:{} C3\n", n % 7, n + 1)).collect();
+    assert!(!open("a.1", BASS).takes_all(&format!("{BASS}{more}")));
+    assert!(!open("a.1", "\n").takes_all(BASS) && !open("a.1", "\n").takes_all(""));
+    assert!(open("a.1", BASS).takes_all(&more));
+}
+
 /// Undo in the editor, or git: what was saved from there goes, and what
 /// others did since stays.
 #[test]

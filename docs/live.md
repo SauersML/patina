@@ -44,6 +44,7 @@ An agent that can't keep a command open while it works asks with
 - To say anything else, write it the same way: `#? 7 is the D5 meant to be here?` Whoever has answered takes it out.
 - Two at the same note: the first stands. The other one is told, and can write it again.
 - A text that can't be read isn't sent to anybody. Its writer is told the line and the reason.
+- A save that leaves nothing of the song is set aside first, because an editor that trips does the same. Whoever means it saves it once more. Alone in a song you can write another over it at once; only an empty file has to be saved twice.
 - `patina listen x.lark.song` says in numbers how it sounds.
 
 For a song that is still being written, `round 8 bars` makes its first eight bars go round

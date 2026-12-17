@@ -159,6 +159,91 @@ fn a_file_that_cannot_be_read_is_nobody_elses_problem() {
     assert_eq!((house.news(0).text, house.news(0).broken), (both, None));
 }
 
+/// Other songs than `BASS`, with nothing in common.
+const OTHERS: [&str; 3] = [
+    "# Rain\nbpm 90\n\ntrack keys\nR:3 A5:2 B5:2 R C6:4\n",
+    "# Snow\nbpm 61\ntrack bells\n(F#6:3 G#5:5)x2\n",
+    "# Hail\nbpm 177\ntrack plates\n[A2 E3]:0.5 [Bb1 F2]:7.5\n",
+];
+
+/// An editor that empties the file and dies, or one that found nothing there and
+/// saves that: the song comes back, and nobody has lost it. Saved again it's meant.
+#[test]
+fn an_empty_file_takes_the_song_from_nobody() {
+    let file = File::new("empty", BASS);
+    let house = House::open(&file.path(), None).unwrap();
+    for text in ["", "\n"] {
+        file.save(text);
+        wait("the song in its file again", || file.text() == BASS);
+        assert_eq!((house.news(0).text.as_str(), house.news(0).broken), (BASS, None));
+        change(&house, "C4", "E4");
+        wait("the hand's note", || file.text() == BASS.replace("C4", "E4"));
+        house.undo().unwrap();
+        wait("the step back", || file.text() == BASS);
+    }
+    assert!(house.news(0).aside.iter().all(|aside| aside.asks));
+
+    // Closed right after such a save, there is a song in the file all the same
+    file.save(" ");
+    drop(house);
+    assert_eq!(file.text(), BASS);
+
+    let house = House::open(&file.path(), None).unwrap();
+    file.save("");
+    wait("word of it", || house.news(0).aside.len() == 1 && file.text() == BASS);
+    file.save("");
+    wait("an empty song", || house.news(0).text.is_empty());
+}
+
+/// Alone in a song, one save is enough for another one. With somebody else in it the
+/// first is set aside, whole, and the song's file and theirs stay as they are.
+#[test]
+fn another_song_in_the_file_has_to_be_meant_if_somebody_is_here() {
+    let file = File::new("another", BASS);
+    let window = House::open(&file.path(), None).unwrap();
+    file.save(OTHERS[0]);
+    wait("the other song", || window.news(0).text == OTHERS[0]);
+    file.save(BASS);
+    wait("this one again", || window.news(0).text == BASS);
+    assert!(window.news(0).aside.is_empty());
+
+    let (lark, own) = House::join(&file.path(), Some("lark"), SOON).unwrap();
+    for (paper, other) in [(&file.path(), OTHERS[0]), (&own, OTHERS[1])] {
+        let before = lark.news(0).aside.len();
+        std::fs::write(paper, other).unwrap();
+        wait("word of it", || [&window, &lark].iter().all(|house| house.news(0).aside.len() == before + 1));
+        let aside = window.news(0).aside.pop().unwrap();
+        assert_eq!((aside.wanted.as_str(), aside.asks), (other, true));
+        wait("the song in both files", || file.text() == BASS && says(&own) == BASS);
+        assert_eq!(window.news(0).text, BASS);
+        std::fs::write(paper, other).unwrap();
+        wait("the other song everywhere", || {
+            [window.news(0).text, lark.news(0).text, file.text(), says(&own)].iter().all(|text| text == other)
+        });
+        window.edit(window.version(), &[Splice { at: 0, old: other.into(), new: BASS.into() }]).unwrap().unwrap();
+        wait("this one again", || file.text() == BASS && says(&own) == BASS);
+    }
+
+    // The window has gone, and lark's program has the song's file: whoever writes there
+    // is not alone
+    drop(window);
+    wait("that the window has gone", || lark.news(0).here.is_empty());
+    let before = lark.news(0).aside.len();
+    file.save(OTHERS[2]);
+    wait("word of it", || lark.news(0).aside.len() == before + 1 && file.text() == BASS);
+}
+
+/// The first notes in a song that has none are nobody's loss, whoever is here.
+#[test]
+fn the_first_notes_need_no_second_save() {
+    let file = File::new("first", "bpm 100\n");
+    let window = House::open(&file.path(), None).unwrap();
+    let (_lark, own) = House::join(&file.path(), Some("lark"), SOON).unwrap();
+    std::fs::write(&own, OTHERS[0]).unwrap();
+    wait("lark's song", || window.news(0).text == OTHERS[0] && file.text() == OTHERS[0]);
+    assert!(window.news(0).aside.is_empty());
+}
+
 /// The last change is in the file when the window is closed, and what was saved
 /// just before that isn't written over.
 #[test]

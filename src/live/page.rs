@@ -40,6 +40,8 @@ pub(super) struct Edit {
     pub n: usize,
     pub what: What,
     pub brings: String,
+    /// It takes the whole song away, so its maker only asks: everyone sets it aside.
+    pub asks: bool,
 }
 
 /// What became of an edit.
@@ -58,6 +60,8 @@ pub(super) enum Why {
     /// It needs something that was set aside itself.
     Rests(usize),
     TooLong,
+    /// It only asked.
+    Asks,
 }
 
 /// Characters that came together, and the edit that took them away.
@@ -93,6 +97,7 @@ pub(super) struct Page {
 impl Page {
     pub fn apply(&mut self, i: usize, edits: &[Edit]) {
         let fate = match &edits[i].what {
+            _ if edits[i].asks => Err((0, Why::Asks)),
             What::Pieces(pieces) => self.replace(i, pieces, edits),
             What::Back(of) => self.take_back(i, *of, edits),
         };

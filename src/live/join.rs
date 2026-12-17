@@ -291,6 +291,11 @@ impl<'a> Told<'a> {
             let yours = aside.who == news.me;
             let (n, ..) = place(text, &aside.at);
             let who = if yours { "you" } else { self.name(&aside.who) };
+            if aside.asks {
+                let again = if yours { ". If you mean it, save it once more" } else { "" };
+                say.push(format!("set aside: what {who} wrote takes the whole song away, so the song stays{again}"));
+                continue;
+            }
             let wrote = match short(aside.wanted.trim()) {
                 gone if gone.is_empty() => format!("{who} wanted something gone"),
                 wanted => format!("{who} wrote  {wanted}"),
@@ -536,6 +541,21 @@ mod tests {
         assert_eq!(said[..2], ["wren: line 3 is now  A4:1 F4:x", "no longer wished: 1-2 less busy"]);
         assert!(said[2].starts_with("the song can't be read as it is now, line 3: "), "{said:?}");
         assert_eq!(said.len(), 3);
+    }
+
+    /// Whoever takes the whole song away hears that it is still there, and how to go on.
+    #[test]
+    fn who_takes_the_whole_song_away_is_told() {
+        let mut lark = Song::open("lark.1", BASS).unwrap();
+        let mut wren = Song::join("wren.2");
+        talk(&mut lark, &mut wren);
+        let mut told = [&lark, &wren].map(|song| Told::new(&news(song, 0, &[]), "x.song", None));
+        lark.ask("", false).unwrap();
+        talk(&mut lark, &mut wren);
+        let what = "wrote takes the whole song away, so the song stays";
+        let said = told[0].tell(news(&lark, told[0].version, &[]));
+        assert_eq!(said, [format!("set aside: what you {what}. If you mean it, save it once more")]);
+        assert_eq!(told[1].tell(news(&wren, told[1].version, &[])), [format!("set aside: what lark {what}")]);
     }
 
     /// A line that went is said where it was, not after all the others.
