@@ -7,11 +7,11 @@
 //   Eq3      low shelf, peaking mid, high shelf (RBJ cookbook biquads)
 //   StripFilter  automatable resonant multimode filter (LP/BP/HP, 24 or 12
 //            dB/oct ZDF/TPT SVF) with pre-drive into stage saturation
-//   Dist     a drive stage with five circuits on a switch: tanh, hard
-//            clip, foldback (the three waveshapers antialiased by
-//            first-order ADAA), bitcrush and sample-rate reduction (the
-//            two lo-fi converters, deliberately un-antialiased: their
-//            aliasing is the sound)
+//   Dist     a drive stage with six circuits on a switch: tanh, hard
+//            clip, foldback, a one-sided tanh (the four waveshapers
+//            antialiased by first-order ADAA), bitcrush and sample-rate
+//            reduction (the two lo-fi converters, deliberately
+//            un-antialiased: their aliasing is the sound)
 //   Ott      three bands, each pulled towards the same level (`ott=`)
 //   Shaper   a tempo-synced volume shaper: a named curve (`pump`, `saw`,
 //            `ramp`, `sine`, `square`, `tri`) or a trance-gate step
@@ -28,6 +28,8 @@
 // thing on every track.
 
 use std::f64::consts::{LN_10, LN_2, PI};
+
+use crate::voice_manager::DcBlocker;
 
 /// First-order antiderivative antialiasing for a memoryless shaper `f`
 /// with antiderivative `big_f` (Parker et al., DAFx-16):
@@ -111,6 +113,7 @@ pub enum DistMode {
     Fold,
     Crush,
     Rate,
+    OneSided,
 }
 
 impl DistMode {
@@ -120,13 +123,14 @@ impl DistMode {
             1 => DistMode::Clip,
             2 => DistMode::Fold,
             3 => DistMode::Crush,
-            _ => DistMode::Rate,
+            4 => DistMode::Rate,
+            _ => DistMode::OneSided,
         }
     }
 
     fn shaper(self) -> Option<(fn(f64) -> f64, fn(f64) -> f64)> {
         match self {
-            DistMode::Tanh => Some((tanh_f, ln_cosh)),
+            DistMode::Tanh | DistMode::OneSided => Some((tanh_f, ln_cosh)),
             DistMode::Clip => Some((clip_f, clip_big_f)),
             DistMode::Fold => Some((fold_f, fold_big_f)),
             DistMode::Crush | DistMode::Rate => None,
@@ -137,7 +141,15 @@ impl DistMode {
 /// The waveshapers' drive at full `dist`, dB.
 pub const DIST_MAX_DRIVE_DB: f64 = 36.0;
 
-/// A strip's drive stage. `dist` (0..1) is the amount: for the three
+/// How far off centre the one-sided circuit rests at full drive, in the
+/// shaper's own units (the fuzz's operating point, fuzz.rs). A shaper
+/// centred on zero makes only odd-order products, so two notes never
+/// give their plain difference; off centre they do, and G3 with E4 plays
+/// a C3. The offset grows with the drive, so `dist` near 0 is still
+/// next to nothing.
+const ONE_SIDED_BIAS: f64 = 0.9;
+
+/// A strip's drive stage. `dist` (0..1) is the amount: for the four
 /// waveshapers it is input drive (0..+36 dB, and the output comes back
 /// down by half the drive in dB, so a harder setting is denser and a bit
 /// louder rather than 36 dB louder); for bitcrush it is the word length
@@ -155,6 +167,9 @@ pub struct Dist {
     adaa: [Adaa1; 2],
     held: [f32; 2],
     phase: f32,
+    /// What the one-sided circuit's uneven clipping leaves at 0 Hz.
+    dc: [DcBlocker; 2],
+    sample_rate: f32,
     /// Running since the last bypass; a shaper coming back in seeds its
     /// ADAA memory from the signal so its first quotient spans one step.
     running: bool,
@@ -172,6 +187,8 @@ impl Dist {
             adaa: [Adaa1::default(); 2],
             held: [0.0; 2],
             phase: 0.0,
+            dc: [DcBlocker::new(sample_rate); 2],
+            sample_rate,
             running: false,
         }
     }
@@ -223,12 +240,26 @@ impl Dist {
             Some((f, big_f)) => {
                 let g = (a * DIST_MAX_DRIVE_DB / 20.0 * LN_10).exp();
                 let out_g = 1.0 / g.sqrt();
+                let one_sided = self.mode == DistMode::OneSided;
+                let bias = ONE_SIDED_BIAS * (1.0 - 1.0 / g);
+                let rest = f(bias);
+                if one_sided && !self.running {
+                    self.dc = [DcBlocker::new(self.sample_rate); 2];
+                }
                 for c in 0..2 {
-                    let u = input[c] as f64 * g;
+                    let mut u = input[c] as f64 * g;
+                    if one_sided {
+                        u += bias;
+                    }
                     if !self.running {
                         self.adaa[c].seed(u, big_f);
                     }
-                    wet[c] = (self.adaa[c].process(u, f, big_f) * out_g) as f32;
+                    let y = self.adaa[c].process(u, f, big_f);
+                    wet[c] = if one_sided {
+                        self.dc[c].process(((y - rest) * out_g) as f32)
+                    } else {
+                        (y * out_g) as f32
+                    };
                 }
             }
             None if self.mode == DistMode::Crush => {
@@ -1643,6 +1674,40 @@ mod tests {
         let y = run(4.0, 1.0);
         let changes = y[4800..].windows(2).filter(|w| w[0] != w[1]).count();
         assert!(changes < 4800 / 100, "held {changes} changes");
+    }
+
+    /// 196 and 330 Hz, both at -12 dBFS. Centred on zero, the shaper makes
+    /// nothing at their difference, 134 Hz; one-sided at `dist` 0.5 it lies
+    /// 10.4 dB under the lower note (worked out from the curve beforehand),
+    /// nothing is left at 0 Hz, and a touch of drive is hardly a change.
+    #[test]
+    fn one_sided_drive_plays_the_bass_between_two_notes() {
+        let n = SR as usize;
+        let x: Vec<f32> = sine(196.0, 0.25, 2 * n).iter().zip(sine(330.0, 0.25, 2 * n)).map(|(a, b)| a + b).collect();
+        let run = |mode: f32, amount: f32| -> Vec<f32> {
+            let mut d = Dist::new(SR);
+            d.set_mode(mode);
+            d.set_amount(amount);
+            x.iter().map(|&v| d.process(v, v).0).skip(n).collect()
+        };
+        let level = |y: &[f32], hz: f64| -> f64 {
+            let (mut re, mut im) = (0f64, 0f64);
+            for (i, &v) in y.iter().enumerate() {
+                let p = 2.0 * PI * hz * i as f64 / SR as f64;
+                re += v as f64 * p.cos();
+                im += v as f64 * p.sin();
+            }
+            20.0 * (2.0 * re.hypot(im) / y.len() as f64 + 1e-12).log10()
+        };
+        let centred = run(0.0, 0.5);
+        assert!(level(&centred, 134.0) - level(&centred, 196.0) < -80.0);
+        let y = run(5.0, 0.5);
+        let bass = level(&y, 134.0) - level(&y, 196.0);
+        assert!((bass + 10.4).abs() < 0.5, "the bass lies at {bass:.2} dB");
+        let rest = y.iter().sum::<f32>() / y.len() as f32;
+        assert!(rest.abs() < 1e-3, "{rest} left at 0 Hz");
+        let touch = 20.0 * (rms(&run(5.0, 0.01)) / rms(&x)).log10();
+        assert!(touch.abs() < 0.5, "a touch of drive moved the level {touch:+.2} dB");
     }
 
     /// A tone on the left only: 60 Hz under a corner of 200 loses its side

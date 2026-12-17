@@ -46,11 +46,28 @@ A driven chord brings notes that nobody played. Octaves stay clear, fifths nearl
 low ones less. If a chord turns to mud, try its third on a track of its own, or
 `drive()` [inside your own synth](own-synth.md), which hears each note alone.
 
-`dist_mode=` is 0 tanh, 1 hard clip, 2 foldback (these three antialiased), 3
-bitcrush (16 down to 2 bits) or 4 a lower sample rate (down 7 octaves). The first
-three drive by up to 36 dB and give half of it back, so they thicken more than
-they get louder: a supersaw chord at −9 dBFS with `dist=0.5` loses 2.3 dB of peak
-and gains 4.4 dB of RMS. The last two keep the level.
+`dist_mode=` is 0 tanh, 1 hard clip, 2 foldback, 3 bitcrush (16 down to 2 bits),
+4 a lower sample rate (down 7 octaves) or 5 a one-sided tanh. 3 and 4 keep the
+level. The others are antialiased, drive by up to 36 dB and give half of it back,
+so they thicken more than they get louder: a supersaw chord at −9 dBFS with
+`dist=0.5` loses 2.3 dB of peak and gains 4.4 dB of RMS.
+
+One-sided drive puts a bass under two notes that nobody plays, at the distance
+between them in Hz. Here G3 stays, E4 steps down to D4, and the bass goes from C3
+to G2:
+
+```song
+bpm 60
+synth two
+  out = sine(pitch)
+  attack = 30ms
+  release = 100ms
+
+track two synth=two dist=0.5 dist_mode=5
+[G3 E4]:3 [G3 D4]:3
+```
+
+With `dist_mode=0` the bass is gone.
 
 ## Three bands
 
