@@ -28,6 +28,7 @@ automate reverb_wet: 0.5 during CH1 base 0.15
 | `C4:2` | its length in beats; without one it's the track's `len=`, or else 1 |
 | `C4@0.6` | its velocity |
 | `C4>G3` | a glide from its own pitch to another over the note; `A1:4>-12` in semitones, `[C4>D4 G4]:2` for one note of a chord |
+| `C4:2>G3@0.6` | length, glide and velocity on one note |
 | `(C4 E4)x4` | four times |
 | `>16` | go to beat 16, forwards or back, on any track or lane |
 | `\|` | a bar line, for the reader |
