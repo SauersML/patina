@@ -390,6 +390,11 @@ impl Panel {
         PAGES.iter().map(|page| page.name)
     }
 
+    /// Is this the page that is open?
+    pub fn shows(&self, page: &str) -> bool {
+        self.here().get(self.page).unwrap_or(&PAGES[0]).name == page
+    }
+
     pub fn open(&mut self, page: usize) {
         self.page = page.min(PAGES.len() - 1);
     }

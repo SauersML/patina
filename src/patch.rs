@@ -120,12 +120,24 @@ pub fn load(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
 
 /// Lay `text`'s lines over the current state (song automation and
 /// incremental edits); selecting a whole patch, from the panel or by a MIDI
-/// program change, goes through [`load`].
+/// program change, goes through [`load`]. A text with a mistake sets nothing.
 pub fn apply(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
-    let wiring = Wiring::of_patch(text)?;
+    let wiring = check(text)?;
     if !wiring.is_empty() {
         vm.set_macros(0, wiring);
     }
+    each(text, &wiring, &mut |param, value| param.apply(vm, value))
+}
+
+/// Whether every line of a patch can be read; its macros.
+pub(crate) fn check(text: &str) -> Result<Wiring, String> {
+    let wiring = Wiring::of_patch(text)?;
+    each(text, &wiring, &mut |_, _| ())?;
+    Ok(wiring)
+}
+
+/// What the lines of a patch set, one after the other.
+fn each(text: &str, wiring: &Wiring, set: &mut dyn FnMut(Param, f32)) -> Result<(), String> {
     for (no, raw) in text.lines().enumerate() {
         let line = strip_comment(raw).trim();
         if line.is_empty() {
@@ -133,7 +145,7 @@ pub fn apply(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
         }
         if macros::is_line(line) {
             for (param, value) in wiring.settings(line) {
-                param.apply(vm, value);
+                set(param, value);
             }
             continue;
         }
@@ -146,9 +158,58 @@ pub fn apply(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
             .map_err(|_| format!("line {}: bad value for '{}'", no + 1, name))?;
         let param = Param::from_name(name)
             .ok_or_else(|| format!("line {}: unknown parameter '{}'", no + 1, name))?;
-        param.apply(vm, value);
+        set(param, value);
     }
     Ok(())
+}
+
+/// The synth blocks among the built-in patches, for the shelf in the window.
+pub fn blocks() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    BUILT_IN.iter().filter(|(_, text)| crate::synth::is_block(text))
+}
+
+/// What stands in front of the `synth` block in a file: lines for the panel, as
+/// in any patch, when its effects belong to the sound. (A song takes the block
+/// alone.)
+pub(crate) fn before_the_block(text: &str) -> &str {
+    let mut end = 0;
+    for line in text.split_inclusive('\n') {
+        if crate::synth::is_block(line) {
+            return &text[..end];
+        }
+        end += line.len();
+    }
+    text
+}
+
+/// `text`, a file with a synth block, as it is now: that block's knobs at
+/// `values`, and the panel's as in `now`, where they were as in `set` when the
+/// file was opened. Nothing but what has moved is written anew.
+pub(crate) fn with_block(
+    text: &str,
+    knobs: &[crate::synth::Knob],
+    values: &[f32],
+    set: &ParamValues,
+    now: &ParamValues,
+) -> String {
+    let front = before_the_block(text);
+    let mut lines: Vec<String> = front.lines().map(str::to_string).collect();
+    // (the octave is where the hands are, not part of the sound)
+    let params = PARAM_DEFS.iter().filter(|def| def.param.macro_slot().is_none() && def.param != Param::UiOctave);
+    for def in params {
+        let (was, is) = (macros::heard(set, def.param), macros::heard(now, def.param));
+        let Some(v) = is.filter(|_| was != is) else { continue };
+        let line = format!("{} {v}", def.name);
+        let here = |l: &String| strip_comment(l).split_whitespace().next() == Some(def.name);
+        match lines.iter().rposition(here) {
+            Some(i) => lines[i] = line,
+            None => lines.push(line),
+        }
+    }
+    let moved = lines.iter().map(String::as_str).ne(front.lines());
+    let mut out: String = if moved { lines.iter().map(|l| format!("{l}\n")).collect() } else { front.to_string() };
+    out.push_str(&crate::synth::turned(&text[front.len()..], knobs, values));
+    out
 }
 
 /// Snapshot the current parameters as patch text (the inverse of `apply`):
@@ -236,9 +297,8 @@ pub fn save_user_text(dir: &Path, text: &str) -> std::io::Result<String> {
     Ok(format!("user-{n}"))
 }
 
-/// The patches in `dir` that the factory bank does not hold, as (name,
-/// text): the player's own user-N first, then the others by name. A file with
-/// a `synth` block is an instrument for a track, not a setting of the panel.
+/// The patches in `dir` that are not built in, as (name, text): the player's
+/// own user-N first, then the others by name, those with a `synth` block too.
 pub fn saved_patches(dir: &Path) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = std::fs::read_dir(dir)
         .into_iter()
@@ -251,7 +311,7 @@ pub fn saved_patches(dir: &Path) -> Vec<(String, String)> {
                 .strip_suffix(".patch")?
                 .to_string();
             let text = std::fs::read_to_string(&path).ok()?;
-            (!FACTORY.iter().any(|(_, t)| *t == text) && !crate::synth::is_block(&text)).then_some((name, text))
+            (!FACTORY.iter().chain(blocks()).any(|(_, t)| *t == text)).then_some((name, text))
         })
         .collect();
     found.sort_by_key(|(name, _)| {
@@ -349,6 +409,31 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// A file with a synth block keeps what goes with it in front of the block.
+    #[test]
+    fn a_block_is_saved_as_it_was_written() {
+        let text = "# Two reeds.\nreverb_wet 0.4   # a hall\n\nsynth it   # so\n  push = 2 0..5   # harder\n  out = \
+                    sine(pitch, sine(pitch)*push)\n";
+        let knobs = crate::synth::Blocks::read(text, &[]).unwrap().first().unwrap().knobs.clone();
+        assert_eq!(before_the_block(text), &text[..text.find("synth").unwrap()]);
+        let mut vm = VoiceManager::new(48_000.0, 4);
+        load(&mut vm, before_the_block(text)).unwrap();
+        let set = vm.as_played();
+        assert_eq!(set.reverb_wet, 0.4);
+        assert_eq!(with_block(text, &knobs, &[2.0], &set, &set), text, "letter for letter");
+        Param::UiOctave.apply(&mut vm, 5.0);
+        assert_eq!(with_block(text, &knobs, &[2.0], &set, &vm.as_played()), text, "another octave is no change");
+        Param::ReverbWet.apply(&mut vm, 0.25);
+        Param::EchoWet.apply(&mut vm, 0.5);
+        let is = with_block(text, &knobs, &[3.5], &set, &vm.as_played());
+        let to = text.replace("reverb_wet 0.4   # a hall\n\n", "reverb_wet 0.25\n\necho 0.5\n").replace("= 2 0", "= 3.5 0");
+        assert_eq!(is, to);
+        let mut again = VoiceManager::new(48_000.0, 4);
+        load(&mut again, before_the_block(&is)).unwrap();
+        assert_eq!((again.params.reverb_wet, again.params.echo), (0.25, 0.5));
+        assert_eq!(crate::synth::Blocks::read(&is, &[]).unwrap().first().unwrap().knobs[0].value, 3.5);
+    }
+
     /// Every factory patch must apply with zero unknown parameters, and
     /// leave the engine in a sane audible state.
     #[test]
@@ -434,9 +519,10 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names[..2], ["user-1", "user-2"]);
-        assert_eq!(names[9..], ["user-10", "user-11", "aardvark"]);
+        assert_eq!(names[9..], ["user-10", "user-11", "aardvark", "hum"]);
         load(&mut vm, &found[11].1).unwrap();
         assert_eq!(vm.params.cutoff, 432.0);
+        load(&mut vm, &found[12].1).unwrap();
     }
 
     /// serialize -> apply must round-trip the parameter block.

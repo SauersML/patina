@@ -132,7 +132,7 @@ A bowed plate costs about a tenth of a core and is much quieter than a struck on
 
 ## Lockstep
 
-A room of humming amps turns into one wall. Ten amps hum the octave of the key and the fifth above it, each a hair off, so the hum throbs. Then they pull at each other: the throb gets slower, turns into single thuds, hangs, and the last thud doesn't end. That is the wall: heavy, rough, wide, with the key itself under it. For now it plays through a song: `track amps synth=lockstep`, and the notes under that line.
+A room of humming amps turns into one wall. Ten amps hum the octave of the key and the fifth above it, each a hair off, so the hum throbs. Then they pull at each other: the throb gets slower, turns into single thuds, hangs, and the last thud doesn't end. That is the wall: heavy, rough, wide, with the key itself under it. In a song: `track amps synth=lockstep`, and the notes under that line.
 
 ```song
 bpm 80
