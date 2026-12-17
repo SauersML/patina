@@ -1,5 +1,5 @@
 # A beat that turns into its own bass note: heavy single strokes that get faster until they are the note.
-# For now it plays through a song: `track low synth=undertow`, and under it a held note such as `A1:8`.
+# In a song: `track low synth=undertow`, and under it a held note such as `A1:8`.
 synth undertow
   speed = 3hz 0.5hz..200hz           # strokes a second; as fast as the key's pitch they are the note
   rush  = 2.5s 0s..30s               # how long a held key takes to get there by itself (0: it stays at `speed`)

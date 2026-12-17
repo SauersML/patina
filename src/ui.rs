@@ -29,6 +29,7 @@ use crate::panel::{
     TOUCH_INK, TOUCH_TXT, TXT, TXT_MID, WELL_TXT,
 };
 
+mod block;
 mod sounds;
 
 /// The size the window opens with, and the smallest it can be made.
@@ -213,6 +214,8 @@ struct Chosen {
     text: String,
     /// The controls as the patch has them.
     set: ParamValues,
+    /// It is a synth block, with knobs of its own.
+    face: Option<block::Face>,
 }
 
 impl Chosen {
@@ -223,7 +226,15 @@ impl Chosen {
             ui_octave: 0.0,
             ..p
         };
-        level(self.set) == level(knobs)
+        level(self.set) == level(knobs) && self.face.as_ref().map_or(true, |face| face.is_set())
+    }
+
+    /// Its text, with the controls where they stand now.
+    fn written(&self, now: &ParamValues) -> String {
+        match &self.face {
+            Some(face) => crate::patch::with_block(&self.text, &face.knobs, &face.hand, &self.set, now),
+            None => crate::patch::serialize(now),
+        }
     }
 }
 
@@ -296,6 +307,10 @@ pub struct SynthUI {
     active_mouse_note: Option<u8>,
     /// The patch last chosen or saved.
     patch: Option<Chosen>,
+    /// A synth block that was chosen and is being read, and what was wrong with
+    /// the last one.
+    coming: Option<block::Coming>,
+    block_error: Option<String>,
     /// What the patch menu found in patches/ when it was opened.
     saved: Vec<(String, String)>,
     /// What somebody changed and left without saving it, until the window
@@ -456,6 +471,8 @@ impl SynthUI {
             current_octave: 4,
             active_mouse_note: None,
             patch: None,
+            coming: None,
+            block_error: None,
             saved: Vec::new(),
             kept: Vec::new(),
             save_error: None,
@@ -484,6 +501,16 @@ impl SynthUI {
     }
 
     fn select_patch(&mut self, name: &str, text: &str) {
+        self.block_error = None;
+        if self.coming.as_ref().is_some_and(|c| c.name == name && c.text == text) {
+            return;
+        }
+        // (of two choices the later counts, also when it is read sooner)
+        self.coming = None;
+        if crate::synth::is_block(text) {
+            self.coming = Some(block::Coming::read(name, text, self.display.sample_rate));
+            return;
+        }
         self.keep_changes(self.display.params);
         let mut vm = self.voice_manager.lock();
         if crate::patch::load(&mut vm, text).is_ok() {
@@ -492,21 +519,58 @@ impl SynthUI {
                 name: name.to_string(),
                 text: text.to_string(),
                 set: vm.as_played(),
+                face: None,
             });
             self.display.params = vm.as_played();
             *self.engine.shown.lock() = vm.as_played();
         }
     }
 
+    /// A block that has been read goes under the keys. If something is wrong with
+    /// it, the window says so and everything stays as it was.
+    fn arrive(&mut self, ctx: &egui::Context) {
+        let Some(coming) = &self.coming else { return };
+        let Some(read) = coming.look() else {
+            return ctx.request_repaint_after(Duration::from_millis(30));
+        };
+        let Some(block::Coming { name, text, .. }) = self.coming.take() else { return };
+        let (block, warnings) = match read {
+            Ok(read) => read,
+            Err(e) => {
+                self.block_error = Some(format!("{name}: {e}"));
+                return;
+            }
+        };
+        self.keep_changes(self.display.params);
+        let face = Some(block::Face::of(&block, &text, warnings));
+        let mut vm = self.voice_manager.lock();
+        // (its lines were checked when it was read)
+        if let Err(e) = crate::patch::load(&mut vm, crate::patch::before_the_block(&text)) {
+            self.block_error = Some(format!("{name}: {e}"));
+            return;
+        }
+        let old = vm.play_block(block);
+        vm.program = None;
+        let set = vm.as_played();
+        // (freed with the engine unlocked: the audio may be waiting for it)
+        drop(vm);
+        drop(old);
+        self.patch = Some(Chosen { name, text, set, face });
+        self.display.params = set;
+        *self.engine.shown.lock() = set;
+    }
+
     /// A MIDI program change has loaded the factory's patch at `place`, which
     /// put the knobs as `set` says. They stood as in `before`.
     fn follow_program(&mut self, place: usize, set: ParamValues, before: ParamValues) {
+        self.coming = None;
         self.keep_changes(before);
         let (name, text) = crate::patch::FACTORY[place];
         self.patch = Some(Chosen {
             name: name.to_string(),
             text: text.to_string(),
             set,
+            face: None,
         });
     }
 
@@ -520,7 +584,7 @@ impl SynthUI {
             return;
         }
         let began = shelf::began(&patch.name).to_string();
-        let text = crate::patch::serialize(&knobs);
+        let text = patch.written(&knobs);
         self.kept.retain(|(other, _)| *other != began);
         self.kept.push((began, text));
     }
@@ -711,6 +775,7 @@ impl SynthUI {
             }
             self.theme_applied = true;
         }
+        self.arrive(ctx);
         // A minimized window needs no textures, shader passes or panel layout.
         // Input on restore causes a new frame immediately.
         if ctx.input(|i| i.viewport().minimized == Some(true)) {
@@ -726,8 +791,12 @@ impl SynthUI {
         // A display refresh never waits for an audio buffer. Retain the
         // previous snapshot when audio owns the engine; controls and notes
         // still use their normal write path when the player interacts.
-        let mut program = None;
+        let (mut program, mut spare) = (None, None);
         if let Some(mut vm) = self.voice_manager.try_lock() {
+            if let (Some(face), Some(block)) = (self.patch.as_mut().and_then(|p| p.face.as_mut()), vm.block()) {
+                face.look(block);
+            }
+            spare = vm.spare_block();
             let before = self.display.params;
             program = vm.program.take().map(|(place, set)| (place, set, before));
             self.display.capture(&vm);
@@ -742,6 +811,7 @@ impl SynthUI {
             }
             *self.engine.shown.lock() = vm.as_played();
         }
+        drop(spare); // (a block that has died away, with the engine unlocked)
         if let Some((place, set, before)) = program {
             self.follow_program(place, set, before);
         }
@@ -884,6 +954,13 @@ impl SynthUI {
                     notes.show(&mut ui.new_child(egui::UiBuilder::new().max_rect(page)));
                     return;
                 }
+                let face = self.patch.as_mut().and_then(|p| p.face.as_mut());
+                if let Some(face) = face.filter(|_| self.panel.shows("Synth")) {
+                    if let Some((i, v)) = face.show(ui, page) {
+                        self.voice_manager.lock().turn_block(i, v);
+                    }
+                    return;
+                }
                 let sound = Sound {
                     scope: &self.display.scope[..self.display.scope_len],
                     sample_rate: self.display.sample_rate,
@@ -974,6 +1051,10 @@ impl SynthUI {
             if note(ui, at, error) {
                 self.save_error = None;
             }
+        } else if let Some(error) = &self.block_error {
+            if note(ui, at, error) {
+                self.block_error = None;
+            }
         } else if let Some(words) = &self.said {
             if note(ui, at, words) {
                 self.said = None;
@@ -995,13 +1076,14 @@ impl SynthUI {
         let params = self.voice_manager.lock().as_played();
         self.save_error = None;
         let dir = crate::patch::dir();
-        match crate::patch::save_user_patch(&dir, &params) {
+        let text = self.patch.as_ref().map_or_else(|| crate::patch::serialize(&params), |p| p.written(&params));
+        match crate::patch::save_user_text(&dir, &text) {
             Ok(name) => {
-                self.patch = Some(Chosen {
-                    name,
-                    text: crate::patch::serialize(&params),
-                    set: params,
-                })
+                let mut face = self.patch.take().and_then(|p| p.face);
+                if let Some(face) = &mut face {
+                    face.is_now_set();
+                }
+                self.patch = Some(Chosen { name, text, set: params, face })
             }
             Err(e) => self.save_error = Some(format!("Not saved in {}: {e}", dir.display())),
         }
@@ -1011,6 +1093,7 @@ impl SynthUI {
     /// factory's, the player's own, and what somebody changed and left.
     fn patches(&self) -> Vec<(Cow<'_, str>, &str, &'static str)> {
         let factory = crate::patch::FACTORY.iter();
+        let factory = factory.chain(crate::patch::blocks());
         let factory = factory.map(|&(name, text)| (Cow::Borrowed(name), text, "sounds"));
         let saved = self.saved.iter();
         let saved = saved.map(|(name, text)| (Cow::Borrowed(&name[..]), &text[..], "yours"));
@@ -1037,9 +1120,13 @@ impl SynthUI {
             .collect();
         let chosen = all
             .iter()
-            .position(|(name, text, _)| self.is_chosen(name, text));
-        let name = self.patch.as_ref().map(|patch| &patch.name[..]);
-        let changed = name.is_some() && !self.patch_untouched();
+            .position(|(name, text, _)| match &self.coming {
+                Some(c) => c.name == *name && c.text == *text,
+                None => self.is_chosen(name, text),
+            });
+        let coming = self.coming.as_ref().map(|c| &c.name[..]);
+        let name = coming.or(self.patch.as_ref().map(|patch| &patch.name[..]));
+        let changed = coming.is_none() && name.is_some() && !self.patch_untouched();
         let touched = shelf::row(ui, rect, &sounds, chosen, name, changed);
         let pick = touched.picked.map(|i| &all[i]);
         let pick = pick.map(|(name, text, _)| (name.to_string(), text.to_string()));
@@ -2334,7 +2421,7 @@ mod tests {
 
         // Left as it is, it stays, and there is only one of it
         ui.select_patch(next, next_text);
-        assert_eq!(ui.patches().len(), crate::patch::FACTORY.len() + 1);
+        assert_eq!(ui.patches().len(), crate::patch::FACTORY.len() + crate::patch::blocks().count() + 1);
     }
 
     #[test]
