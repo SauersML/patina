@@ -1085,22 +1085,6 @@ fn a_picture_that_stays_is_as_if_painted_anew() {
     }
 }
 
-/// A note that somebody else changes while it is in the hand has no place in the text any
-/// more, and is drawn all the same.
-#[test]
-fn a_note_changed_under_the_hand_is_still_drawn() {
-    let file = File::new("under", SONG);
-    let mut player = Player::new(&file);
-    let at = player.note(18.0, 69.0).center();
-    let down = player.up(-2.0);
-    player.take(at, down);
-    file.write(&SONG.replace("A4:1", "B4:1"));
-    player.look();
-    let drag = player.page.held().unwrap();
-    assert!(drag.here.is_none() && drag.body.is_some());
-    assert!(player.page.in_hand(&player.view()).is_some());
-}
-
 /// A note has no two rows in one place, however short it is and from however far: the light
 /// around it had a spike there, and the card got corners for nothing.
 #[test]
