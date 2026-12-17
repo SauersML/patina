@@ -93,6 +93,8 @@ pub(super) struct Say {
     /// Where the flags were painted, and the words that are being typed.
     seen: Vec<(Rect, usize)>,
     typed: Option<Rect>,
+    /// Where the note in the hand has been since it was taken.
+    hand: Option<Rect>,
 }
 
 impl Say {
@@ -479,6 +481,8 @@ impl Page {
             painter.rect_filled(bars, CornerRadius::ZERO, YOU.gamma_multiply(0.07));
             painter.hline(from..=to, view.edge(), Stroke::new(2.0_f32, YOU));
         }
+        let hand = self.in_hand(view).map(|form| Rect::from_points(&form.outline()));
+        self.saying.hand = hand.map(|r| self.saying.hand.map_or(r, |was| was.union(r)));
         let mut seen: Vec<(Rect, usize)> = Vec::new();
         let typed = self.saying.typing.as_ref().and_then(|typing| typing.of.as_ref());
         for (k, flag) in self.saying.flags.iter().enumerate().filter(|(_, flag)| Some(&flag.key) != typed) {
@@ -511,7 +515,8 @@ impl Page {
     }
 
     /// A flag with these words, under those that are there already. If there is no room for
-    /// all of them, the ones in the middle are cut short.
+    /// all of them, the ones in the middle are cut short. What is in the hand comes first: words
+    /// that it has come to lie on are gone until it is let go, and only their bars are marked.
     fn draw_words(
         &self,
         painter: &Painter,
@@ -542,9 +547,14 @@ impl Page {
             y += ROW;
         }
         let rect = place(y);
-        painter.rect_filled(rect.expand2(vec2(6.0, -1.0)), CornerRadius::same(5), Color32::from_black_alpha(130));
+        let shows = self.saying.hand.map_or(true, |hand| !hand.intersect(rect).is_positive());
+        if shows {
+            painter.rect_filled(rect.expand2(vec2(6.0, -1.0)), CornerRadius::same(5), Color32::from_black_alpha(130));
+        }
         pole(painter, rect, ends, color);
-        painter.galley(pos2(left, rect.center().y - 0.5 * text.size().y), text, color);
+        if shows {
+            painter.galley(pos2(left, rect.center().y - 0.5 * text.size().y), text, color);
+        }
         Some(rect)
     }
 }
@@ -921,5 +931,42 @@ mod tests {
             let flag = &page.saying.flags[0];
             assert_eq!((flag.band.as_deref(), flag.span), (track, span), "{line} above {above}");
         }
+    }
+
+    /// What is in the hand comes first: words that it comes to lie on are gone until it is let
+    /// go, and the mark at their bars stays. Then they are back where they were.
+    #[test]
+    fn words_under_the_note_in_the_hand_are_gone() {
+        let file = File::new("under", &with("A4:4", "#? 5 only the first note higher"));
+        let mut player = Player::new(&file);
+        let at = player.note(16.0, 69.0).center();
+        // (the words, and the line along their bars, with the pointer there)
+        let flag = |player: &mut Player, to: Pos2| {
+            let (view, output) = (player.view(), player.frame(vec![Event::PointerMoved(to)]));
+            let words = output.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text().contains("only the first") => Some(s.shape.visual_bounding_rect()),
+                _ => None,
+            });
+            let line = output.shapes.iter().find_map(|s| match s.shape {
+                Shape::LineSegment { points: [a, b], .. } if a.y == b.y && [a.x, b.x] == [view.x(16.0), view.x(20.0)] => Some(a),
+                _ => None,
+            });
+            (words, line)
+        };
+        let there = flag(&mut player, at);
+        let (Some(words), Some(_)) = there else { panic!("no flag: {there:?}") };
+        let up = vec2(0.0, words.center().y - at.y);
+        player.take(at, vec2(0.0, 0.0));
+        assert_eq!(flag(&mut player, at), there, "nothing lies on them yet");
+        for part in [1.0, 0.0, 2.0, 0.5] {
+            assert_eq!(flag(&mut player, at + part * up), (None, there.1), "at {part}");
+        }
+        player.press(Modifiers::NONE, Key::Escape);
+        player.button(at, false);
+        assert_eq!(flag(&mut player, at), there);
+
+        player.drag(at, up);
+        assert!(!file.text().contains("A4:4"), "the note has not moved");
+        assert_eq!(flag(&mut player, at), there);
     }
 }
