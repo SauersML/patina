@@ -1,0 +1,45 @@
+name: lab
+
+# What a note of a sketch costs, before and after a change. Lives on lab/** only and is never merged.
+on:
+  push:
+    branches: ["lab/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - if: matrix.side == 'before'
+        run: git checkout -q "$(cat sketch/base.txt)" -- src
+      - name: Tests of the noise and the synth blocks
+        shell: bash
+        run: |
+          cargo test --release --no-default-features --lib -- noise synth:: 2>&1 | tail -60 | tee tests.txt
+          exit "${PIPESTATUS[0]}"
+      - name: What a note costs
+        shell: bash
+        run: |
+          grep -m1 "model name" /proc/cpuinfo | tee cost.txt
+          for s in sketch/*.song; do
+            echo "== ${{ matrix.side }} $s"
+            COST="$PWD/$s" cargo test --release --no-default-features --lib synth_cost -- --ignored --nocapture 2>&1 | grep -v "^warning\|^ *Compiling\|^running\|^test \|^$"
+          done | tee -a cost.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "cost-${{ matrix.side }}", path: "*.txt", retention-days: 5 }

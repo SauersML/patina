@@ -1,0 +1,28 @@
+bpm 60
+tail 1
+
+synth i                    # wind; one by one its puffs fall into step, and it is a choir
+  together = 1 0..1           # how many are in step: 0 is wind, 1 a choir
+  wake  = 3s 0.02s..30s       # how long a new note takes to get there
+  mouth = 0.6 0..1            # from oo to ah
+  rise  = 2.5*together*clamp(t/wake, 0, 1)*smooth(gate, 300ms)
+  loose(n) = clamp(1 + 0.3*(n*3 % 7 - 1) - rise, 0, 1)        # each singer has a turn
+  wild(n)  = loose(n)*loose(n)*loose(n)*loose(n)*loose(n)*loose(n)
+  shake(n) = (0.04 + (4 + 600hz/pitch)*wild(n))*noise(t*(pitch + 500hz), n)
+  blur     = 0.6*noise(t*40hz, 9)
+  drift(g) = noise(t*0.5hz, g + 20)
+  sway(n)  = 0.006*sine(t*(4.8hz + 1.4hz*rand(n + 80)) + rand(n + 100))
+  tune(n, g) = 1 + 0.01*(rand(n + 40) - 0.5) + sway(n) + 0.0025*drift(g) + wild(n)*blur
+  singer(n, g) = saw(pitch*tune(n, g), shake(n))
+  gust(g)  = exp((0.07 + 0.43*loose(g))*drift(g))             # a mouth of wind wanders
+  first(g) = max(path(mouth, 320hz, 660hz)*gust(g), 0.85*pitch*(1 - loose(g)))
+  even(g)  = (1.5 - 0.5*loose(g))/(1 + (1 - loose(g))*(pitch/520hz)^2)    # high voices sing no louder
+  bright   = 2.4/(1 + pitch/150hz)
+  throat(x, g, size) = even(g)*((x | lowpass(first(g)*size, 0.86) | lowpass(path(mouth, 750hz, 1200hz)*gust(g)*size, 0.9))
+    + bright*(bandpass(x, 2800hz*size, 3) + 0.7*highpass(x, 5khz)))
+  out = sum(3, throat(singer(i, i) + singer(i + 3, i), i, 0.86 + 0.07*i) | pan(0.7*(i - 2)))
+  attack = 250ms
+  release = 1.2s
+
+track it synth=i
+A2:6
