@@ -863,6 +863,7 @@ fn what_was_to_come_is_kept_if_somebody_was_quicker() {
 /// Nothing can be written, because the song's file says something that nobody can read. Then
 /// somebody writes where it stood before, and that stays there until the song has it. (Or
 /// the other way round: then the song's file has had it, and what has it is what stays.)
+/// What can't be read stays in the song's file as well, for its writer to mend.
 #[test]
 fn an_old_file_stays_until_the_song_is_written() {
     let file = File::new("needed", BASS);
@@ -870,7 +871,8 @@ fn an_old_file_stays_until_the_song_is_written() {
     let mut editor = std::fs::File::options().write(true).open(file.path()).unwrap();
     change(&house, "120", "90");
     wait("the new one", || file.text().contains("bpm 90"));
-    file.replace("bpm 90\ntrack bass\nC4:1 what\n");
+    let odd = "bpm 90\ntrack bass\nC4:1 what\n";
+    file.replace(odd);
     std::io::Write::write_all(&mut editor, BASS.replace("D4", "F4").as_bytes()).unwrap();
     drop(editor);
     let both = BASS.replace("120", "90").replace("D4", "F4");
@@ -880,6 +882,7 @@ fn an_old_file_stays_until_the_song_is_written() {
     let files: Vec<_> = std::fs::read_dir(&file.0).unwrap().map(|file| file.unwrap().path()).collect();
     let texts: Vec<_> = files.iter().filter_map(|path| std::fs::read_to_string(path).ok()).collect();
     assert!(texts.iter().any(|text| late.contains(&text)), "{:?} {texts:?}", file.names());
+    assert!(file.text() == odd && house.news(0).broken.is_some(), "{:?} {:?}", file.text(), house.news(0).broken);
     file.replace(&BASS.replace("120", "90"));
     wait("both in the file", || file.text() == both);
     file.has_only(&["x.song"]);
