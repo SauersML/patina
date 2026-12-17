@@ -295,7 +295,7 @@ impl Table {
     /// round has it. If their program runs, nobody goes on before the song on their side has it,
     /// and everyone's file there.
     fn add(&mut self, i: usize) {
-        let (file, song) = (self.people[i].file.clone(), self.people[i].song.clone());
+        let file = self.people[i].file.clone();
         let text = read(&file).unwrap();
         let new = format!("# w{:05}", self.saves.len());
         let mut lines: Vec<&str> = text.lines().collect();
@@ -310,14 +310,32 @@ impl Table {
         let now = Instant::now();
         self.put(&file, &(lines.join("\n") + "\n"));
         self.saves.push(Save { who, gone: None, new: Some(new.clone()), at: now, read: now });
-        let has = |file: &Path| read(file).is_some_and(|text| text.lines().any(|line| line == new));
+        self.until_all_have(i, |text| text.lines().any(|line| line == new));
+    }
+
+    /// Somebody takes a line out, and nobody goes on before it's gone on their side.
+    fn take_out(&mut self, i: usize, line: &str) {
+        let file = self.people[i].file.clone();
+        let text = read(&file).unwrap();
+        let less: Vec<&str> = text.lines().filter(|there| *there != line).collect();
+        let now = Instant::now();
+        self.put(&file, &(less.join("\n") + "\n"));
+        self.saves.push(Save { who: self.people[i].name, gone: Some(line.into()), new: None, at: now, read: now });
+        self.until_all_have(i, |text| text.lines().all(|there| there != line));
+    }
+
+    /// If their program runs: until the song on their side is so, and everyone's file there.
+    fn until_all_have(&mut self, i: usize, it: impl Fn(&str) -> bool) {
+        let (start, song) = (Instant::now(), self.people[i].song.clone());
+        let has = |file: &Path| read(file).is_some_and(|text| it(&text));
         let runs = |person: &&Person| person.song == song && person.program.is_some();
         while self.people[i].program.is_some() {
             self.rest(2);
             if has(&song) && self.people.iter().filter(runs).all(|person| has(&person.file)) {
                 break;
             }
-            assert!(now.elapsed() < Duration::from_secs(20), "{new} never came to everyone beside {}", file.display());
+            let last = self.saves.last();
+            assert!(start.elapsed() < Duration::from_secs(20), "{last:?} never came to everyone on that side");
         }
     }
 
@@ -635,6 +653,68 @@ fn who_comes_back_after_a_file_was_emptied_takes_out_nothing() {
 #[ignore = "not green everywhere yet, as docs/live.md says"]
 fn who_comes_back_after_very_much_takes_out_nothing() {
     crow_comes_back("much", 40, &[WREN, CROW].repeat(6), false);
+}
+
+/// Everybody has a line. crow's program is killed, somebody takes the line out, and crow saves
+/// once more, with the line still in their file. That doesn't bring it back.
+#[test]
+#[ignore = "not green everywhere yet, as docs/live.md says"]
+fn who_comes_back_brings_nothing_back_that_was_taken_out() {
+    let (here, there) = (Folder::new("out-near"), Folder::new("out-far"));
+    let (song, far) = (here.0.join("x.song"), there.0.join("x.song"));
+    let mut table = two_machines(&song, &far, &["lark", "crow", "wren"], &["newt"], 7);
+    let is_ready = |person: &Person| person.program.as_ref().is_some_and(Program::is_ready);
+    soon("everyone's file", || table.people.iter().all(is_ready));
+    table.add(LARK);
+    let line = table.saves[0].new.clone().unwrap();
+    table.settle();
+    table.kill(CROW);
+    table.take_out(WREN, &line);
+    table.add(LARK);
+    table.add(CROW);
+    table.sit(CROW);
+    soon("crow", || is_ready(&table.people[CROW]));
+    let text = table.settle();
+    table.count(&text);
+    assert!(text.lines().all(|there| there != line), "{line} was taken out, and is there again: {text}");
+}
+
+/// The cable is cut, and at the other machine nobody runs Patina. Here very much is saved, one
+/// line at a time. Then the cable is mended, and the song's file there is as old as the cut, or
+/// somebody has added a line to it with an editor. That takes nothing out here.
+fn one_was_away(name: &str, saved_there: bool) {
+    let (here, there) = (Folder::new(&format!("{name}-near")), Folder::new(&format!("{name}-far")));
+    let (song, far) = (here.0.join("x.song"), there.0.join("x.song"));
+    let mut table = two_machines(&song, &far, &["lark"], &["newt"], 8);
+    let is_ready = |person: &Person| person.program.as_ref().is_some_and(Program::is_ready);
+    soon("everyone's file", || table.people.iter().all(is_ready));
+    table.settle();
+    table.cut();
+    table.kill(1);
+    (0..number("LIVE_AWAY", 200)).for_each(|_| table.add(0));
+    if saved_there {
+        table.people.push(Person { name: "editor", song: far.clone(), file: far.clone(), program: None });
+        table.add(2);
+    }
+    table.plug_in();
+    table.settle();
+    table.sit(1);
+    soon("newt", || is_ready(&table.people[1]));
+    let text = table.settle();
+    assert_eq!((read(&song), read(&far)), (Some(text.clone()), Some(text.clone())));
+    table.count(&text);
+}
+
+#[test]
+#[ignore = "takes a minute"]
+fn who_was_away_for_long_takes_nothing_out() {
+    one_was_away("away", false);
+}
+
+#[test]
+#[ignore = "takes a minute"]
+fn who_was_away_for_long_and_saved_there_takes_nothing_out() {
+    one_was_away("away-saved", true);
 }
 
 /// Three who think before they save. Two have files of their own and read them again before each
