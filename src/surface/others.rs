@@ -45,7 +45,7 @@ pub(super) const FILE: &str = "file";
 const STAYS: f64 = 10.0;
 const FADES: f64 = 1.5;
 /// Free places are looked for in squares of so many points.
-const SQUARE: f32 = 4.0;
+pub(super) const SQUARE: f32 = 4.0;
 /// Words may lie so high up: over the names of the parts, where there is no note.
 const STRIP: f32 = 28.0;
 /// A name stays where it is, if another place is not nearer by so much.
@@ -150,6 +150,8 @@ pub(super) struct Others {
     held: Vec<Held>,
     stood: Vec<Stood>,
     pointer: Option<Pos2>,
+    /// Where their words were painted last.
+    pub said: Vec<Rect>,
     /// The changes that were set aside and are known.
     known: HashSet<usize>,
     /// The song before the last change.
@@ -167,12 +169,8 @@ impl Page {
     /// Over everything else that has words, and beside it.
     pub(super) fn draw_others(&mut self, painter: &Painter, view: &View) {
         let window = painter.ctx();
-        let mut keep_off: Vec<Rect> = window.graphics(|layers| {
-            let there = layers.get(painter.layer_id()).into_iter().flat_map(|layer| layer.all_entries());
-            // (words may have a ground, which is a little larger)
-            let words = there.filter(|s| matches!(s.shape, Shape::Text(_)));
-            words.map(|s| s.shape.visual_bounding_rect().expand2(vec2(6.0, 2.0))).collect()
-        });
+        let mut keep_off = painted(painter);
+        keep_off.extend(self.saying.grounds());
         keep_off.extend(self.in_hand(view).map(|form| Rect::from_points(&form.outline())));
         let now = window.input(|i| i.time);
         self.others.pointer = self.pointed.filter(|_| self.drag.is_none());
@@ -216,6 +214,16 @@ fn wish(who: &str) -> usize {
     called(who).bytes().fold(0usize, |sum, b| sum.wrapping_mul(31).wrapping_add(b as usize)) % FIRST
 }
 
+/// Where words have been painted in this frame.
+pub(super) fn painted(painter: &Painter) -> Vec<Rect> {
+    painter.ctx().graphics(|layers| {
+        let there = layers.get(painter.layer_id()).into_iter().flat_map(|layer| layer.all_entries());
+        // (they may have a ground, which is a little larger)
+        let words = there.filter(|s| matches!(s.shape, Shape::Text(_)));
+        words.map(|s| s.shape.visual_bounding_rect().expand2(vec2(6.0, 2.0))).collect()
+    })
+}
+
 impl Others {
     /// What is set aside already is nobody's news.
     pub fn new(me: &str, aside: &[Aside], hand: &Arc<Hand>, score: &Arc<Score>) -> Others {
@@ -226,6 +234,7 @@ impl Others {
             held: Vec::new(),
             stood: Vec::new(),
             pointer: None,
+            said: Vec::new(),
             known: aside.iter().map(|aside| aside.edit).collect(),
             was: (Arc::clone(hand), Arc::clone(score)),
             now: 0.0,
@@ -429,6 +438,7 @@ impl Others {
         now: f64,
     ) -> Option<Duration> {
         self.now = now;
+        self.said.clear();
         for name in &mut self.names {
             name.since.get_or_insert(now);
         }
@@ -462,6 +472,7 @@ impl Others {
             let shows = if held.would.is_some() { 1.0 } else { shows(held.since) };
             let said = goal.say(painter, &mut room, words, held.by.1.ink(), shows, held.beside);
             held.beside = said.map(|r| goal.beside(r));
+            self.said.extend(said);
         }
         for stood in &mut self.stood {
             let is_pointed = stood.seen.take().zip(self.pointer).is_some_and(|(r, at)| r.contains(at));
@@ -476,6 +487,7 @@ impl Others {
             let words = words(painter, &[(&stood.by.0, stood.by.1.ink()), (&stood.says, YOU)], 16.0 + 2.0 * view.z);
             stood.seen = goal.say(painter, &mut room, words, stood.by.1.ink(), shows(stood.since), stood.beside);
             stood.beside = stood.seen.map(|r| goal.beside(r));
+            self.said.extend(stood.seen);
         }
         for name in &mut self.names {
             let shows = shows(name.since);
@@ -495,6 +507,7 @@ impl Others {
             let words = words(painter, &[(&named(&name.who), ink), (&but, TXT_LOW)], 16.0 + 2.0 * view.z);
             let said = goal.say(painter, &mut room, words, ink, shows, name.beside);
             name.beside = said.map(|r| goal.beside(r));
+            self.said.extend(said);
         }
         if reads {
             next = next.min(0.033);
@@ -791,7 +804,7 @@ impl Goal {
 
 /// Where words may lie: the field in squares, and for each how many are taken over it
 /// and to its left.
-struct Room {
+pub(super) struct Room {
     corner: Pos2,
     cols: usize,
     rows: usize,
@@ -801,7 +814,7 @@ struct Room {
 
 impl Room {
     /// Notes and the names of the parts are in the way.
-    fn around(view: &View, score: &Score, keep_off: &[Rect]) -> Room {
+    pub fn around(view: &View, score: &Score, keep_off: &[Rect]) -> Room {
         let count = |points: f32| (points / SQUARE).floor().max(0.0) as usize;
         let (cols, rows) = (count(view.field.width()), count(view.field.height()));
         let sum = vec![0; (cols + 1) * (rows + 1)];
@@ -854,7 +867,7 @@ impl Room {
     }
 
     /// The free place of this size where `far` is least; `was`, if that is nearly as good.
-    fn nearest(&self, size: Vec2, was: Option<Pos2>, far: impl Fn(Rect) -> f32) -> Option<Rect> {
+    pub fn nearest(&self, size: Vec2, was: Option<Pos2>, far: impl Fn(Rect) -> f32) -> Option<Rect> {
         let (wide, high) = ((size.x / SQUARE).ceil() as usize, (size.y / SQUARE).ceil() as usize);
         let is_free = |col: usize, row: usize| {
             let at = |col: usize, row: usize| self.sum[row * (self.cols + 1) + col];

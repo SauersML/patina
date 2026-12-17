@@ -16,6 +16,9 @@
 // of the surface doesn't hear of it. They never begin with those two, so without words
 // Space plays as ever. The mouse does what it always does.
 //
+// What is in the hand comes first, and what is said beside it: a flag that would lie on
+// that makes way, and is back when the note is let go.
+//
 // In the text a wish is one line, `#? 17-18 less busy`, right above what it is about
 // (live/wish.rs). Whoever does it takes that line out and puts the new notes in, in one
 // change, and that is how it is known which change answered which wish.
@@ -24,11 +27,13 @@ use super::*;
 use crate::live::wish::{self, About, Wish};
 use crate::live::{called, Change};
 use crate::song::places::By;
-use eframe::egui::{Event, Id, LayerId, Margin, Order, TextEdit, UiBuilder};
+use eframe::egui::{Event, Galley, Id, LayerId, Margin, Order, TextEdit, UiBuilder, Vec2};
 
 /// The words of a wish are so large, and it takes so much room from top to bottom.
 const SIZE: f32 = 16.0;
 const ROW: f32 = 24.0;
+/// So much larger is the ground they lie on.
+const GROUND: Vec2 = vec2(6.0, -1.0);
 /// So wide a flag may be, even if its bars are narrower.
 const WIDE: f32 = 260.0;
 /// And so much of its words is there in any case.
@@ -72,6 +77,23 @@ struct Answer {
     stands: bool,
 }
 
+/// Words, and where they stand if nothing is in their way.
+struct Words {
+    text: Arc<Galley>,
+    home: Rect,
+    /// The bars they are for.
+    ends: [f32; 2],
+    color: Color32,
+}
+
+/// How a flag has made way.
+struct Away {
+    /// So far under its own place its words are now. None: there is no room for them.
+    by: Option<f32>,
+    /// And there they were before.
+    left: Vec<f32>,
+}
+
 /// A press along the upper edge.
 struct Along {
     from: Pos2,
@@ -94,12 +116,19 @@ pub(super) struct Say {
     /// Where the flags were painted, and the words that are being typed.
     seen: Vec<(Rect, usize)>,
     typed: Option<Rect>,
+    /// Those that make way, by their `key`.
+    away: HashMap<String, Away>,
 }
 
 impl Say {
     /// The flag at this place.
     fn at(&self, at: Pos2) -> Option<usize> {
         self.seen.iter().find(|(r, _)| r.contains(at)).map(|(_, k)| *k)
+    }
+
+    /// What the flags cover.
+    pub fn grounds(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.seen.iter().map(|(r, _)| r.expand2(GROUND))
     }
 
     pub fn is_typing(&self) -> bool {
@@ -485,7 +514,10 @@ impl Page {
             painter.rect_filled(bars, CornerRadius::ZERO, YOU.gamma_multiply(0.07));
             painter.hline(from..=to, view.edge(), Stroke::new(2.0_f32, YOU));
         }
-        let mut seen: Vec<(Rect, usize)> = Vec::new();
+        let hand = self.in_hand(view).map(|form| Rect::from_points(&form.outline()).expand(2.0));
+        let (before, mut was) = (std::mem::take(&mut self.saying.seen), std::mem::take(&mut self.saying.away));
+        let (mut seen, mut away): (Vec<(Rect, usize)>, HashMap<String, Away>) = Default::default();
+        let mut taken: Vec<Rect> = Vec::new();
         let typed = self.saying.typing.as_ref().and_then(|typing| typing.of.as_ref());
         for (k, flag) in self.saying.flags.iter().enumerate().filter(|(_, flag)| Some(&flag.key) != typed) {
             let who = match self.saying.who.get(&flag.key) {
@@ -493,14 +525,23 @@ impl Page {
                 _ => String::new(),
             };
             let words = [who.as_str(), &flag.wish.words, ""];
-            let taken: Vec<Rect> = seen.iter().map(|(r, _)| *r).collect();
-            if let Some(rect) = self.draw_words(painter, view, (flag.band.as_deref(), flag.span), words, self.color(&flag.key), &taken) {
-                seen.push((rect, k));
-            }
+            let place = (flag.band.as_deref(), flag.span);
+            let Some(words) = self.words(painter, view, place, words, self.color(&flag.key), &taken) else { continue };
+            // (the others keep their places, whether this one makes way or not)
+            taken.push(words.home);
+            let flags = before.iter().filter(|(_, i)| *i != k).chain(&seen).map(|(r, _)| r.expand2(GROUND));
+            let there: Vec<Rect> = flags.chain(self.others.said.iter().copied()).collect();
+            let way = self.make_way(painter, view, words.home, was.remove(&flag.key), hand, &there);
+            let by = way.as_ref().map_or(Some(0.0), |away| away.by);
+            seen.extend(words.draw(painter, by).map(|rect| (rect, k)));
+            away.extend(way.map(|way| (flag.key.clone(), way)));
         }
-        let taken: Vec<Rect> = seen.iter().map(|(r, _)| *r).collect();
+        taken.extend(seen.iter().map(|(r, _)| *r));
         if let Some(sent) = &self.saying.sent {
-            self.draw_words(painter, view, (sent.band.as_deref(), sent.span), ["", &sent.words, ""], YOU, &taken);
+            let place = (sent.band.as_deref(), sent.span);
+            if let Some(words) = self.words(painter, view, place, ["", &sent.words, ""], YOU, &taken) {
+                words.draw(painter, Some(0.0));
+            }
         }
         // What nobody can see: that it can be thrown back
         let done = self.pointed.filter(|_| self.saying.typing.is_none() && self.drag.is_none());
@@ -511,14 +552,61 @@ impl Page {
             let stop = if wish.ends_with(['.', '!', '?', '…']) { "" } else { "." };
             let (who, key) = (format!("{who} did {} wish: ", self.whose(answer)), format!("{stop} {BACK} undoes it."));
             let words = [who.as_str(), wish, &key];
-            self.draw_words(painter, view, (answer.flag.band.as_deref(), answer.flag.span), words, TXT_LOW, &taken);
+            let place = (answer.flag.band.as_deref(), answer.flag.span);
+            if let Some(words) = self.words(painter, view, place, words, TXT_LOW, &taken) {
+                words.draw(painter, Some(0.0));
+            }
         }
-        self.saying.seen = seen;
+        (self.saying.seen, self.saying.away) = (seen, away);
     }
 
-    /// A flag with these words, under those that are there already. If there is no room for
-    /// all of them, the ones in the middle are cut short.
-    fn draw_words(
+    /// What becomes of a flag that stands at `home` while a note is in the `hand`: if its
+    /// words would lie on that or on any of `there`, they go to the nearest free place at
+    /// their bars, and stay. They never go back to where they had to leave, or they would
+    /// jump to and fro with the hand. None: it stands where it always does.
+    fn make_way(
+        &self,
+        painter: &Painter,
+        view: &View,
+        home: Rect,
+        was: Option<Away>,
+        hand: Option<Rect>,
+        there: &[Rect],
+    ) -> Option<Away> {
+        let at = |by: f32| home.expand2(vec2(2.0, -1.0)).translate(vec2(0.0, by));
+        let Some(hand) = hand else {
+            // (what is said beside the note may have come to stand at its place, and one still reads it)
+            return was.filter(|away| away.by.is_some() && self.others.said.iter().any(|r| lies_on(*r, at(0.0))));
+        };
+        let is_free = |r: Rect| !lies_on(hand, r) && there.iter().all(|other| !lies_on(*other, r));
+        if was.is_none() && is_free(at(0.0)) {
+            return None;
+        }
+        let mut away = was.unwrap_or(Away { by: Some(0.0), left: Vec::new() });
+        let Some(by) = away.by.filter(|by| !is_free(at(*by))) else { return Some(away) };
+        away.left.push(by);
+
+        let mut keep_off = others::painted(painter);
+        keep_off.extend(there.iter().copied().chain([hand]).chain(self.saying.typed));
+        let (room, ground) = (others::Room::around(view, &self.score, &keep_off), home.expand2(GROUND));
+        let far = |r: Rect| {
+            let by = r.top() - ground.top();
+            // (further away they would be on another track)
+            let own = (r.left() - ground.left()).abs() < others::SQUARE && (-0.5 * view.lane..view.lane - ROW).contains(&by);
+            if !own || away.left.iter().any(|left| (left - by).abs() < ROW) {
+                return f32::INFINITY;
+            }
+            // (close to the note only if there is no other place: it would soon be there)
+            by.abs() + if lies_on(hand.expand2(vec2(0.0, ROW)), r) { view.lane } else { 0.0 }
+        };
+        let place = room.nearest(ground.size(), None, far).filter(|r| far(*r).is_finite());
+        away.by = place.map(|r| r.top() - ground.top());
+        Some(away)
+    }
+
+    /// These words at their bars, under those that are there already. If there is no room for
+    /// all of them, the ones in the middle are cut short. None: out of sight.
+    fn words(
         &self,
         painter: &Painter,
         view: &View,
@@ -526,7 +614,7 @@ impl Page {
         [front, words, back]: [&str; 3],
         color: Color32,
         taken: &[Rect],
-    ) -> Option<Rect> {
+    ) -> Option<Words> {
         let (left, mut y, ends) = self.stands(view, band, span)?;
         let (font, right) = (FontId::proportional(SIZE), view.field.right() - 8.0);
         let long = |text: &str| painter.fonts(|fonts| text.chars().map(|c| fonts.glyph_width(&font, c)).sum::<f32>());
@@ -547,12 +635,30 @@ impl Page {
         while taken.iter().any(|r| r.expand2(vec2(8.0, -1.0)).intersects(place(y))) {
             y += ROW;
         }
-        let rect = place(y);
-        painter.rect_filled(rect.expand2(vec2(6.0, -1.0)), CornerRadius::same(5), Color32::from_black_alpha(130));
-        pole(painter, rect, ends, color);
-        painter.galley(pos2(left, rect.center().y - 0.5 * text.size().y), text, color);
+        let home = place(y);
+        Some(Words { text, home, ends, color })
+    }
+}
+
+impl Words {
+    /// As a flag, so far under their own place. Without a place for them only the bars are
+    /// marked.
+    fn draw(&self, painter: &Painter, by: Option<f32>) -> Option<Rect> {
+        let rect = self.home.translate(vec2(0.0, by.unwrap_or(0.0)));
+        if by.is_some() {
+            painter.rect_filled(rect.expand2(GROUND), CornerRadius::same(5), Color32::from_black_alpha(130));
+        }
+        pole(painter, rect, self.ends, self.color);
+        by?;
+        let at = pos2(rect.left(), rect.center().y - 0.5 * self.text.size().y);
+        painter.galley(at, Arc::clone(&self.text), self.color);
         Some(rect)
     }
+}
+
+/// Does one of them cover some of the other?
+fn lies_on(a: Rect, b: Rect) -> bool {
+    a.intersect(b).is_positive()
 }
 
 /// The bars a flag is for, and its pole.
@@ -927,5 +1033,98 @@ mod tests {
             let flag = &page.saying.flags[0];
             assert_eq!((flag.band.as_deref(), flag.span), (track, span), "{line} above {above}");
         }
+    }
+
+    /// Where these words are painted, if they are.
+    fn painted(player: &mut Player, words: &str) -> Option<Rect> {
+        let output = player.frame(vec![]);
+        output.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text().contains(words) => Some(s.shape.visual_bounding_rect()),
+            _ => None,
+        })
+    }
+
+    fn in_hand(player: &Player) -> Rect {
+        Rect::from_points(&player.page.in_hand(&player.view()).expect("nothing is in the hand").outline())
+    }
+
+    /// A wish at the bar, a note that is pulled there, and a sentence beside it: each can be
+    /// read all the time. The wish makes way, doesn't go to and fro with the hand, and is
+    /// where it was when the note is let go.
+    #[test]
+    fn a_wish_makes_way_for_the_note_in_the_hand() {
+        let wish = "only the first note higher";
+        let wished = with("A4:4", &format!("#? 5 {wish}"));
+        let file = File::new("way", &wished);
+        let mut player = Player::new(&file);
+        let at = player.note(16.0, 69.0).center();
+        let down = player.up(-2.0);
+        player.take(at, down);
+        file.write(&wished.replace("A4:4", "B4:4"));
+        player.look();
+        player.button(at + down, false);
+
+        let says = "The file was first. Enter puts yours there.";
+        let at = player.note(16.0, 71.0).center();
+        let home = painted(&mut player, wish).expect("no wish");
+        assert!(painted(&mut player, says).is_some());
+        player.take(at, vec2(0.0, 0.0));
+        assert_eq!(painted(&mut player, wish), Some(home), "nothing is in its way yet");
+        let mut places = vec![home];
+        for part in [0.3, 0.6, 0.8, 1.0, 1.1, 0.9, 1.0, 1.2, 0.5, 1.0, 1.4, 0.0, 1.0, 0.2, 1.3, 0.7] {
+            let up = vec2(0.0, part * (home.center().y - at.y));
+            // (also in the first frame in which it is there)
+            let output = player.frame(vec![Event::PointerMoved(at + up)]);
+            let is = |s: &&egui::epaint::ClippedShape, words: &str| matches!(&s.shape, Shape::Text(t) if t.galley.text().contains(words));
+            let find = |words: &str| output.shapes.iter().find(|s| is(s, words)).map(|s| s.shape.visual_bounding_rect());
+            let (note, wish) = (in_hand(&player), find(wish).expect("the wish is gone"));
+            let says = find(says).expect("the sentence is gone");
+            for (a, b) in [(note, wish), (note, says), (wish, says)] {
+                assert!(!lies_on(a, b), "{a:?} lies on {b:?} at {part}: note {note:?}, wish {wish:?}, sentence {says:?}");
+            }
+            if part == 1.0 {
+                assert!(lies_on(note, home), "the note never came to where the wish stood");
+            }
+            assert!((wish.left() - home.left()).abs() < 0.5, "it went to another bar");
+            if places.last() != Some(&wish) {
+                assert!(!places.contains(&wish), "it goes to and fro: {places:?}, and now {wish:?}");
+                places.push(wish);
+            }
+        }
+        assert!((2..=4).contains(&places.len()), "{places:?}");
+        player.press(Modifiers::NONE, Key::Escape);
+        player.button(at, false);
+        assert_eq!(painted(&mut player, wish), Some(home));
+    }
+
+    /// Where all is full of notes there is no other place: the words are gone as long as the
+    /// note is in the hand, and what marks their bars stays.
+    #[test]
+    fn a_wish_without_room_keeps_its_mark() {
+        let low = "[C2 E2 G2 B2 D3 F3 A3 C4 E4 G4 B4 D5 F5 A5 D6]:4";
+        let text = format!("bpm 120\ntrack low\n#? 1 warm\n{low}\ntrack high\n{}\n", low.replace("D6", "C6"));
+        let file = File::new("full", &text);
+        let mut player = Player::new(&file);
+        let note = player.note(0.0, 86.0);
+        let home = painted(&mut player, "warm").expect("no wish");
+        let marks = |player: &mut Player| -> Vec<[Pos2; 2]> {
+            let (view, output) = (player.view(), player.frame(vec![]));
+            let is_it = |ends: &[Pos2; 2]| ends[0].x == view.x(0.0) && ends[1].x == view.x(4.0) && ends[0].y == ends[1].y;
+            let lines = output.shapes.iter().filter_map(|s| match s.shape {
+                Shape::LineSegment { points, .. } => Some(points),
+                _ => None,
+            });
+            lines.filter(is_it).collect()
+        };
+        let mark = marks(&mut player);
+        assert_eq!(mark.len(), 1);
+        let at = pos2(note.right() - 0.3 * note.width(), note.center().y);
+        player.take(at, vec2(0.0, 0.0));
+        player.frame(vec![Event::PointerMoved(at + vec2(0.0, home.center().y - at.y))]);
+        assert!(lies_on(in_hand(&player), home));
+        assert_eq!((painted(&mut player, "warm"), marks(&mut player)), (None, mark.clone()));
+        player.press(Modifiers::NONE, Key::Escape);
+        player.button(at, false);
+        assert_eq!((painted(&mut player, "warm"), marks(&mut player)), (Some(home), mark));
     }
 }
