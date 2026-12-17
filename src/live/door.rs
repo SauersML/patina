@@ -184,6 +184,7 @@ fn ends(stream: Stream, keeper: Option<&Arc<Post>>) -> io::Result<(Ear, Mouth)> 
 
 impl Read for Ear {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        socket::wait(&self.from)?;
         self.from.read(into)
     }
 }
@@ -362,6 +363,10 @@ mod socket {
     pub fn connect(path: &Path) -> io::Result<Stream> {
         Stream::connect(path)
     }
+
+    pub fn wait(_: &Stream) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Windows has the same sockets, but Rust doesn't offer them there yet. Once
@@ -436,6 +441,19 @@ mod socket {
         let raw = listener.0.as_raw_socket() as SOCKET;
         // SAFETY: the socket is open, and who it is may stay unsaid
         Ok(owned(unsafe { ws::accept(raw, std::ptr::null_mut(), std::ptr::null_mut()) })?.into())
+    }
+
+    /// Until there is something to read, or nothing more comes. Now and then that wakes
+    /// nobody who waits for it already, so this asks again.
+    pub fn wait(stream: &Stream) -> io::Result<()> {
+        let mut ask = ws::WSAPOLLFD { fd: stream.as_raw_socket() as SOCKET, events: ws::POLLRDNORM, revents: 0 };
+        loop {
+            // SAFETY: it's one, and the socket is open
+            match unsafe { ws::WSAPoll(&mut ask, 1, 500) } {
+                0 => {}
+                n => return checked(n.min(0)),
+            }
+        }
     }
 
     pub fn connect(path: &Path) -> io::Result<Stream> {
