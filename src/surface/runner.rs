@@ -261,7 +261,7 @@ impl Legs {
             changes: Vec::new(),
             aside: Vec::new(),
             here: news.here,
-            broken: broken.or(news.trouble.map(|why| sentence(&why))),
+            broken: broken.or(news.trouble.or(news.left).map(|why| sentence(&why))),
             torn: None,
             said: None,
             stays: None,

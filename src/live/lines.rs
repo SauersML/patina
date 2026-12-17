@@ -17,7 +17,7 @@ fn is_name(who: &str) -> bool {
 }
 
 /// FNV-1a, to tell two songs apart.
-pub(super) fn hash(bytes: &[u8]) -> u64 {
+pub fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
 }
 

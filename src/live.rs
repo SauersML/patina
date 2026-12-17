@@ -49,6 +49,8 @@ mod sheet;
 pub mod wish;
 mod words;
 
+pub use lines::hash;
+
 use crate::hand::Splice;
 use page::{Chars, Edit, Fate, Old, Page, Piece, What, Why};
 use past::Past;
@@ -451,17 +453,44 @@ impl Song {
         Ok(made)
     }
 
-    /// The same for what somebody wrote in the file just before it was given the
-    /// text it has now. They can't have read that one. But whoever writes there next
-    /// has, and doesn't know of this yet.
-    pub fn outside_before(&mut self, file: &str) -> Result<Option<usize>, Refused> {
+    /// The same for what somebody wrote where the file stood before it was given the
+    /// text it has now. This is the `hash` of what had been read there: they can't have
+    /// read a later one. But whoever writes in the file next has, and doesn't know of
+    /// this yet. Whoever had the file before us may have heard it already; then it does
+    /// nothing.
+    pub fn outside_before(&mut self, file: &str, stood: u64) -> Result<Option<usize>, Refused> {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
         }
-        let now = self.past.pop();
-        let made = self.found(file);
-        now.into_iter().for_each(|(knew, text)| self.past.add(knew, &text));
+        let (mut later, mut now) = (self.past.after(stood), None);
+        if later.is_none() {
+            let lately = self.recalled();
+            now = Some(std::mem::replace(&mut self.past, lately));
+            later = self.past.after(stood);
+        }
+        let made = if later.is_none() || self.has_heard(file) { Ok(None) } else { self.found(file) };
+        match now {
+            Some(now) => self.past = now,
+            None => later.into_iter().flatten().for_each(|(knew, text)| self.past.add(knew, &text)),
+        }
         made
+    }
+
+    /// Does the song remember the text with this `hash`? Without it nobody can tell
+    /// what somebody has changed who had read that one.
+    pub fn remembers(&self, stood: u64) -> bool {
+        self.past.has(stood) || self.recalled().has(stood)
+    }
+
+    /// Is this the text that was added to the past last, with one single edit since?
+    fn has_heard(&self, file: &str) -> bool {
+        let Some((version, also)) = self.past.last() else { return false };
+        (*version..self.version()).filter(|edit| !also.contains(edit)).any(|edit| {
+            let mut also = also.clone();
+            also.push(edit);
+            also.sort();
+            self.page_in(*version, &also).text(&self.edits) == file
+        })
     }
 
     fn found(&mut self, file: &str) -> Result<Option<usize>, Refused> {
@@ -506,18 +535,19 @@ impl Song {
     }
 
     /// Whoever has the file open may have any of these.
-    fn recall(&mut self) {
-        self.past = Past::default();
+    fn recalled(&self) -> Past {
+        let mut past = Past::default();
         for version in self.lately() {
             let text = self.page_in(version, &[]).text(&self.edits);
-            self.past.add((version, Vec::new()), &text);
+            past.add((version, Vec::new()), &text);
         }
+        past
     }
 
     /// The file says this, as the song did a while ago. (`unsaved` has something to
     /// write then.)
     pub fn is_behind(&mut self, file: &str) {
-        self.recall();
+        self.past = self.recalled();
         // (whoever writes there next has read this last, and nothing later)
         if let Some((knew, _)) = self.past.closest(file).filter(|(_, text)| text == file) {
             self.past.add(knew, file);
@@ -529,7 +559,7 @@ impl Song {
     /// never said this: `outside` will compare it with what the song said lately.
     /// False: it's another song.
     pub fn adopt(&mut self, file: &str) -> bool {
-        self.recall();
+        self.past = self.recalled();
         let ours = self.past.closest(file).is_some();
         self.file.clear();
         ours

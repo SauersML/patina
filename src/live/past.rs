@@ -5,6 +5,7 @@
 // texts as long as the longest song Patina has, and for many more of others.
 // To compare them all with a file is then a matter of counting.
 
+use super::lines::hash;
 use super::{wish, words};
 use std::collections::HashMap;
 
@@ -48,11 +49,22 @@ impl Past {
         }
     }
 
-    /// Take out what was added last.
-    pub fn pop(&mut self) -> Option<(Knew, String)> {
-        let (knew, text) = self.texts.pop()?;
-        self.bytes -= 4 * text.len();
-        Some((knew, self.text(&text)))
+    pub fn last(&self) -> Option<&Knew> {
+        self.texts.last().map(|(knew, _)| knew)
+    }
+
+    pub fn has(&self, stood: u64) -> bool {
+        self.texts.iter().any(|(_, text)| hash(self.text(text).as_bytes()) == stood)
+    }
+
+    /// Take out all that was added after the text with this hash. None: there is no
+    /// such text.
+    pub fn after(&mut self, stood: u64) -> Option<Vec<(Knew, String)>> {
+        let is_it = |(_, text): &(Knew, Vec<u32>)| hash(self.text(text).as_bytes()) == stood;
+        let at = self.texts.iter().rposition(is_it)?;
+        let later = self.texts.split_off(at + 1);
+        self.bytes -= later.iter().map(|(_, text)| 4 * text.len()).sum::<usize>();
+        Some(later.into_iter().map(|(knew, text)| (knew, self.text(&text))).collect())
     }
 
     fn text(&self, lines: &[u32]) -> String {

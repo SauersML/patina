@@ -206,6 +206,7 @@ struct Told<'a> {
     aside: BTreeSet<usize>,
     broken: Option<String>,
     trouble: Option<String>,
+    left: Option<String>,
     stale: usize,
     /// The song as it could be read last, to see whether all that everybody wrote
     /// can be read together.
@@ -226,6 +227,7 @@ impl<'a> Told<'a> {
             aside: news.aside.iter().map(|aside| aside.edit).collect(),
             broken: None,
             trouble: None,
+            left: None,
             stale: news.stale,
             hand: None,
             unread: None,
@@ -314,6 +316,10 @@ impl<'a> Told<'a> {
             let better = || "that is all right again".to_string();
             say.push(news.trouble.clone().unwrap_or_else(better));
             self.trouble = news.trouble;
+        }
+        if news.left != self.left {
+            say.extend(news.left.clone());
+            self.left = news.left;
         }
         let read = match &self.hand {
             Some(hand) => hand.again(text),
@@ -462,6 +468,7 @@ mod tests {
             here: here.iter().map(|who| who.to_string()).collect(),
             broken: None,
             trouble: None,
+            left: None,
             stale: 0,
         }
     }
