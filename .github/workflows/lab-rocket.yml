@@ -1,0 +1,55 @@
+name: lab rocket
+on:
+  push:
+    branches: [lab/render-rocket-late]
+concurrency:
+  group: lab-render-rocket-late
+  cancel-in-progress: true
+permissions: { contents: read }
+env:
+  CARGO_TERM_COLOR: never
+  PYTHONUTF8: 1
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults: { run: { shell: pwsh } }
+    steps:
+      # (this tree is main, lacquer's icon and the trials)
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: patina.exe, with the icon that build.rs puts in
+        id: build
+        run: |
+          mkdir out, shown > $null
+          python -m pip install --quiet pillow psutil numpy sounddevice
+          cargo build --locked --profile fast --bin patina 2>&1 | Select-Object -Last 8
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item target/fast/patina.exe shown/patina.exe
+          Get-FileHash shown/patina.exe | Format-Table Hash, Path
+          Get-ChildItem target/fast/build -Recurse -Filter patina.res | Format-Table Length, Name
+      - name: Explorer, at 100 and 150 %
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 6
+        run: |
+          foreach ($scale in 100, 150) {
+            python lab/scale.py $scale
+            powershell -NoProfile -ExecutionPolicy Bypass -File lab/icon.ps1 shown out at$scale
+            if ($LASTEXITCODE) { exit 1 }
+          }
+      - uses: LABSN/sound-ci-helpers@8d23f568d34e481a2ce2bc94445795476d29b53a # v1
+      - name: it still starts, with its icon in the taskbar and the window's corner
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 6
+        run: |
+          python lab/scale.py 125
+          python lab/small.py shown/patina.exe 1920 1080 icon-at125 125
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.build.outcome == 'success'
+        with: { name: icon, path: out }
+      - name: the plug-ins' library links without it
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          cargo build --locked --profile fast --lib 2>&1 | Select-Object -Last 8
+          exit $LASTEXITCODE
