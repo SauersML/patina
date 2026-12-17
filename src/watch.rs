@@ -355,7 +355,8 @@ impl Line {
         }
     }
     pub(crate) fn say_became(&self, answer: Result<(), String>) {
-        self.0.asked.lock().answer = Some(answer);
+        let mut asked = self.0.asked.lock();
+        (asked.place, asked.answer) = (Place::Here, Some(answer));
     }
 }
 
