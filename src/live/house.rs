@@ -794,9 +794,14 @@ impl Host {
     /// What was just written in the file still counts, and the others hear
     /// everything before we go.
     fn leave(mut self) {
-        let since = Instant::now();
+        let mut since = Instant::now();
         let mut looks = 0;
         loop {
+            // (what stands in no file any more has to come in, however slow the disk
+            // is, and then it has as long to be written)
+            if self.late.is_some() || matches!(&self.paper, Paper::Open(sheet) if sheet.has_before()) {
+                since = Instant::now();
+            }
             let unclear = match &self.paper {
                 Paper::Open(sheet) => {
                     let room = self.inner.room.lock();

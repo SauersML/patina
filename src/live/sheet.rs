@@ -86,6 +86,11 @@ impl Sheet {
         self.moved || self.was.is_some()
     }
 
+    /// Is there something that stood there before, and `look` hasn't said it yet?
+    pub fn has_before(&self) -> bool {
+        self.was.is_some()
+    }
+
     /// What somebody has written, once two looks in a row find the same file. And
     /// whether that was before what the file says now.
     pub fn look(&mut self) -> Option<(Result<String, String>, bool)> {
