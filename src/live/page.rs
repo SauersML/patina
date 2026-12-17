@@ -265,6 +265,31 @@ impl Page {
         self.runs.iter().filter(|r| r.stands()).map(|r| &edits[r.by].brings[r.from..r.to]).collect()
     }
 
+    /// The edit that changes this page's text so, and what it brings.
+    pub fn edit(&self, text: &str, changes: Vec<words::Change>) -> (What, String) {
+        let mut brings = String::new();
+        let mut pieces = Vec::new();
+        for (range, new) in changes {
+            let old = self.old(text, range);
+            let from = brings.len();
+            brings.push_str(&new);
+            pieces.push(Piece { old, new: from..brings.len() });
+        }
+        (What::Pieces(pieces), brings)
+    }
+
+    /// What a change of this part of the text replaces, or what it comes between.
+    pub fn old(&self, text: &str, range: Range<usize>) -> Old {
+        let part = |range: Range<usize>| self.standing(range).into_iter().map(|(_, chars)| chars);
+        if !range.is_empty() {
+            return Old::These(part(range).collect());
+        }
+        let at = range.start;
+        let left = text[..at].chars().next_back().map_or(0, char::len_utf8);
+        let right = text[at..].chars().next().map_or(0, char::len_utf8);
+        Old::Between(part(at - left..at).next(), part(at..at + right).next())
+    }
+
     /// What stands in this part of the text, and who brought it.
     pub fn standing(&self, range: Range<usize>) -> Vec<(usize, Chars)> {
         let mut at = 0;
