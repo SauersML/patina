@@ -550,6 +550,8 @@ impl SynthUI {
     /// The window closes: see to it that no edit is lost, whichever tab is
     /// open.
     pub fn leave(&mut self) {
+        // (with the page what the hand did last gets into the song and its file)
+        self.surface = None;
         if let Some(Err(e)) = self.tuner.as_mut().map(|page| page.leave()) {
             eprintln!("the tuner's unsaved edits: {e}");
         }

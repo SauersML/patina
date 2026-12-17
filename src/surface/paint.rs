@@ -51,6 +51,21 @@ const CLOSER: f64 = 4.0;
 /// A drum is a little thicker than a note.
 const DRUM: f32 = 1.35;
 
+/// The song that the sizes are for: so many beats, so many lanes. It gets longer under
+/// somebody's hands, and what one looks at stays as large as it was until one goes closer
+/// or further away oneself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Extent {
+    pub end: f64,
+    pub lanes: usize,
+}
+
+impl Extent {
+    pub fn of(score: &Score) -> Extent {
+        Extent { end: score.end, lanes: score.bands.len().max(1) }
+    }
+}
+
 /// Where everything is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct View {
@@ -86,19 +101,18 @@ fn near(whole: f64) -> f64 {
 }
 
 impl View {
-    /// `closer` is 0 with the whole song in view. Its place comes from `rest`.
-    pub fn new(field: Rect, score: &Score, closer: f64, px: f32) -> View {
-        let whole = whole(field, score.end);
+    /// `closer` is 0 with the whole song in view. Its place comes from `go`.
+    pub fn new(field: Rect, extent: Extent, closer: f64, px: f32) -> View {
+        let whole = whole(field, extent.end);
         let z = (closer / (near(whole) / whole).ln()).clamp(0.0, 1.0) as f32;
-        let count = score.bands.len().max(1) as f32;
-        let far = ((field.height() - OVER - UNDER) / count).clamp(4.0, MOST_LANE);
+        let far = ((field.height() - OVER - UNDER) / extent.lanes as f32).clamp(4.0, MOST_LANE);
         let k = far / LANE[0];
         // Lanes are as high as the window lets them. A note grows with them only as far as
         // a beat is wide, or a short one would be thicker than long
         let fine = k.min((k * whole as f32 / FAR_BEAT).sqrt());
         // (what is large from afar isn't smaller close up)
         let between = |[a, b]: [f32; 2], k: f32| (a * k) * (b.max(a * k) / (a * k)).powf(z);
-        let mut view = View {
+        View {
             field,
             from: 0.0,
             zoom: whole * closer.exp(),
@@ -109,23 +123,27 @@ impl View {
             thick: between(THICK, k),
             note: between(NOTE, fine),
             px,
-        };
-        view.go(0.0, 0.0, score);
-        view
+        }
     }
 
-    /// Show this place, or the nearest that is in the song.
-    pub fn go(&mut self, from: f64, top: f32, score: &Score) {
+    /// Show this place, or the nearest that is in the song. A song that others have made
+    /// longer or higher may lie `loose` points from its middle.
+    pub fn go(&mut self, from: f64, top: f32, loose: f32, score: &Score) {
         let (left, right) = (-LEFT as f64 / self.zoom, score.end + RIGHT as f64 / self.zoom);
         self.from = from.min(right - self.field.width() as f64 / self.zoom).max(left);
         // From afar the song lies in the middle. Close up any note can come there, so
         // that what one goes closer to stays under the pointer
         let all = self.lane * score.bands.len().max(1) as f32;
-        let (over, under) = (self.field.top() + OVER, self.field.bottom() - UNDER);
-        let rest = 0.5 * (over + under - all + self.lane);
-        let hidden = 0.5 * (all - (under - over)).max(0.0);
-        let room = hidden.max(self.z * (0.5 * (all - self.lane) + REACH * self.lane));
+        let hidden = 0.5 * (all - (self.field.height() - OVER - UNDER)).max(0.0);
+        let room = hidden.max(self.z * (0.5 * (all - self.lane) + REACH * self.lane)).max(loose);
+        let rest = self.rest(score);
         self.top = top.clamp(rest - room, rest + room);
+    }
+
+    /// The upper lane's middle with the song in the middle of the window.
+    pub fn rest(&self, score: &Score) -> f32 {
+        let all = self.lane * score.bands.len().max(1) as f32;
+        0.5 * (self.field.top() + OVER + self.field.bottom() - UNDER - all + self.lane)
     }
 
     pub fn x(&self, beat: f64) -> f32 {
