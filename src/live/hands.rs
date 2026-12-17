@@ -169,3 +169,76 @@ fn who_had_the_old_file_open_takes_nothing_out_of_the_new_one() {
     own.outside(&with(SONG, "# three\n", "# editor\n")).unwrap();
     all_there(&own, &["# crow\n", "# editor\n"]);
 }
+
+/// The song's file with somebody else in the song, who changes `old` to `new` there. It's
+/// written, and the file says it.
+fn others_write(old: &str, new: &str) -> Song {
+    let (mut song, mut lark) = (Song::open("file.aaaaa", SONG).unwrap(), Song::join("lark.aaaaa"));
+    let mut way = Way::between(&mut song, &mut lark);
+    way.arrive(&mut song, &mut lark);
+    let splice = crate::hand::Splice { at: 0, old: SONG.to_string(), new: SONG.replace(old, new) };
+    lark.edit(lark.version(), &[splice]).unwrap().unwrap();
+    way.arrive(&mut song, &mut lark);
+    song.save().unwrap();
+    song
+}
+
+/// Two have nothing but the file open. One of them has read it before lark's line came,
+/// and saves after the other one, who had it.
+#[test]
+fn of_two_in_the_file_neither_takes_out_what_it_has_not_read() {
+    let mut song = others_write("# one\n", "# one\n# lark\n");
+    let read = song.text().to_string();
+    song.outside(&with(&read, "# two\n", "# first\n")).unwrap();
+    song.outside(&with(SONG, "# three\n", "# second\n")).unwrap();
+    all_there(&song, &["# lark\n", "# second\n"]);
+
+    // What came from the file can be taken out there again, whoever put it in
+    song.save().unwrap();
+    song.outside(&read).unwrap().unwrap();
+    assert_eq!(song.text(), read);
+}
+
+/// The same within one line. The second one changes the note that the first one has
+/// changed too, and lark's stays.
+#[test]
+fn of_two_in_one_line_neither_takes_back_what_it_has_not_read() {
+    let mut song = others_write("C4:1 D4", "E4:1 D4");
+    song.outside(&SONG.replace("C4:1 D4", "E4:1 F4")).unwrap().unwrap();
+    song.outside(&SONG.replace("C4:1 D4", "C4:1 A4")).unwrap().unwrap();
+    assert_eq!((song.text(), song.aside().len()), (&SONG.replace("C4:1 D4", "E4:1 A4")[..], 0));
+}
+
+/// The file is emptied, and the song comes back into it. Later whoever did that writes what
+/// they had read before lark's line came, with one line more.
+#[test]
+fn who_empties_the_file_and_writes_later_takes_nothing_out() {
+    let mut song = others_write("# one\n", "# one\n# lark\n");
+    song.ask("", false).unwrap().unwrap();
+    song.save().unwrap();
+    song.outside(&with(SONG, "# three\n", "# editor\n")).unwrap().unwrap();
+    all_there(&song, &["# lark\n", "# editor\n"]);
+}
+
+/// But whoever has read lark's line and saved something else can take it out then. That
+/// isn't an old text with the other change in it: nobody ever had one like that.
+#[test]
+fn what_was_read_can_be_taken_out_after_another_save() {
+    for more in ["# more\n", "# a few words more than lark's\n", "#\n"] {
+        for is_written in [false, true] {
+            let mut song = others_write("# one\n", "# one\n# lark\n");
+            let text = with(song.text(), "# two\n", more);
+            song.outside(&text).unwrap().unwrap();
+            if is_written {
+                song.save();
+            }
+            let without = text.replace("# lark\n", "");
+            song.outside(&without).unwrap().unwrap();
+            assert_eq!(song.text(), without, "{more:?}");
+            // And with one more change in the same save
+            let again = without.replace("# three\n", "# lark\n# three\n");
+            song.outside(&again).unwrap().unwrap();
+            assert_eq!(song.text(), again, "{more:?}");
+        }
+    }
+}

@@ -188,6 +188,12 @@ pub struct Song {
     /// What it was last changed to from outside, and what I have written there
     /// since.
     past: Past,
+    /// What stood there before that. Two who have nothing but the file are one and the same
+    /// here, so each of these knew all that has been saved there since.
+    older: Past,
+    /// The same with what has been saved since in it. None of these ever stood there: who
+    /// saves something like it has read what was saved, and has taken out something else.
+    mixed: Past,
     /// What the song's file may have known when it became mine, the oldest first.
     before: Vec<Knew>,
     /// The same for the old file that was last written in, and the `hash` of what stood
@@ -249,6 +255,8 @@ impl Song {
             text: String::new(),
             file: String::new(),
             past: Past::default(),
+            older: Past::default(),
+            mixed: Past::default(),
             before: Vec::new(),
             late: None,
             links: BTreeMap::new(),
@@ -508,7 +516,9 @@ impl Song {
         // (whoever had the file before us may have heard it already)
         if text.map_or(true, |text| text != file) {
             let now = std::mem::replace(&mut self.past, past.clone());
+            let before = (std::mem::take(&mut self.older), std::mem::take(&mut self.mixed));
             made = self.found(file);
+            (self.older, self.mixed) = before;
             let read = std::mem::replace(&mut self.past, now);
             if let (Ok(Some(_)), Some(new)) = (&made, read.last()) {
                 past.add(new.clone(), file);
@@ -597,7 +607,9 @@ impl Song {
         let version = self.version();
         let made = self.put_in(what, file.to_string(), true)?;
         if !late {
-            self.past = Past::default();
+            // (whoever goes on from what stood there before hasn't read this)
+            let before = std::mem::take(&mut self.past);
+            before.all().for_each(|(knew, text)| self.older.add(knew, &text));
             self.file = file.to_string();
         }
         // (what the file says now stays the last that somebody can have read)
@@ -630,15 +642,20 @@ impl Song {
         let now = || ((self.version(), Vec::new()), self.text.clone());
         // (what was only asked never stood in the song: it's meant now, as it is)
         let stood = |((_, also), _): &(Knew, String)| !also.last().is_some_and(|last| self.edits[*last].asks);
-        let ((version, mut also), old) = self.past.closest(file).filter(stood).unwrap_or_else(now);
+        let read = self.read_for(file).filter(stood);
+        let is_known = read.is_some();
+        let ((version, mut also), old) = read.unwrap_or_else(now);
         let made = match also.last().copied().filter(|edit| self.is_aside(*edit)) {
             Some(aside) if old == file => self.again(aside).unwrap_or(None),
             _ => self.make_it_say(file, version, &also)?,
         };
         if let Some(made) = made {
             also.push(made);
+            let knew = (version, also);
+            // (another song, and nobody goes on from what stood there before)
+            (self.older, self.mixed) = if is_known { self.older_with(made, &knew) } else { Default::default() };
             self.past = Past::default();
-            self.past.add((version, also), file);
+            self.past.add(knew, file);
         }
         Ok(made)
     }
@@ -695,6 +712,37 @@ impl Song {
         let whole = |i: usize| new.ends_with('\n') && (i == 0 || there.as_bytes()[i - 1] == b'\n');
         let (i, _) = there.match_indices(new).find(|(i, _)| there == new || whole(*i))?;
         Some(from + i..from + i + new.len())
+    }
+
+    /// The text from which somebody has made this: the closest that has stood in the file.
+    /// Only if one that never did is closer, they had read the last save.
+    fn read_for(&self, file: &str) -> Option<(Knew, String)> {
+        let mut stood = Past::default();
+        self.older.all().chain(self.past.all()).for_each(|(knew, text)| stood.add(knew, &text));
+        let best = stood.closest(file)?;
+        let Some((knew, text)) = self.mixed.closest(file) else { return Some(best) };
+        // (of two that are as close it takes the last)
+        let mut both = Past::default();
+        both.add(knew, &text);
+        both.add(best.0, &best.1);
+        both.closest(file)
+    }
+
+    /// What is `older` once this edit was made in the file, and what is `mixed`: whoever
+    /// saves something like that knew what the file says now.
+    fn older_with(&self, made: usize, now: &Knew) -> (Past, Past) {
+        let (mut older, mut mixed) = (Past::default(), Past::default());
+        let all: Vec<_> = self.older.all().chain(self.past.all()).collect();
+        for ((version, mut also), text) in all.into_iter().rev().take(LATELY).rev() {
+            // (what was only asked never stood in the song)
+            if !self.lately().contains(&version) || also.iter().any(|edit| self.edits[*edit].asks) {
+                continue;
+            }
+            also.push(made);
+            mixed.add(now.clone(), &self.page_in(version, &also).text(&self.edits));
+            older.add((version, also), &text);
+        }
+        (older, mixed)
     }
 
     /// The versions that are quick to go back to.
