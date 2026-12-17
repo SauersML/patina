@@ -1,0 +1,117 @@
+name: editors
+
+# Does a save arrive if Patina has put a new file in the song's place while an editor had
+# it open? Real editors, driven by their keys (scripts/editors/try.py), with this branch's
+# Patina. A push starts it: to lab/editors on Linux, to lab/editors-desk on a
+# Mac and on Windows.
+on:
+  push:
+    branches: [lab/editors, lab/editors-desk]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: editors-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  try:
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(github.ref_name == 'lab/editors'
+          && '[{"system":"Linux","os":"ubuntu-24.04","editors":"vim nano emacs code"}]'
+          || '[{"system":"Mac","os":"macos-15","editors":"code textedit"},
+          {"system":"Windows","os":"windows-latest","editors":"code notepad"}]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 110
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      CODE_CACHE: ${{ github.workspace }}/../code-cache
+      PYTHONUTF8: "1"
+      END: ${{ startsWith(matrix.os, 'windows') && '.exe' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The editors, and what is needed to watch them (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            libasound2-dev vim nano emacs-nox tmux strace inotify-tools xvfb
+      - name: What is needed to watch them (Windows)
+        if: runner.os == 'Windows'
+        run: python -m pip install -q pywinauto watchdog psutil
+      - name: VS Code's keys
+        working-directory: scripts/editors
+        run: npm install --no-save --no-package-lock --no-audit --no-fund playwright-core @vscode/test-electron
+      - name: Build this branch's Patina
+        id: build
+        run: |
+          mkdir -p out built
+          cargo build --bin patina
+          cp "target/debug/patina$END" built/
+      - name: Keep the Mac's program
+        if: runner.os == 'macOS'
+        run: tar czf patina-mac.tgz -C built patina && ls -lh patina-mac.tgz
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: patina-mac
+          path: patina-mac.tgz
+      # On a Mac and on Windows an editor needs the window in front for itself: one after
+      # the other, and each result is kept as soon as it is there.
+      - name: Try VS Code
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os != 'Linux' }}
+        timeout-minutes: 45
+        env:
+          EDITOR_NAME: ${{ 'code' }}
+        run: |
+          python=python3; if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          $python -u scripts/editors/try.py "base=built/patina$END" "out/$EDITOR_NAME" "$EDITOR_NAME"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        with:
+          name: editors-${{ matrix.system }}-code
+          path: out/code
+      - name: Try TextEdit or Notepad
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os != 'Linux' }}
+        timeout-minutes: 45
+        env:
+          EDITOR_NAME: ${{ runner.os == 'macOS' && 'textedit' || 'notepad' }}
+        run: |
+          python=python3; if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          $python -u scripts/editors/try.py "base=built/patina$END" "out/$EDITOR_NAME" "$EDITOR_NAME"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        with:
+          name: editors-${{ matrix.system }}-own
+          path: |
+            out/textedit
+            out/notepad
+      - name: Try them (Linux, all at the same time)
+        if: runner.os == 'Linux'
+        env:
+          EDITORS: ${{ matrix.editors }}
+        run: |
+          versions=base=built/patina
+          bad=0; all=
+          for e in $EDITORS; do
+            before=; if [ $e = code ]; then before="xvfb-run -a"; fi
+            $before python3 -u scripts/editors/try.py $versions out $e > out/$e.log 2>&1 &
+            all="$all $!"
+          done
+          for one in $all; do wait $one || bad=1; done
+          for e in $EDITORS; do echo "==== $e"; cat out/$e.log; done
+          exit $bad
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Linux'
+        with:
+          name: editors-${{ matrix.system }}
+          path: out
