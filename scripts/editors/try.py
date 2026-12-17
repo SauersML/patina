@@ -475,6 +475,7 @@ def alone(name, make):
     song = fresh(f"{name}-alone")
     editor, trace = make(), OUT / f"{name}.strace"
     told = watcher(song.parent)
+    ours = lambda call: str(song.parent) in call or "x.song" in call or '"4913"' in call
     row = {"editor": name, "system": SYSTEM, "case": "alone"}
     try:
         row["version"] = editor.version()
@@ -492,7 +493,7 @@ def alone(name, make):
             row[f"steps_{n}"] = steps(told, since, song.parent)
             if trace.exists():
                 calls = [re.sub(r"^\d+ +\d+\.\d+ ", "", c) for c in trace.read_text(errors="replace")[at:].splitlines()]
-                row[f"calls_{n}"] = [c for c in calls if str(song.parent) in c and ".swp" not in c][:40]
+                row[f"calls_{n}"] = [c for c in calls if ours(c) and ".swp" not in c][:40]
         row["version"] = editor.version()
         row["left_behind"] = sorted(f.name for f in song.parent.iterdir())
     except Exception as e:
@@ -506,7 +507,7 @@ def alone(name, make):
             pass
         run("sudo", "-n", "kill", str(told.child.pid)) if SYSTEM == "Mac" else told.child.kill()
     if trace.exists():
-        trace.write_text("\n".join(c for c in trace.read_text(errors="replace").splitlines() if str(song.parent) in c))
+        trace.write_text("\n".join(c for c in trace.read_text(errors="replace").splitlines() if ours(c)))
     return row
 
 
