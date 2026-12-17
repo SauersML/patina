@@ -62,9 +62,10 @@ impl Face {
     pub fn of(block: &Block, text: &str, warnings: Vec<String>) -> Self {
         let synth = block.synth();
         let start: Vec<f32> = synth.knobs.iter().map(|k| k.value).collect();
-        // the lines of comment the file begins with
-        let about = text.lines().map_while(|l| l.trim().strip_prefix('#'));
-        let about = about.map(str::trim).collect::<Vec<_>>().join(" ");
+        // the lines of comment the file begins with, without those for the shelf
+        let about = text.lines().map_while(|l| l.trim().strip_prefix('#')).map(str::trim);
+        let about = about.filter(|l| !l.is_empty() && crate::patches::label(l).is_none());
+        let about = about.collect::<Vec<_>>().join(" ");
         Self { knobs: synth.knobs.clone(), hand: start.clone(), at: start, name: synth.name.clone(), about, warnings }
     }
 
@@ -172,7 +173,7 @@ fn reading(v: f32, power: i8) -> String {
 mod tests {
     use super::*;
 
-    const TONE: &str = "# A tone.\n# It gets loud.\nsynth tone\n  loud = 0.25 0..1   # the way\n  cut = 800hz 100..5000\n  \
+    const TONE: &str = "# A tone.\n# tags: lead plain\n#\n# It gets loud.\nsynth tone\n  loud = 0.25 0..1   # the way\n  cut = 800hz 100..5000\n  \
                         out = saw(pitch)*loud | lowpass(cut)\n  release = 20ms\n";
 
     struct Table {

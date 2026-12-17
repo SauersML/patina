@@ -46,6 +46,13 @@ pub struct Card<'a> {
     pub cards: usize,
 }
 
+/// A line of the opening comment that is for the list and not for a reader,
+/// `tags: pluck soft`: its word and what follows.
+pub fn label(line: &str) -> Option<(&str, &str)> {
+    let (word, rest) = line.split_once(": ")?;
+    ["for", "tags", "keys", "wheel", "play"].contains(&word).then(|| (word, rest.trim()))
+}
+
 /// A patch's card, or None for a patch without tags. One without a phrase
 /// has a card (a menu wants its family) but isn't in the library.
 pub fn card<'a>(name: &'a str, text: &'a str) -> Option<Card<'a>> {
@@ -53,7 +60,7 @@ pub fn card<'a>(name: &'a str, text: &'a str) -> Option<Card<'a>> {
     let mut about = Vec::new();
     let mut introducing = true;
     for line in text.lines().map_while(|l| l.strip_prefix('#')).map(str::trim) {
-        match line.split_once(": ").map(|(k, v)| (k, v.trim())) {
+        match label(line) {
             Some(("for", v)) => card.purpose = v,
             Some(("tags", v)) => card.tags = v.split_whitespace().collect(),
             Some(("keys", v)) => {
