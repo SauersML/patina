@@ -4629,6 +4629,11 @@ impl VoiceManager {
         self.vox.speak(phones, boundary, note, velocity);
     }
 
+    /// The syllable after it starts `seconds` from now.
+    pub fn vox_next_in(&mut self, seconds: f32) {
+        self.vox.next_syllable_in(seconds);
+    }
+
     /// Load a recorded modulator (any voice) for the vocoder.
     pub fn set_vox_wav(&mut self, samples: &[f32], source_rate: u32) {
         self.vox.set_wav(samples, source_rate);

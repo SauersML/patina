@@ -607,7 +607,8 @@ fn vox_tracks_sing() {
                 syl,
                 note,
                 velocity,
-            } => Some((e.time, &syl.phones, *note, *velocity)),
+                next,
+            } => Some((e.time, &syl.phones, *note, *velocity, *next)),
             _ => None,
         })
         .collect();
@@ -617,6 +618,8 @@ fn vox_tracks_sing() {
         "the onset approaches the chord's lowest note (A2)"
     );
     assert!((lyrics[0].3 - 0.9).abs() < 1e-6);
+    assert!((lyrics[0].4 as f64 - (lyrics[1].0 - lyrics[0].0)).abs() < 1e-6, "when the second word is due");
+    assert_eq!(lyrics[1].4, f32::INFINITY);
     assert_eq!(lyrics[0].1[0].ph, Phoneme::HH);
     assert_eq!(lyrics[0].1[1].ph, Phoneme::EH);
     // per-phoneme overrides survive the trip
