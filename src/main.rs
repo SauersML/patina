@@ -633,12 +633,13 @@ fn show_in_a_box(text: &str) {
 }
 
 /// A song starts from the settings its render starts from, so the window leaves
-/// them alone. Without one, Patina comes on in Init.
-fn window(vm: Arc<Mutex<VoiceManager>>, song: bool) -> SynthUI {
-    if song {
-        SynthUI::over_a_song(vm)
-    } else {
-        SynthUI::new(vm)
+/// them alone. Another program (`--osc`) starts from Init. Only a window that is
+/// opened with neither comes on in a sound of its own.
+fn window(vm: Arc<Mutex<VoiceManager>>, song: bool, osc: bool) -> SynthUI {
+    match (song, osc) {
+        (true, _) => SynthUI::over_a_song(vm),
+        (false, true) => SynthUI::for_a_program(vm),
+        (false, false) => SynthUI::new(vm),
     }
 }
 
@@ -673,7 +674,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         sound.explain(e);
     }
 
-    let mut ui = window(voice_manager, sound.song.is_some());
+    let mut ui = window(voice_manager, sound.song.is_some(), sound.osc.is_some());
     ui.remember_in(patina::settings::file());
     ui.set_sound_missing(sound.stream.is_none());
     if let Some(page) = tuner {
@@ -1393,7 +1394,7 @@ mod tests {
             player.cue().store(true, Ordering::Relaxed);
             let mut deck = (player, None);
             let vm = Arc::new(Mutex::new(vm));
-            let _ui = window(Arc::clone(&vm), true);
+            let _ui = window(Arc::clone(&vm), true, false);
             let (mut speaker, bell) = (booth::open(48_000.0, Arc::default()).1, Doorbell::default());
             let (mut seen, mut heard) = (None, vec![0.0f32; 2 * 48_000 * 2]);
             for block in heard.chunks_mut(2 * 480) {
@@ -1569,6 +1570,87 @@ mod tests {
         assert!(!has_a_take("track vocal vox\nA2=AH\ntrack a # vocal=no.wav\nC4\n"));
     }
 
+    /// The sound that an empty window comes on in is heard in no song and no MIDI file, also
+    /// when they are opened in that window: sample for sample they are what the engine makes
+    /// of them without a window. Another program (`--osc`) finds Init.
+    #[test]
+    fn only_an_empty_start_comes_on_in_a_sound_of_its_own() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("patina-comes-on-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            std::fs::write(dir.join(name), bytes).unwrap();
+            Some(dir.join(name).to_string_lossy().into_owned())
+        };
+        // (the first track has no sound of its own and plays on the panel's)
+        let song = b"bpm 150\ntrack own\nC3:2\ntrack pad patch=aurora\n[E4 G4]:2\ntrack bar modal=bar\nA4:1\n\
+                     track kit kit=909\nBD:1 SD:1\n";
+        // One note, a beat long, on the first channel
+        let midi = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x0c\0\x90\x3c\x64\x60\x80\x3c\x40\0\xff\x2f\0";
+        let (song, midi) = (file("a.song", song), file("a.mid", midi));
+        let order = |song: &Option<String>, patch: Option<&str>| {
+            let patch = patch.map(String::from);
+            Order { song: song.clone(), patch, keys: None, watch: false, surface: false }
+        };
+        let second = |vm: &Mutex<VoiceManager>, mut deck: Option<Deck>| {
+            let (mut speaker, bell) = (booth::open(48_000.0, Arc::default()).1, Doorbell::default());
+            let (mut seen, mut heard) = (None, vec![0.0f32; 2 * 48_000]);
+            for block in heard.chunks_mut(2 * 480) {
+                write_data(block, 2, vm, deck.as_mut(), None, None, &mut speaker, &bell, &mut seen);
+            }
+            assert!(heard.iter().any(|x| x.abs() > 1e-2), "nothing is heard");
+            heard
+        };
+        let struck = |vm: &Mutex<VoiceManager>| {
+            vm.lock().nobody_listens = false;
+            vm.lock().note_on(60, 0.8);
+            second(vm, None)
+        };
+        let nothing = || Arc::new(Mutex::new(order(&None, None).set_up(48_000.0, false).unwrap().0));
+
+        for order in [order(&song, None), order(&midi, None), order(&midi, Some("ember"))] {
+            let set_up = || {
+                let (engine, deck, _) = order.set_up(48_000.0, false).unwrap();
+                let deck = deck.unwrap();
+                deck.0.cue().store(true, Ordering::Relaxed);
+                (engine, Some(deck))
+            };
+            let (engine, deck) = set_up();
+            let by_itself = second(&Mutex::new(engine), deck);
+
+            let (engine, deck) = set_up();
+            let vm = Arc::new(Mutex::new(engine));
+            let _ui = window(Arc::clone(&vm), true, false);
+            assert!(second(&vm, deck) == by_itself, "{:?} in its window", order.song);
+
+            // As `turn_to` does it, with a note of the old sound still in the air
+            let vm = nothing();
+            let mut ui = window(Arc::clone(&vm), false, false);
+            struck(&vm);
+            let (engine, deck) = set_up();
+            *vm.lock() = engine;
+            ui.turn_to_a_song(None, None);
+            assert!(second(&vm, deck) == by_itself, "{:?} dropped on an empty window", order.song);
+        }
+
+        let sound = |name: &str| {
+            let vm = nothing();
+            let (_, text) = patina::patch::FACTORY.iter().find(|(n, _)| *n == name).unwrap();
+            patina::patch::load(&mut vm.lock(), text).unwrap();
+            struck(&vm)
+        };
+        let comes_on = |osc: bool| {
+            let vm = nothing();
+            let _ui = window(Arc::clone(&vm), false, osc);
+            struck(&vm)
+        };
+        let (init, ember) = (sound("Init"), sound("Ember"));
+        assert!(init != ember);
+        assert!(comes_on(false) == ember, "an empty window");
+        assert!(comes_on(true) == init, "another program plays");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A song that comes into an open window: what was heard before is gone, the song is
     /// still, and Space would play it. One that can't be read leaves everything as it was.
     #[test]
@@ -1599,7 +1681,7 @@ mod tests {
             missed: 0,
             why: String::new(),
         };
-        let mut ui = window(Arc::clone(&sound.voice_manager), false);
+        let mut ui = window(Arc::clone(&sound.voice_manager), false, false);
         sound.voice_manager.lock().nobody_listens = false;
         sound.voice_manager.lock().note_on(60, 0.8);
         assert!(sound.turn_to(&Order::just(&bad, false), || panic!("put away for nothing")).is_err());

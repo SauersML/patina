@@ -12,8 +12,10 @@ Tears · Fathom · Warehouse · Bocuma · Kaini**, four drum kits, **909 Kit · 
 Kit · Break Kit · Dusty Break Kit** ([their keys](playing.md#drums-on-the-keys)), and
 **Growler**, which has [a macro](#macros). A click turns every knob at once, under held
 notes too, and nothing is left of the sound before it. Init to Warehouse were set to the
-same loudness, −20 LUFS, each in its own range of the keyboard. Init is one dry sawtooth
-with every effect out; without a song it is also where a double-click takes a knob.
+same loudness, −20 LUFS, each in its own range of the keyboard. Patina comes on in Ember.
+Init is one dry sawtooth with every effect out, the place to begin a sound of your own:
+without a song a double-click takes a knob back to it, and a program that plays Patina
+over [`--osc`](playing.md#osc) finds it.
 
 The Audio Unit gives its host the same list, as presets. The CLAP and VST3 have no list
 of sounds yet.
