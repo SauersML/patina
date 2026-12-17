@@ -603,6 +603,7 @@ fn run(line: &Line, code: &Code, desk: &mut Desk, note: &[[f32; 2]], now: &Now, 
                 envelope(&mut m.cells[cell..cell + 2], times, now, out);
             }
             Op::Strokes => strokes(&mut m.cells[cell..cell + 2], x, y, now, out),
+            Op::Creak => creak(&mut m.cells[cell..cell + 7], x, y.last(), z.last(), now, out),
             Op::Swap => map(out, shelf.get(line.args[0], 1 - ear), |x| x),
             op => pure(op, out, x, y, z),
         }
@@ -806,6 +807,79 @@ fn strokes(s: &mut [f64], rate: In, hz: In, now: &Now, out: &mut [f32]) {
         }
     }
     (s[0], s[1]) = (swings, way);
+}
+
+/// The longest two plates stick before they slip, s, and how long a slip
+/// takes, in seconds and at most in periods.
+const STICK_S: f32 = 1.0;
+const SLIP_S: f64 = 0.0004;
+const SLIP_PERIODS: f64 = 0.2;
+
+/// Two heavy plates that rub. Load comes in evenly, one a period of `hz`,
+/// and each slip lets go of all that has come. How much that takes differs
+/// from slip to slip: at `lean` 0 as the sizes of earthquakes do, nearly all
+/// too small to notice and a few that carry everything; the harder one leans
+/// the more alike they are, and at 1 they are equal, one a period: a note.
+/// So there are as many slips a second at both ends, nothing speeds up, and
+/// what was stored lets go at once when one leans.
+fn creak(s: &mut [f64], hz: In, lean: f32, which: f32, now: &Now, out: &mut [f32]) {
+    let mut state = s[4] as u32;
+    let uneven = 2.0 * power((1.0 - lean).clamp(0.0, 1.0), 2.2) + 0.002;
+    // a slip is as large as `draw` (0 to 1) to the power of -uneven, over
+    // the mean of that, for draws from `least` up
+    let least = 1.0 / (STICK_S * hz.last().abs()).max(4.0);
+    let mean = match (1.0 - uneven).abs() {
+        x if x > 1e-3 => (1.0 - power(least, 1.0 - uneven)) / ((1.0 - uneven) * (1.0 - least)),
+        _ => -std::f32::consts::LN_2 * math::log2(least) / (1.0 - least),
+    };
+    let size = |draw: f64| (power(least + (1.0 - least) * draw as f32, -uneven) / mean) as f64;
+    // iron gives: sixty times the load is eight times the force
+    let force = |load: f64| {
+        let give = (1.0 + load / 3.0).sqrt();
+        2.0 * load / (give * give.sqrt())
+    };
+    if now.first {
+        state = rng::seed(which.to_bits() ^ now.luck.to_bits().rotate_left(11));
+        // (a note begins with a slip, the heavier the less one leans)
+        let stored = 1.0 + 5.0 * uneven as f64;
+        s.copy_from_slice(&[stored, rng::unipolar(&mut state) as f64, 0.0, 1.0, 0.0, 0.0, force(stored)]);
+    }
+    let [mut load, mut draw, mut slip, mut gone, _, mut ahead, mut rest] = *<&[f64; 7]>::try_from(&*s).unwrap();
+    // nearly even, a slip makes up for the ones before, so the count is exact
+    let owes = |ahead: f64| if uneven < 0.5 { (0.5 * ahead).clamp(-0.4, 0.4) } else { 0.0 };
+    let mut goal = if now.first { 0.0 } else { size(draw) - owes(ahead) };
+    // what is left of a slip: it starts and ends gently, so that nothing folds
+    let left = |gone: f64| (1.0 - gone) * (1.0 - gone) * (1.0 + 2.0 * gone);
+    // under 20 Hz it is only air
+    let air = std::f64::consts::TAU * 20.0 * now.dt;
+    for (i, o) in out.iter_mut().enumerate() {
+        let step = hz.at(i).abs() as f64 * now.dt;
+        let fall = (now.dt / SLIP_S).max(step / SLIP_PERIODS);
+        load += step;
+        gone = (gone + fall).min(1.0);
+        if load >= goal {
+            // (it began between this sample and the one before)
+            let since = (load - goal).min(step);
+            load -= since;
+            slip = slip * left(gone) + force(load);
+            gone = if step > 0.0 { (fall * since / step).min(1.0) } else { 0.0 };
+            ahead = if uneven < 0.5 && load < 3.0 { ahead + load - 1.0 } else { 0.0 };
+            load = since;
+            // (never far from the last one: slips of a kind come together)
+            draw = (draw + 0.9 * (rng::unipolar(&mut state) as f64 - 0.5)).abs();
+            draw = draw.min(2.0 - draw);
+            goal = size(draw) - owes(ahead);
+        }
+        let x = force(load) + slip * left(gone);
+        rest += (x - rest) * air;
+        *o = (x - rest) as f32;
+    }
+    s.copy_from_slice(&[load, draw, slip, gone, state as f64, ahead, rest]);
+}
+
+/// x to the power of y, for x over 0.
+fn power(x: f32, y: f32) -> f32 {
+    if x > 0.0 { math::exp2(math::log2(x) * y) } else { 0.0 }
 }
 
 fn delay(cell: &mut f64, tank: &mut [f32], x: In, time: In, back: f32, now: &Now, out: &mut [f32]) {

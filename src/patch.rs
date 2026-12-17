@@ -63,7 +63,7 @@ pub const BUILT_IN: &[(&str, &str)] = built_in![
     "cloud" "commonrail" "deepsine" "depthcharge" "doorchime" "dreampad" "drone" "dusty-break-kit"
     "ember" "farvoice" "fathom" "feltkeys" "floor" "ghostpads" "glass-anemone" "glassdyad" "glasshigh"
     "glasslead" "glasswing" "glintbell" "gritlow" "growler" "hard-909-kit" "hardkick" "heartbass"
-    "heliograph" "hollowpad" "hush" "init" "kaini" "kaini-b" "kick808" "kitchen-light" "kite-string" "lantern"
+    "heliograph" "hollowpad" "hull" "hush" "init" "kaini" "kaini-b" "kick808" "kitchen-light" "kite-string" "lantern"
     "livewire" "lockstep" "loopvoice" "lowglow" "mallet" "midair" "moths" "musicbox" "mutter" "nc-bass"
     "nc-bed" "nc-glass" "nc-keys" "nc-lead" "nc-pluck" "nostalgia-lead" "peppermint" "pingkit"
     "pulsechord" "quartz" "rain-check" "rawbass" "rawkick" "ringbell" "riser" "rubber-boots"

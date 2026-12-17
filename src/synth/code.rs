@@ -124,6 +124,7 @@ pub(super) enum Op {
     Env,
     Swap,
     Strokes,
+    Creak,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -144,7 +145,7 @@ pub(super) enum Pass {
 impl Op {
     fn is_machine(self) -> bool {
         use Op::*;
-        matches!(self, Osc(_) | Hiss | Harmonics(_) | Metal | Filter(_) | Ladder | Smooth | Delay | Env | Swap | Strokes)
+        matches!(self, Osc(_) | Hiss | Harmonics(_) | Metal | Filter(_) | Ladder | Smooth | Delay | Env | Swap | Strokes | Creak)
     }
 
     /// Numbers a machine keeps for each ear.
@@ -153,6 +154,7 @@ impl Op {
             Op::Osc(_) | Op::Hiss | Op::Harmonics(_) | Op::Smooth | Op::Delay => 1,
             Op::Filter(_) | Op::Env | Op::Strokes => 2,
             Op::Ladder => 4,
+            Op::Creak => 7,
             _ => 0,
         }
     }
@@ -173,6 +175,7 @@ impl Op {
             Ladder => 40.0,
             Smooth => 4.0,
             Delay | Env | Strokes => 5.0,
+            Creak => 15.0,
             Hiss => 25.0,
             Harmonics(_) => 270.0,
             // (for each ear; it is always two)
@@ -187,7 +190,7 @@ impl Op {
         match self {
             Op::Osc(_) | Op::Ladder | Op::Swap => true,
             Op::Filter(_) | Op::Delay | Op::Strokes => i < 2,
-            Op::Harmonics(_) | Op::Smooth => i == 0,
+            Op::Harmonics(_) | Op::Smooth | Op::Creak => i == 0,
             _ => false,
         }
     }
@@ -503,7 +506,7 @@ impl Maker {
             clock,
             wide,
             power,
-            sound: matches!(op, Op::Osc(_) | Op::Hiss | Op::Harmonics(_) | Op::Metal | Op::Strokes) || any(|s| s.sound),
+            sound: matches!(op, Op::Osc(_) | Op::Hiss | Op::Harmonics(_) | Op::Metal | Op::Strokes | Op::Creak) || any(|s| s.sound),
             moves: matches!(op, Op::Time | Op::Beat | Op::Since | Op::Idle | Op::Progress)
                 || op.is_machine()
                 || any(|s| s.moves),
@@ -986,7 +989,7 @@ impl Maker {
         let ids = args.iter().map(|a| self.node(a, at)).collect::<Result<Vec<_>, _>>()?;
         let machine = matches!(
             name,
-            "hiss" | "metal" | "lowpass" | "highpass" | "bandpass" | "ladder" | "smooth" | "delay" | "env" | "swap" | "strokes"
+            "hiss" | "metal" | "lowpass" | "highpass" | "bandpass" | "ladder" | "smooth" | "delay" | "env" | "swap" | "strokes" | "creak"
         );
         if machine {
             self.only_sound(&ids, name)?;
@@ -1048,6 +1051,12 @@ impl Maker {
                 self.wants(ids[0], -1, "strokes(4hz, pitch)")?;
                 self.wants(ids[1], -1, "strokes(4hz, pitch)")?;
                 self.step(Op::Strokes, &[ids[0], ids[1]], 0)
+            }
+            "creak" => {
+                let how = "creak(pitch, lean), or creak(pitch, lean, 2) for another place that rubs";
+                count(2, 3, how)?;
+                self.wants(ids[0], -1, how)?;
+                self.step(Op::Creak, &[ids[0], ids[1], or(2, zero)], 0)
             }
             "swap" => {
                 count(1, 1, "swap(sound)")?;

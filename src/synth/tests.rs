@@ -496,6 +496,43 @@ fn metal_stays_as_loud_on_its_way() {
     }
 }
 
+/// Two plates that rub: leaned on, one equal slip a period, a note; not
+/// leaned on, as many slips and nearly all of the sound in a few of them.
+#[test]
+fn creaking_turns_into_a_note() {
+    let hear = |lean: &str| hear(&format!("out = creak(pitch, {lean})"), 110.0, 6.0);
+    let even = |x: &[f64]| {
+        // how loud the loudest twentieth of a second is over the middle one, dB
+        let mut parts: Vec<f64> = x[24000..].chunks_exact(2400).map(rms).collect();
+        parts.sort_by(f64::total_cmp);
+        20.0 * (parts[parts.len() - 1] / parts[parts.len() / 2]).log10()
+    };
+    let (creaks, sings) = (hear("0"), hear("1"));
+    assert!(even(&creaks) > 9.0, "{:.1} dB", even(&creaks));
+    assert!(even(&sings) < 0.5, "{:.1} dB", even(&sings));
+    // the note is the key's, to a cent, in the last two seconds as in the first
+    for x in [&sings[24000..120000], &sings[192000..]] {
+        // (the tenth overtone, where a pitch that is off shows ten times as much)
+        for (hz, clear) in [(110.0, 0.02), (1100.0, 0.1)] {
+            let (on, off) = (level(x, hz), level(x, hz + 3.0));
+            assert!(on > 0.02 && off < clear * on, "{hz} Hz: {on} {off}");
+        }
+    }
+    // creaking, it has no more of the key than of any other pitch near it
+    let key = level(&creaks[24000..], 110.0);
+    assert!(key < 0.2 * level(&sings[24000..], 110.0), "{key}");
+}
+
+/// Load that came in while the plates stuck lets go at once when one leans.
+#[test]
+fn leaning_lets_go_of_what_was_stored() {
+    let x = hear("out = creak(pitch, t < 2s ? 0 : 1)", 55.0, 4.0);
+    let peak = |a: usize, b: usize| x[a..b].iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    assert!(peak(96000, 97000) > peak(144000, 192000), "{} {}", peak(96000, 97000), peak(144000, 192000));
+    // and it starts out of nothing
+    assert!(x[0].abs() < 0.02, "{}", x[0]);
+}
+
 #[test]
 fn errors_name_the_line_and_the_cure() {
     for (lines, line, says) in [
