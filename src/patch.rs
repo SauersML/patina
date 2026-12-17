@@ -34,6 +34,20 @@ pub const FACTORY: &[(&str, &str)] = &[
     ("Break Kit", include_str!("../patches/break-kit.patch")),
     ("Dusty Break Kit", include_str!("../patches/dusty-break-kit.patch")),
     ("Growler", include_str!("../patches/growler.patch")),
+    // The library (patches.rs). A host's preset list and a MIDI program
+    // change pick a patch by its place here: nothing ever moves, and new
+    // patches go at the end, whatever their family.
+    ("Tar Pit", include_str!("../patches/tar-pit.patch")),
+    ("Wet Cat", include_str!("../patches/wet-cat.patch")),
+    ("Rubber Boots", include_str!("../patches/rubber-boots.patch")),
+    ("Kite String", include_str!("../patches/kite-string.patch")),
+    ("Rain Check", include_str!("../patches/rain-check.patch")),
+    ("Tin Bell", include_str!("../patches/tin-bell.patch")),
+    ("Cathedral Glass", include_str!("../patches/cathedral-glass.patch")),
+    ("String Theory", include_str!("../patches/string-theory.patch")),
+    ("Kitchen Light", include_str!("../patches/kitchen-light.patch")),
+    ("Big Band of One", include_str!("../patches/big-band-of-one.patch")),
+    ("Rubber Bucket", include_str!("../patches/rubber-bucket.patch")),
 ];
 
 macro_rules! built_in {
@@ -44,19 +58,20 @@ macro_rules! built_in {
 /// that a song plays wherever Patina is started. The list in the window and in
 /// a host is FACTORY, not this.
 pub const BUILT_IN: &[(&str, &str)] = built_in![
-    "909-kit" "acidline" "aerial-bass" "aerial-pad" "anneal" "arpeggio" "arpwash" "aurora" "beacon" "bocuma"
-    "break-kit" "cassette-choir" "claude-drive" "clavier" "cloud" "commonrail" "deepsine"
-    "depthcharge" "doorchime" "dreampad" "drone" "dusty-break-kit" "ember" "farvoice" "fathom"
-    "feltkeys" "floor" "ghostpads" "glass-anemone" "glassdyad" "glasshigh" "glasslead" "glasswing"
-    "glintbell" "gritlow" "growler" "hard-909-kit" "hardkick" "heartbass" "heliograph" "hollowpad" "init"
-    "kaini" "kaini-b" "kick808" "lantern" "livewire" "lockstep" "loopvoice" "lowglow" "mallet" "midair" "moths"
-    "musicbox" "mutter" "nc-bass" "nc-bed" "nc-glass" "nc-keys" "nc-lead" "nc-pluck"
-    "nostalgia-lead" "peppermint" "pingkit" "pulsechord" "quartz" "rawbass" "rawkick" "ringbell"
-    "riser" "rust-engine" "sea-of-dials" "skynote" "slapbass" "slowkit" "softpad" "stormglass"
-    "storylead" "sunbass" "sunbell" "sunlead" "sunpads" "superwall" "syncscream" "tears" "tessera-bass"
-    "tessera-bell" "tessera-breath" "tessera-marimba" "tessera-organ" "tessera-reed" "thunder-organ"
-    "tidal" "tidewater" "tungsten" "undertow" "vellum" "velvet-fracture-voice" "warehouse" "warmcore"
-    "warmvoice" "whistle" "wurly"
+    "909-kit" "acidline" "aerial-bass" "aerial-pad" "anneal" "arpeggio" "arpwash" "aurora" "beacon"
+    "big-band-of-one" "bocuma" "break-kit" "cassette-choir" "cathedral-glass" "claude-drive" "clavier"
+    "cloud" "commonrail" "deepsine" "depthcharge" "doorchime" "dreampad" "drone" "dusty-break-kit"
+    "ember" "farvoice" "fathom" "feltkeys" "floor" "ghostpads" "glass-anemone" "glassdyad" "glasshigh"
+    "glasslead" "glasswing" "glintbell" "gritlow" "growler" "hard-909-kit" "hardkick" "heartbass"
+    "heliograph" "hollowpad" "init" "kaini" "kaini-b" "kick808" "kitchen-light" "kite-string" "lantern"
+    "livewire" "lockstep" "loopvoice" "lowglow" "mallet" "midair" "moths" "musicbox" "mutter" "nc-bass"
+    "nc-bed" "nc-glass" "nc-keys" "nc-lead" "nc-pluck" "nostalgia-lead" "peppermint" "pingkit"
+    "pulsechord" "quartz" "rain-check" "rawbass" "rawkick" "ringbell" "riser" "rubber-boots"
+    "rubber-bucket" "rust-engine" "sea-of-dials" "skynote" "slapbass" "slowkit" "softpad" "stormglass"
+    "storylead" "string-theory" "sunbass" "sunbell" "sunlead" "sunpads" "superwall" "syncscream"
+    "tar-pit" "tears" "tessera-bass" "tessera-bell" "tessera-breath" "tessera-marimba" "tessera-organ"
+    "tessera-reed" "thunder-organ" "tidal" "tidewater" "tin-bell" "tungsten" "undertow" "vellum"
+    "velvet-fracture-voice" "warehouse" "warmcore" "warmvoice" "wet-cat" "whistle" "wurly"
 ];
 
 /// A `#` starts a comment at line start or after whitespace (same rule as
@@ -261,6 +276,23 @@ mod tests {
         assert_eq!(dir_from(root, None), Path::new(DIR));
         let there = in_music().is_some_and(|dir| dir.ends_with("Music/Patina/patches"));
         assert_eq!(there, cfg!(target_os = "macos") && std::env::var_os("HOME").is_some());
+    }
+
+    /// A host's preset list and a MIDI program change pick a patch by its
+    /// place, and a saved project holds its number and its name. So a patch
+    /// that has shipped keeps both, and a new one adds its name at the end.
+    #[test]
+    fn shipped_patches_keep_their_places() {
+        let shipped = [
+            "Init", "Ember", "Tidewater", "Glasswing", "Sea of Dials", "Aurora", "Vellum", "Choir",
+            "Thunder", "Lantern", "Tears", "Fathom", "Warehouse", "Bocuma", "Kaini", "909 Kit",
+            "Hard 909 Kit", "Break Kit", "Dusty Break Kit", "Growler", "Tar Pit", "Wet Cat", "Rubber Boots",
+            "Kite String", "Rain Check", "Tin Bell", "Cathedral Glass", "String Theory", "Kitchen Light",
+            "Big Band of One", "Rubber Bucket",
+        ];
+        let bank: Vec<&str> = FACTORY.iter().map(|(name, _)| *name).collect();
+        assert_eq!(bank, shipped);
+        assert!(bank.len() <= 128, "a program change reaches 128 places, the bank has {}", bank.len());
     }
 
     #[test]
