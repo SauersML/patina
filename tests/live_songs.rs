@@ -1690,3 +1690,231 @@ fn three_at_random_end_with_one_song() {
     assert_eq!(sum(0), sum(2), "every edit made is known to everyone");
     assert!(sum(1) * 50 > sum(0), "too few met: {} of {}", sum(1), sum(0));
 }
+
+/// Three with files of their own and the song's file, which are saved, killed and
+/// started again at random, without any disk.
+struct Desk {
+    room: Room,
+    names: [&'static str; 4],
+    files: Vec<String>,
+    /// What each program has written there last.
+    wrote: Vec<Option<String>>,
+    /// It hasn't read the file yet since it was started.
+    fresh: Vec<bool>,
+    /// What was saved where the file stood before, and the hash of what stood there.
+    late: Vec<Option<(String, u64)>>,
+    lives: usize,
+    saves: usize,
+    diary: Vec<String>,
+    /// Whoever is started hears everybody before they read their file.
+    whole: bool,
+}
+
+impl Desk {
+    fn new(n: u32, whole: bool) -> Self {
+        let names = ["lark", "wren", "crow", "file"];
+        let songs = names.iter().map(|name| open(&format!("{name}.0"), BASS)).collect();
+        let mut room = Room::new(songs, n);
+        room.meet();
+        let files = vec![BASS.to_string(); 4];
+        let (wrote, fresh, late) = (vec![Some(BASS.to_string()); 4], vec![false; 4], vec![None; 4]);
+        Self { room, names, files, wrote, fresh, late, lives: 0, saves: 0, diary: Vec::new(), whole }
+    }
+
+    fn changed(&mut self, text: &str) -> String {
+        let mut lines: Vec<&str> = text.lines().collect();
+        let marks: Vec<usize> = (0..lines.len()).filter(|i| lines[*i].starts_with("# w")).collect();
+        let new = format!("# w{:05}", self.saves);
+        self.saves += 1;
+        let did;
+        if marks.len() > 3 && self.room.below(3) > 0 {
+            let at = marks[self.room.below(marks.len())];
+            let old = lines[at];
+            if self.room.below(3) == 0 {
+                lines.remove(at);
+                did = format!("-{old}");
+            } else {
+                lines[at] = &new;
+                did = format!("{old} => {new}");
+            }
+        } else {
+            let at = self.room.below(lines.len() + 1);
+            lines.insert(at, &new);
+            did = format!("+{new} at {at}");
+        }
+        self.diary.push(did.replace("# w000", "w").replace("# w00", "w"));
+        lines.join("\n") + "\n"
+    }
+
+    fn say(&mut self, what: &str, i: usize, made: Result<Option<usize>, Refused>) {
+        let name = match &made {
+            Ok(Some(edit)) => {
+                let song = &self.room.songs[i];
+                let n = (0..=*edit).filter(|e| song.who(*e) == song.me()).count();
+                format!("{}/{n}", song.me())
+            }
+            other => format!("{} {other:?}", self.names[i]),
+        };
+        self.diary.push(format!("{what} {name}"));
+    }
+
+    fn look(&mut self, i: usize) {
+        let is_ready = self.room.songs[i].version() > 0 && (!self.fresh[i] || self.room.songs[i].is_told());
+        if !is_ready {
+            return;
+        }
+        if let Some((text, stood)) = self.late[i].take() {
+            if self.room.songs[i].remembers(stood) {
+                let made = self.room.songs[i].outside_before(&text, stood);
+                self.say("late", i, made);
+            } else {
+                self.diary.push(format!("{} away", self.names[i]));
+            }
+        }
+        let says = self.files[i].clone();
+        if self.fresh[i] {
+            self.fresh[i] = false;
+            let song = &mut self.room.songs[i];
+            let is = hash(says.as_bytes());
+            if i == 3 {
+                if song.has_said(&says) {
+                    song.is_behind(&says);
+                    self.diary.push("file behind".to_string());
+                } else {
+                    song.adopt(&says);
+                    let made = song.outside(&says);
+                    self.say("adopted", i, made);
+                }
+            } else {
+                let stood = match &self.wrote[i] {
+                    _ if song.remembers(is) => Some(is),
+                    Some(wrote) => Some(hash(wrote.as_bytes())),
+                    None => song.read_by(self.names[i], &says),
+                };
+                song.save();
+                self.files[i] = song.text().to_string();
+                self.wrote[i] = Some(self.files[i].clone());
+                self.late[i] = stood.filter(|stood| *stood != is).map(|stood| (says, stood));
+                self.diary.push(format!("{} reads its file, new {}", self.names[i], self.late[i].is_some()));
+                return;
+            }
+        } else if self.wrote[i].as_ref() != Some(&says) {
+            let made = self.room.songs[i].outside(&says);
+            self.wrote[i] = Some(says.clone());
+            self.say("read", i, made);
+        }
+        let Some((version, text)) = self.room.songs[i].unsaved() else { return };
+        if self.late[i].is_none() && self.room.below(6) == 0 {
+            // Somebody saves in the moment the new one comes
+            let new = self.changed(&says);
+            self.diary.push(format!("  that was {} in the last moment", self.names[i]));
+            self.late[i] = Some((new, hash(says.as_bytes())));
+        }
+        self.room.songs[i].saved(version, text.clone());
+        self.files[i] = text.clone();
+        self.wrote[i] = Some(text);
+    }
+
+    fn kill(&mut self, i: usize) {
+        for w in 0..self.room.wires.len() {
+            if self.room.wires[w].ends.contains(&i) {
+                self.room.cut(w);
+            }
+        }
+        self.lives += 1;
+        let name = format!("{}.{}", self.names[i], self.lives);
+        self.diary.push(format!("{name} comes"));
+        self.room.songs[i] = Song::join(&name);
+        self.fresh[i] = true;
+        if self.whole {
+            self.room.meet();
+        }
+    }
+
+    fn step(&mut self) {
+        let wires = self.room.wires.len();
+        let i = self.room.below(4);
+        match self.room.below(24) {
+            0 => self.kill(i),
+            1 if !self.whole => {
+                let w = self.room.below(wires);
+                self.room.cut(w);
+            }
+            2..=4 => {
+                let w = self.room.below(wires);
+                self.room.connect(w);
+            }
+            5..=12 => {
+                let (w, from) = (self.room.below(wires), self.room.below(2));
+                self.room.carry(w, from, 9);
+            }
+            13..=18 => self.look(i),
+            _ => {
+                let new = self.changed(&self.files[i].clone());
+                self.diary.push(format!("  that was {}", self.names[i]));
+                self.files[i] = new;
+            }
+        }
+    }
+
+    /// The marks that are there more than once.
+    fn end(&mut self) -> Vec<String> {
+        for _ in 0..4 {
+            self.room.meet();
+            (0..4).for_each(|i| self.look(i));
+        }
+        self.room.meet();
+        let text = self.room.text().to_string();
+        let marks: Vec<&str> = text.lines().filter(|line| line.starts_with("# w")).collect();
+        let twice = |mark: &&&str| marks.iter().filter(|other| other == mark).count() > 1;
+        let all: BTreeSet<String> = marks.iter().filter(twice).map(|mark| mark.to_string()).collect();
+        all.into_iter().collect()
+    }
+
+    /// Every edit with this in it, as it goes over the wire, and whether it stands.
+    fn heard(&mut self, mark: &str) -> String {
+        let mut last = Song::join("last.1");
+        let (to, from) = (self.room.songs[0].connect(), last.connect());
+        let mut all = Vec::new();
+        for _ in 0..4 {
+            let lines = self.room.songs[0].lines(to);
+            last.hear(from, &lines.join("\n")).unwrap();
+            all.extend(lines);
+            let back = last.lines(from);
+            self.room.songs[0].hear(to, &back.join("\n")).unwrap();
+        }
+        let word = mark.trim_start_matches("# ");
+        let aside: BTreeSet<usize> = last.aside().iter().map(|a| a.edit).collect();
+        let aside: Vec<String> = aside.iter().map(|e| last.who(*e).to_string()).collect();
+        let lines = all.iter().filter(|line| line.contains(word)).cloned().collect::<Vec<_>>().join(" || ");
+        format!("{lines} (aside: {aside:?})")
+    }
+}
+
+#[test]
+fn dig_what_comes_in_twice() {
+    let mut report = Vec::new();
+    for whole in [true, false] {
+        for (steps, seeds) in [(12, 60000), (24, 30000), (60, 8000), (240, 1500)] {
+            let mut bad = Vec::new();
+            for n in 0..seeds {
+                let mut desk = Desk::new(n, whole);
+                (0..steps).for_each(|_| desk.step());
+                let twice = desk.end();
+                if let Some(mark) = twice.first() {
+                    let heard = desk.heard(mark);
+                    bad.push((desk.diary.len(), n, mark.clone(), heard, desk.diary.join(". ")));
+                }
+            }
+            bad.sort();
+            report.push(format!("whole {whole}, {steps} steps: {} of {seeds} twice", bad.len()));
+            for (_, n, mark, heard, diary) in bad.iter().take(6) {
+                report.push(format!("  {n} {mark}: {heard}\n    {diary}"));
+            }
+        }
+    }
+    let short: Vec<&String> = report.iter().filter(|line| line.starts_with("whole")).collect();
+    println!("{short:#?}");
+    println!("{}", report.join("\n"));
+    panic!("the end");
+}
