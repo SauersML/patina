@@ -3,8 +3,8 @@
 //! new file put where the old one was. Programs are killed in the middle, the
 //! first of them leaves, and the cable to another machine is cut and mended. In
 //! the end every file says the same, and every change stands, was built on, or
-//! is set aside. (What somebody saved the moment before their program was killed
-//! may be where the next one of that name has put it: x.NAME.before.song.)
+//! is set aside: in the song, or in a file that a program has named. What lies in
+//! a file that nobody was told of is lost.
 //!
 //! With several of them it has to be asked for, and takes seconds:
 //! `cargo test --test live_processes -- --ignored`.
@@ -146,8 +146,6 @@ struct Save {
     gone: Option<String>,
     new: Option<String>,
     at: Instant,
-    /// Its program was killed right after: perhaps nobody has heard it.
-    late: bool,
 }
 
 /// Cut by killing the programs at both ends.
@@ -162,6 +160,10 @@ struct Table {
     rng: Rng,
     /// Who went last, when, and how long that took.
     went: String,
+    /// Everyone who was killed or left, and when.
+    kills: Vec<(&'static str, Instant)>,
+    /// Every program, also those that are gone: whose it was, when it came, what it has said.
+    said: Vec<(&'static str, Instant, Arc<Mutex<String>>)>,
     when: Instant,
 }
 
@@ -172,23 +174,40 @@ impl Table {
 
     fn sit(&mut self, i: usize) {
         let person = &mut self.people[i];
-        person.program = Some(Program::start(&person.song, &["--as", person.name]).0);
+        let program = Program::start(&person.song, &["--as", person.name]).0;
+        self.said.push((person.name, Instant::now(), Arc::clone(&program.said)));
+        person.program = Some(program);
     }
 
     fn kill(&mut self, i: usize) {
         self.people[i].program.take().unwrap().kill();
         let name = self.people[i].name;
         (self.went, self.when) = (format!("{name} was killed"), Instant::now());
-        let late = |save: &&mut Save| save.who == name && save.at.elapsed() < Duration::from_millis(400);
-        self.saves.iter_mut().filter(late).for_each(|save| save.late = true);
+        self.kills.push((name, Instant::now()));
     }
 
-    /// What those who were killed had in their files, or had just put something new in place of.
-    fn left(&self) -> String {
+    /// The files beside the song that are nobody's any more, and what they say.
+    fn left(&self) -> Vec<(String, String)> {
         let files = |song: &PathBuf| std::fs::read_dir(song.parent().unwrap()).unwrap();
         let paths = self.ends.iter().flat_map(files).map(|file| file.unwrap().path());
         let left = |name: &str| [".before", ".tmp", ".was"].iter().any(|what| name.contains(what));
-        paths.filter(|path| left(&path.to_string_lossy())).filter_map(|path| read(&path)).collect()
+        let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        paths.filter(|path| left(&name(path))).filter_map(|path| Some((name(&path), read(&path)?))).collect()
+    }
+
+    /// Has a program named this file? Whoever has just come may need a moment for it.
+    fn is_told(&self, file: &str) -> bool {
+        let is_it = |word: &str| word.trim_end_matches(['.', ',', ':', ';']) == file;
+        let start = Instant::now();
+        loop {
+            if self.said.iter().any(|(_, _, said)| said.lock().unwrap().split_whitespace().any(is_it)) {
+                return true;
+            }
+            if start.elapsed() > Duration::from_secs(3) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn plug_in(&mut self) {
@@ -204,6 +223,7 @@ impl Table {
         };
         std::thread::spawn(move || carry(&mut from_a, &mut to_b));
         std::thread::spawn(move || carry(&mut from_b, &mut to_a));
+        self.said.extend([&a, &b].map(|end| ("cable", Instant::now(), Arc::clone(&end.said))));
         self.cable = Some(Cable([a, b]));
     }
 
@@ -232,7 +252,7 @@ impl Table {
         let marks: Vec<usize> = (0..lines.len()).filter(|i| lines[*i].starts_with("# w")).collect();
         let new = format!("# w{:05}", self.saves.len());
         let who = self.people[i].name;
-        let mut save = Save { who, gone: None, new: Some(new.clone()), at: Instant::now(), late: false };
+        let mut save = Save { who, gone: None, new: Some(new.clone()), at: Instant::now() };
         if marks.len() > 6 && self.below(3) > 0 {
             let at = marks[self.below(marks.len())];
             save.gone = Some(lines[at].to_string());
@@ -285,13 +305,13 @@ impl Table {
 
     /// Nothing that anyone saved is lost.
     fn count(&self, text: &str) {
-        let left = self.left();
+        let files = self.left();
         let there: BTreeSet<&str> = text.lines().filter(|line| line.starts_with("# w")).collect();
         let all = self.watcher.song.aside();
         // (all of an edit is set aside, also what would have fitted)
         let aside = |mark: &str| all.iter().any(|aside| self.watcher.edits[&aside.edit].contains(mark));
         let gone: BTreeSet<&str> = self.saves.iter().filter_map(|save| save.gone.as_deref()).collect();
-        let mut lost = Vec::new();
+        let (mut lost, mut away) = (Vec::new(), 0);
         for save in &self.saves {
             let Some(new) = &save.new else { continue };
             // (an edit may be the word alone)
@@ -306,14 +326,36 @@ impl Table {
                 near(a, save) && self.saves.iter().any(same)
             };
             let taken = heard.len() > 1 && self.saves.iter().any(both);
-            if !kept && !taken && !(save.late && left.contains(new)) {
-                lost.push(format!("{save:?}: {heard:#?}"));
+            if kept || taken {
+                continue;
             }
+            let its = files.iter().filter(|(_, text)| text.contains(new)).map(|(name, _)| name.as_str());
+            let its: Vec<&str> = its.collect();
+            if its.iter().any(|file| self.is_told(file)) {
+                away += 1;
+                continue;
+            }
+            let killed =
+                self.kills.iter().find(|(who, at)| *who == save.who && *at > save.at).map(|(_, at)| *at - save.at);
+            let before = self.kills.iter().filter(|(_, at)| *at <= save.at && save.at - *at < Duration::from_secs(2));
+            let before: Vec<_> = before.map(|(who, at)| (who, save.at - *at)).collect();
+            // Those of that name who came after it: when, how long they lived, and their last words
+            let next = self.said.iter().filter(|(who, came, _)| *who == save.who && *came > save.at);
+            let next = next.map(|(who, came, said)| {
+                let gone = self.kills.iter().find(|(name, at)| name == who && at > came).map(|(_, at)| *at - *came);
+                let said = said.lock().unwrap();
+                let last: Vec<&str> = said.lines().rev().take(8).collect();
+                format!("\n  came {:?} after it, lived {gone:?}, said last {last:?}", *came - save.at)
+            });
+            let next: String = next.collect();
+            lost.push(format!(
+                "{save:?}, killed after {killed:?}, gone before it {before:?}, in {its:?}: {heard:#?}{next}"
+            ));
         }
-        assert!(lost.is_empty(), "{} of {} saves are lost: {}", lost.len(), self.saves.len(), lost.join("\n"));
         let marks = text.lines().filter(|line| line.starts_with("# w")).count();
+        println!("{} saves, {marks} stand, {} set aside, {away} in a file by themselves", self.saves.len(), all.len());
+        assert!(lost.is_empty(), "{} of {} saves are lost: {}", lost.len(), self.saves.len(), lost.join("\n"));
         assert_eq!(marks, there.len(), "something is there twice: {text}");
-        println!("{} saves, {marks} stand, {} set aside", self.saves.len(), all.len());
     }
 }
 
@@ -333,6 +375,8 @@ fn table(song: &Path, far: &Path, people: Vec<Person>, n: usize) -> Table {
         watcher,
         rng,
         went: String::new(),
+        kills: Vec::new(),
+        said: Vec::new(),
         when: Instant::now(),
     }
 }
@@ -389,6 +433,7 @@ fn programs_come_and_go_and_nothing_is_lost() {
     (0..table.people.len()).for_each(|i| table.sit(i));
     // and somebody with an editor and nothing else
     table.people.push(Person { name: "editor", song: song.clone(), file: song.clone(), program: None });
+    table.said.extend(first.program.iter().map(|it| ("first", Instant::now(), Arc::clone(&it.said))));
     table.people.push(first);
     let steps = number("LIVE_STEPS", 120);
     for step in 0..steps {
@@ -400,6 +445,7 @@ fn programs_come_and_go_and_nothing_is_lost() {
             let mut first = table.people.pop().unwrap();
             let start = Instant::now();
             first.program.take().unwrap().leaves();
+            table.kills.push(("first", Instant::now()));
             (table.went, table.when) = (format!("the first one left in {:?}", start.elapsed()), Instant::now());
         } else if program && table.people[i].program.is_none() {
             table.sit(i);
