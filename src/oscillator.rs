@@ -638,9 +638,8 @@ impl Oscillator {
         let mut reset = sync.filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0) as f64);
         let (from, to) = (last.duty as f64, self.duty as f64);
         let past_duty = |phase: f64, left: f64| phase - (to + (from - to) * left);
-        let [_, pulse, triangle, sine] = self.settled.sounds;
-        let tip: &[f32] = if triangle { &[0.5] } else { &[] };
-        let knees: &[f32] = if sine && self.model == CircuitModel::Moog { &self.knees } else { &[] };
+        let Settled { sounds: [_, pulse, triangle, sine], tips: [_, tip_down, tip_up], knees, .. } = self.settled;
+        let bent = sine && self.model == CircuitModel::Moog;
         let high = loop {
             let wrap = left - (1.0 - self.phase) / dt;
             let stop = reset.unwrap_or(0.0);
@@ -654,11 +653,20 @@ impl Oscillator {
                 let t = (self.phase + (left - x) * dt) as f32;
                 Held::edge(self.jump((t, was), (t, high)), x as f32, &mut round);
             }
-            for &at in tip.iter().chain(knees) {
+            // (`turns` with the pulse down and up)
+            let mut pass = |at: f32, turns: [f32; 2]| {
                 let far = at as f64 - self.phase;
                 if far > 0.0 && at as f64 <= phase {
-                    let here = (at, at < self.duty);
-                    Held::corner(self.turn(here, here) * dt as f32, (left - far / dt) as f32, &mut round);
+                    let turn = turns[(at < self.duty) as usize];
+                    Held::corner(turn * dt as f32, (left - far / dt) as f32, &mut round);
+                }
+            };
+            if triangle {
+                pass(0.5, [tip_down, tip_up]);
+            }
+            if bent {
+                for (n, at) in self.knees.into_iter().enumerate() {
+                    pass(at, [knees[0][n], knees[1][n]]);
                 }
             }
             if wrap < stop && reset.take().is_none() {
