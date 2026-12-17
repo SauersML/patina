@@ -5,11 +5,11 @@
 // is kept is known to surface/runner.rs alone.
 
 use super::band::Score;
-use super::{same_tracks, sign, Sign};
+use super::{notes_of, same_tracks, sign, Glow, Sign};
 use crate::hand::{Edit, Hand, Splice};
-use crate::live::{Aside, Change};
+use crate::live::{Aside, Change, Kept};
 use crate::song::places::Step;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -42,7 +42,7 @@ pub(super) struct Came {
     pub looked: usize,
     pub now: Version,
     /// What plays otherwise than before, and whose doing that is.
-    pub fresh: Vec<(Sign, Arc<str>, bool)>,
+    pub fresh: Vec<(Sign, Glow)>,
     /// What was done, and where that is in the text.
     pub changes: Vec<Change>,
     pub aside: Vec<Aside>,
@@ -84,22 +84,36 @@ impl Came {
 
 /// The notes of `is` that didn't play so in `was`, each with whose it is: the change that
 /// stands closest to it in the text did that, and the last of those. If that was a step
-/// back, it's the one who wrote what came back.
-pub(super) fn fresh(was: &Hand, is: &Hand, changes: &[Change], me: &str) -> Vec<(Sign, Arc<str>, bool)> {
+/// back, it's the one who wrote what came back. One that others have pushed along, and that
+/// is still the same in the text, comes with the beat where it was.
+pub(super) fn fresh(was: &Hand, is: &Hand, changes: &[Change], me: &str) -> Vec<(Sign, Glow)> {
     let now = same_tracks(&was.song, &is.song);
     let before = was.steps.iter().filter_map(sign);
     let before: HashSet<Sign> = before.map(|sign| (now(sign.0), sign.1, sign.2, sign.3, sign.4)).collect();
     let far = |step: &Step, at: &Range<usize>| {
         at.start.saturating_sub(step.place.to).max(step.place.from.saturating_sub(at.end))
     };
-    let new = is.steps.iter().filter_map(|step| Some((step, sign(step)?)));
-    let new = new.filter(|(_, sign)| !before.contains(sign));
-    new.filter_map(|(step, sign)| {
+    // (what is written once and played four times has four beats, one after the other)
+    let kept = Kept::new(&was.text, &is.text);
+    let mut stood: HashMap<(u16, usize), VecDeque<f64>> = HashMap::new();
+    for step in &was.steps {
+        if let Some(((on, ..), at)) = notes_of(step).zip(kept.to(step.place.from..step.place.to)) {
+            stood.entry((now(step.channel), at.start)).or_default().push_back(on);
+        }
+    }
+    let new = is.steps.iter().filter_map(|step| {
+        let (on, ..) = notes_of(step)?;
+        let from = stood.get_mut(&(step.channel, step.place.from)).and_then(VecDeque::pop_front);
+        Some((step, sign(step)?, from.filter(|from| (from - on).abs() > 1e-3)))
+    });
+    let new = new.filter(|(_, sign, _)| !before.contains(sign));
+    new.filter_map(|(step, sign, from)| {
         let to = |change: &Change| change.at.iter().map(|at| far(step, at)).min().unwrap_or(usize::MAX);
         let by = changes.iter().rev().min_by_key(|change| to(change))?;
         let wrote = by.wrote.iter().find(|(at, _)| at.start < step.place.to && step.place.from < at.end);
         let who = wrote.map_or(&by.who, |(_, who)| who);
-        Some((sign, Arc::from(who.as_str()), who == me))
+        let from = from.filter(|_| !by.yours);
+        Some((sign, Glow { age: 0.0, who: Arc::from(who.as_str()), yours: who == me, from }))
     })
     .collect()
 }
