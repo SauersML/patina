@@ -768,6 +768,44 @@ fn the_same_new_line_from_two_stands_there_once() {
     assert_eq!((song.text().matches("C3:4").count(), song.aside().len()), (2, 0));
 }
 
+/// Somebody writes four lines anew, as eight or as three, and meanwhile somebody else puts a
+/// wish between the second and the third. The block arrives, nothing is set aside, and the
+/// wish is still next to one of the two notes it was put between, whoever was first.
+#[test]
+fn a_wish_in_a_block_that_is_written_anew_stays_beside_its_note() {
+    let song = |block: &str| format!("bpm 120\ntrack bass\n{block}track lead\nC5:16\n");
+    let (old, wished) = ("C2:4\nD2:4\nE2:4\nF2:4\n", "C2:4\nD2:4\n#? 3 higher\nE2:4\nF2:4\n");
+    let more = "C2:2 G2\nC2:2 A2\nD2:2 A2\nD2:2 B2\nE2:2 B2\nE2:2 C3\nF2:2 C3\nF2:2 D3\n";
+    let fewer = "C2:2 G2\nD2:2 A2\nF2:2 C3\n";
+    for (block, wish_first) in [(more, true), (more, false), (fewer, true), (fewer, false)] {
+        let mut lark = open("lark.1", &song(old));
+        let mut wren = Song::join("wren.2");
+        let (to_wren, to_lark) = (lark.connect(), wren.connect());
+        let talk = |lark: &mut Song, wren: &mut Song| loop {
+            let (a, b) = (lark.lines(to_wren), wren.lines(to_lark));
+            if a.is_empty() && b.is_empty() {
+                break;
+            }
+            a.iter().for_each(|line| wren.hear(to_lark, line).unwrap());
+            b.iter().for_each(|line| lark.hear(to_wren, line).unwrap());
+        };
+        talk(&mut lark, &mut wren);
+        let (first, second) = if wish_first { (wished, block) } else { (block, wished) };
+        lark.outside(&song(first)).unwrap().unwrap();
+        wren.outside(&song(second)).unwrap().unwrap();
+        talk(&mut lark, &mut wren);
+
+        let text = lark.text();
+        assert_eq!(text, wren.text());
+        assert!(lark.aside().is_empty(), "wish first: {wish_first}\n{text}");
+        assert_eq!(text.replace("#? 3 higher\n", ""), song(block), "wish first: {wish_first}");
+        let lines: Vec<_> = text.lines().collect();
+        let at = lines.iter().position(|line| line.starts_with("#?")).unwrap();
+        let is_near = |line: &str| line.starts_with("D2") || line.starts_with("E2");
+        assert!(is_near(lines[at - 1]) || is_near(lines[at + 1]), "wish first: {wish_first}\n{text}");
+    }
+}
+
 /// A hand tries another note, and may take it back. What somebody saves then belongs to the
 /// note that stands there, however much more the other one looks like theirs.
 #[test]
