@@ -45,6 +45,8 @@ pub(super) struct Sheet {
     sure: bool,
     /// The last look found another file than the one before.
     moved: bool,
+    /// Since when somebody has saved here and doesn't know yet what came of it.
+    saved: Option<Instant>,
     /// It is empty, and nobody has been told yet.
     blank: bool,
     /// What it said last, whoever wrote it. None: what it says is news, whatever it is.
@@ -323,8 +325,8 @@ impl Sheet {
     fn with(path: &Path, seen: Stamp, text: String) -> Self {
         let (path, since, were, told) = (path.to_path_buf(), Instant::now(), Vec::new(), PathBuf::new());
         let (sure, moved, blank, gone, half) = (false, false, false, false, false);
-        let (says, odd) = (Some(text), false);
-        Self { path, seen, since, sure, moved, blank, says, odd, were, number: 0, told, gone, half, stuck: None }
+        let (says, odd, saved) = (Some(text), false, None);
+        Self { path, seen, since, sure, moved, blank, saved, says, odd, were, number: 0, told, gone, half, stuck: None }
     }
 
     /// A new one with this text. A file that is there already stays as it is.
@@ -446,6 +448,18 @@ impl Sheet {
         self.moved || self.were.iter().any(|before| before.news)
     }
 
+    /// Somebody has saved here, and a while later nothing new was found: it was gone
+    /// before it could be read, or it says what is known. (An editor may take longer to write.)
+    pub fn came_to_nothing(&self) -> bool {
+        let goes_on = self.blank || self.is_unclear();
+        !goes_on && self.saved.is_some_and(|since| since.elapsed() > TICK)
+    }
+
+    /// Whoever has saved here is told now what came of it. False: nobody has.
+    pub fn answered(&mut self) -> bool {
+        self.saved.take().is_some()
+    }
+
     /// Is there something that stood there before, and `look` hasn't said it yet?
     pub fn has_before(&self) -> bool {
         self.were.iter().any(|before| before.news)
@@ -465,6 +479,9 @@ impl Sheet {
             i += 1;
             let seen = stamp(&before.path.to_string_lossy());
             if seen != before.seen {
+                if before.seen.is_some() && seen.is_some() {
+                    self.saved.get_or_insert_with(Instant::now);
+                }
                 (before.seen, before.since, before.news) = (seen, Instant::now(), true);
                 continue;
             }
@@ -518,6 +535,9 @@ impl Sheet {
         self.moved = seen != self.seen;
         if self.moved {
             (self.seen, self.since, self.sure, self.blank) = (seen, Instant::now(), false, false);
+            if seen.is_some() {
+                self.saved.get_or_insert(self.since);
+            }
             return None;
         }
         if self.sure {
@@ -574,6 +594,7 @@ impl Sheet {
         }
         if is_back {
             self.unread();
+            self.saved.get_or_insert(self.since);
             if let Some(at) = told {
                 self.were[at].only = false;
             }
@@ -839,7 +860,7 @@ fn come(new: &Path, path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{bring_back, change_places, clear_up, coming, give_way, hash, make_way, named, now, patiently};
-    use super::{place, put_away, take_place, Sheet, BLINK, STAYS};
+    use super::{place, put_away, take_place, Sheet, BLINK, STAYS, TICK};
     use crate::hand::Splice;
     use crate::live::house::House;
     use std::path::{Path, PathBuf};
@@ -1367,6 +1388,24 @@ mod tests {
         assert_eq!((read(&theirs).as_str(), read(&path).as_str()), ("theirs", "new"));
         assert_eq!(names(&dir), ["x.before-2.song", "x.before.song", "x.song"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An editor that writes for longer than anybody waits for an answer doesn't hear that
+    /// nothing came of it.
+    #[test]
+    fn a_save_that_goes_on_has_not_come_to_nothing() {
+        let Some((dir, path)) = folder("goes-on", "bpm 120\n") else { return };
+        let (mut sheet, mut text) = Sheet::open(&path).unwrap();
+        let since = Instant::now();
+        while since.elapsed() < TICK + BLINK {
+            text.push_str("# more\n");
+            std::fs::write(&path, &text).unwrap();
+            assert!(sheet.look().is_none() && !sheet.came_to_nothing());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(sheet.look(), Some((Ok(text), None)));
+        assert!(sheet.answered());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Somebody saves the whole file again and again, in both ways editors have,

@@ -23,15 +23,19 @@
 //            score puts them (pitch.rs).
 //
 // score.rs reads the notes, findings.rs decides what is worth a sentence,
-// say.rs prints.
+// beside.rs says who is in front of whom, say.rs prints. In which bar what stands comes
+// from the song's text (look.rs).
 
 mod attack;
+mod beside;
 mod findings;
 mod pitch;
 mod say;
 mod score;
 
 use crate::audition::{Audition, Cut};
+use crate::hand::Hand;
+use crate::look;
 use crate::mastering::TruePeak;
 use crate::pipeline::Pipeline;
 use crate::render::Meter;
@@ -40,6 +44,7 @@ use crate::song::{EventKind, Param, Song};
 use crate::voice_manager::{bus_for_channel, BusFrame, MIX_CHANNEL};
 use score::Note;
 use std::ops::Range;
+use std::path::Path;
 use std::sync::{mpsc::sync_channel, Arc};
 
 const RATE: f32 = 48000.0;
@@ -69,6 +74,8 @@ const VERY_QUIET: f32 = -32.0;
 /// blocks may wait.
 const BLOCK: usize = 8192;
 const WAITING: usize = 4;
+/// Of so many bars it is said beat by beat what stands in them.
+const MOST_BARS: u32 = 16;
 /// A sound is gone in a band where the others have this many times its power:
 /// K of the 1997 model above 1 kHz, -3 dB. The model lets K rise to 13.5 dB at
 /// 50 Hz, but that is for a tone in noise: two equally loud basses would each
@@ -91,6 +98,11 @@ patina listen <song> [options]: a song in numbers and words
     attacks heard  how many of its attacks get through the others
     most at  the frequency where most of it is
     in tune  how far its held notes sound from their written pitch, cents
+
+Under the table it says in words who is in front of whom, and at the end of up to
+16 bars (a short song, or a --range) what each beat of a track holds: D4,E4 are
+half a beat each, C4+E4 begin together, - is held on, . is a rest, and what is off
+every grid has a ~. These two are not in the JSON.
 
 What it tells you to try was tried, on paper: the hidden track up, by at most
 10 dB. The smallest step that lets 30 % through and hides nobody else is
@@ -152,9 +164,20 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     let wishes = wishes.iter().map(|w| heard.grant(w)).collect::<Result<Vec<_>, _>>()?;
     match json {
         true => print!("{}", heard.json(path, &wishes)),
-        false => print!("{}\nWhat the columns mean: patina listen --help\n", heard.report(all, &wishes)),
+        false => {
+            print!("{}", heard.report(all, &wishes));
+            if let Some(bars) = heard.bar_by_bar(path) {
+                print!("\nBeat by beat:\n{bars}");
+            }
+            println!("\nWhat the columns mean: patina listen --help");
+        }
     }
     Ok(())
+}
+
+/// `F#4`, as a song writes it.
+pub(crate) fn note_name(pitch: f32) -> String {
+    score::name(pitch)
 }
 
 /// Frequency to ERB number and back.
@@ -780,6 +803,15 @@ impl Heard {
             }
         }
         self.tracks.retain(|t| bus_for_channel(t.channel).is_none());
+    }
+
+    /// What stands in which bar of what was listened to, if it is short enough.
+    fn bar_by_bar(&self, path: &str) -> Option<String> {
+        let text = std::fs::read_to_string(path).ok().filter(|_| self.beats)?;
+        let hand = Hand::read(&text, Path::new(path).parent()).ok()?;
+        let to = (!self.whole).then_some(self.places.len() as u32);
+        let wanted = |name: &str| self.tracks.iter().any(|track| track.name == name);
+        look::table(&hand, (self.place(0.0) as u32 + 1, to), MOST_BARS, wanted)
     }
 
     /// Where a run of places is, as `--range` takes it, and how many more

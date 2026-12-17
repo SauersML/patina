@@ -65,6 +65,11 @@ automate lead.cutoff
 - For lanes: only `*`. It slows breakpoints down; a `{formula}` keeps its speed and runs longer.
 - `vel=` and `len=` on its line are its own, else the track's. It may play phrases defined above it, and holds no `>16`.
 
+## Sounds
+
+`patch=NAME` is a finished sound. One of your own is a `synth` block in the song, played with
+`synth=NAME`: [own-synth.md](own-synth.md).
+
 ## Drums
 
 `track NAME kit=909` is a drum machine of its own: `BD` `SD` `RS` `CP` `CH` `OH`, the
@@ -140,7 +145,8 @@ knob; `automate lead.cutoff` is one track's. The first token is where the lane s
 beat 16. Shapes: `lin`, `exp` (for frequencies), `log`, `smooth`, `step`.
 
 `set reverb_wet=0.2 lead.cutoff=900` sets knobs that stay put, any number on a line,
-under the `track` line they belong to. A lane written after it takes over.
+under the `track` line they belong to. A lane written after it takes over, also from what
+stands on the track line itself (`reverb_send=`).
 
 **The room is on unless the song turns it off.** `reverb_wet` starts at 0.3 and sends
 the whole mix into the reverb, dry recordings too. Only a `vocal=` track gets a fifth
