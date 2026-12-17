@@ -1074,6 +1074,31 @@ fn what_is_sung_stands_in_the_song() {
     assert_eq!(file.text(), SONG);
 }
 
+/// As long as the microphone is open there is a light, also before the song is heard and
+/// where one doesn't see the track; and Escape shuts it, with nothing written.
+#[test]
+fn nobody_is_listened_to_unseen() {
+    use crate::sing::ear::Ear;
+    let file = File::new("sung-light", SONG);
+    let mut player = Player::new(&file);
+    player.page.is_sung(Ear::has_heard(vec![0.0; 100], 24000, Instant::now(), 0.0), "keys");
+    let inside = |at: Option<Pos2>| at.is_some_and(|at| SCREEN.contains(at));
+    assert!(player.page.now().is_none() && inside(player.find("let Tab go")));
+    player.note(18.0, 69.0);
+    player.page.top -= 2000.0;
+    player.page.seen = None;
+    assert!(inside(player.find("let Tab go")));
+    // (a tap, and it says how it ends)
+    player.press(Modifiers::NONE, Key::Tab);
+    assert!(inside(player.find("Tab when you are done")));
+    player.press(Modifiers::NONE, Key::Escape);
+    assert!(!player.page.is_sung_to() && player.find("Tab when").is_none());
+    assert_eq!(file.text(), SONG);
+    // and the keyboard is still the surface's own
+    player.press(Modifiers::NONE, Key::Space);
+    assert!(player.line().said().is_some());
+}
+
 /// A new track has nothing on it yet, and its first notes can be sung.
 #[test]
 fn an_empty_track_can_be_sung_into() {

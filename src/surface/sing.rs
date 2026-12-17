@@ -27,6 +27,8 @@ const UNSURE_S: f64 = 0.03;
 /// Quieter than this there is no thread, dB, and so much louder it is at its thickest.
 const FAINT_DB: f64 = -55.0;
 const LOUD_DB: f64 = 40.0;
+/// The light of the open microphone is so wide, and at its loudest twice that.
+const LIGHT: f32 = 18.0;
 /// Two moments further apart than this are not one thread, beats.
 const APART: f64 = 0.25;
 
@@ -101,6 +103,11 @@ impl Page {
             self.voice = None;
             self.booth.hush();
             return;
+        }
+        if self.hand.song.tracks.iter().all(|track| track.0 != voice.into.track) {
+            self.voice = None;
+            self.booth.hush();
+            return self.remark("somebody has taken that track out", None);
         }
         let over = voice.plays && now.is_none();
         voice.plays |= now.is_some();
@@ -238,11 +245,18 @@ impl Page {
             painter.line_segment([a, b], Stroke::new(5.0 + 9.0 * loud, YOU.gamma_multiply(0.10)));
             painter.line_segment([a, b], Stroke::new(1.0 + 2.5 * loud, YOU.gamma_multiply(0.45 + 0.55 * loud)));
         }
-        let (Some(voice), Some(now)) = (voice, now) else { return };
+        let Some(voice) = voice else { return };
+        // (wherever one looks, and before the song is heard too: nobody is listened to unseen)
+        let begins = match self.coming {
+            Some(Course::From { beat, .. }) => beat,
+            _ => self.from,
+        };
+        let now = now.unwrap_or(begins);
         let last = into.thread.last().filter(|mote| (0.0..APART).contains(&(now - mote.beat)));
         let y = last.and_then(place).map_or(view.lane_y(lane), |at| at.y);
-        let (at, loud) = (pos2(view.x(now), y), last.map_or(0.0, |mote| mote.loud));
-        painter.circle_filled(at, 9.0 + 9.0 * loud, YOU.gamma_multiply(0.18));
+        let seen = Rect::from_min_max(pos2(view.field.left(), view.edge()), view.field.max).shrink(LIGHT);
+        let (at, loud) = (seen.clamp(pos2(view.x(now), y)), last.map_or(0.0, |mote| mote.loud));
+        painter.circle_filled(at, 0.5 * LIGHT * (1.0 + loud), YOU.gamma_multiply(0.18));
         painter.circle_filled(at, 3.5 + 1.5 * loud, YOU);
         if self.new_voice {
             let words = if voice.free { "Tab when you are done" } else { "Sing, and let Tab go" };
