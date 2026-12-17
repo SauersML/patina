@@ -93,6 +93,28 @@ fn finds(next: &mut Song, name: &str, left: &str) -> bool {
     stood.map(|stood| next.outside_left(left, stood).unwrap()).is_some()
 }
 
+/// lark takes a line out, and so does wren, or wren writes something else there. crow's program
+/// is killed before it has heard of either. Its file still has the line, and one more: only that
+/// one is new.
+#[test]
+fn what_two_took_out_before_a_kill_stays_out() {
+    for instead in ["", "# wren\n"] {
+        let mut three = Three::new(SONG);
+        says(&mut three.songs[CROW], "# one\n", "# crow\n");
+        three.meet(&EVERYBODY);
+        let left = with(three.songs[CROW].text(), "# three\n", "# more\n");
+        for (who, new) in [(LARK, ""), (WREN, instead)] {
+            let new = three.songs[who].text().replace("# two\n", new);
+            writes(&mut three.songs[who], new);
+        }
+        let mut next = three.next("crow.bbbbb");
+        let now = next.text().to_string();
+        assert!(!now.contains("# two\n"), "{now}");
+        assert!(finds(&mut next, "crow", &left));
+        assert_eq!(next.text(), with(&now, "# three\n", "# more\n"));
+    }
+}
+
 /// 1. crow writes a line, and everybody hears it.
 /// 2. wren changes a note and writes a line. In everyone's order that comes before most of
 ///    lark's, but it's long on its way.
