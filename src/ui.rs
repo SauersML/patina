@@ -398,10 +398,21 @@ fn tuner_tab(ui: &egui::Ui, corner: Pos2, width: f32, notes: &roll::Page, open: 
 impl SynthUI {
     /// The window of a synth without a song. Hardware powers on IN a state —
     /// the Polymoog test sheet notes "Preset 8 always comes on first". Patina
-    /// comes on in Init.
+    /// comes on in Ember: the first key somebody strikes sounds like something.
     pub fn new(voice_manager: Arc<Mutex<VoiceManager>>) -> Self {
+        Self::comes_on_in("Ember", voice_manager)
+    }
+
+    /// The window of a synth that another program plays (`--osc`). It counts on
+    /// every knob being where Init has it.
+    pub fn for_a_program(voice_manager: Arc<Mutex<VoiceManager>>) -> Self {
+        Self::comes_on_in("Init", voice_manager)
+    }
+
+    fn comes_on_in(sound: &str, voice_manager: Arc<Mutex<VoiceManager>>) -> Self {
         let mut ui = Self::over_a_song(voice_manager);
-        let (name, text) = crate::patch::FACTORY[0];
+        let mut factory = crate::patch::FACTORY.iter();
+        let (name, text) = factory.find(|(name, _)| *name == sound).expect("a sound of the factory's");
         ui.select_patch(name, text);
         ui
     }
@@ -2247,7 +2258,7 @@ mod tests {
         look(&mut ui);
         assert!(playing(&ui, 2));
         let (began, text) = &ui.kept[0];
-        assert_eq!(began, crate::patch::FACTORY[0].0);
+        assert_eq!(began, "Ember");
         assert!(text.contains("cutoff 432"), "what was changed is kept");
 
         // A click after it counts, not the program
@@ -2262,13 +2273,13 @@ mod tests {
     fn the_strip_lights_a_patch_only_while_it_is_what_you_hear() {
         let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
         let mut ui = SynthUI::new(Arc::clone(&vm));
-        let (name, text) = crate::patch::FACTORY[1];
-        let (init, init_text) = crate::patch::FACTORY[0];
+        let (first, first_text) = crate::patch::FACTORY[1];
+        let (name, text) = crate::patch::FACTORY[2];
         let lit =
             |ui: &SynthUI, name: &str, text: &str| ui.is_chosen(name, text) && ui.patch_untouched();
-        assert!(lit(&ui, init, init_text), "the synth powers on in Init");
+        assert!(lit(&ui, first, first_text), "the synth powers on in Ember");
         ui.select_patch(name, text);
-        assert!(lit(&ui, name, text) && !lit(&ui, init, init_text));
+        assert!(lit(&ui, name, text) && !lit(&ui, first, first_text));
 
         ui.shift_octave(1);
         ui.display.capture(&vm.lock());
