@@ -1,0 +1,87 @@
+name: lab lacquer icon
+# The Mac's app with its icon, as scripts/bundle-app.sh makes it, but built fast and for this Mac's processor only: in Finder, in the Dock, and its window (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/lacquer-icon-look-3"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-lacquer-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: One quick build in place of two slow ones
+        run: |
+          mkdir -p "$RUNNER_TEMP/look"
+          sed -i '' \
+            -e 's|--release --bin patina --target aarch64-apple-darwin|--locked --profile fast --bin patina|' \
+            -e 's|target/aarch64-apple-darwin/release/patina ||' \
+            -e 's|x86_64-apple-darwin/release|x86_64-apple-darwin/fast|' scripts/bundle-app.sh
+          git diff scripts
+          test "$(git diff --numstat scripts | cut -f1)" = 2
+      - name: The app
+        id: app
+        timeout-minutes: 15
+        run: |
+          scripts/bundle-app.sh
+          codesign --verify --strict target/bundled/Patina.app
+          ls -l target/bundled/Patina.app/Contents/Resources
+      - name: The sizes in its icon file
+        timeout-minutes: 2
+        run: |
+          iconutil --convert iconset --output "$RUNNER_TEMP/Patina.iconset" target/bundled/Patina.app/Contents/Resources/Patina.icns
+          ls -l "$RUNNER_TEMP/Patina.iconset"
+          for size in 512 128 32 16; do
+            cp "$RUNNER_TEMP/Patina.iconset/icon_${size}x$size.png" "$RUNNER_TEMP/look/file-$size.png"
+          done
+      # From here on each step has its own few minutes, and the next one comes in any case
+      - name: In the Dock
+        if: always() && steps.app.outcome == 'success'
+        timeout-minutes: 3
+        run: |
+          open target/bundled/Patina.app
+          sleep 15
+          screencapture -x "$RUNNER_TEMP/look/dock.png"
+          defaults write com.apple.dock persistent-apps -array
+          defaults write com.apple.dock tilesize -int 128
+          killall Dock
+          sleep 10
+          screencapture -x "$RUNNER_TEMP/look/dock-large.png"
+          pkill -x Patina
+      - name: In Finder
+        if: always() && steps.app.outcome == 'success'
+        timeout-minutes: 3
+        run: |
+          open -R target/bundled/Patina.app
+          sleep 10
+          screencapture -x "$RUNNER_TEMP/look/finder.png"
+      - name: Its window
+        if: always() && steps.app.outcome == 'success'
+        timeout-minutes: 6
+        run: bash lab/look.sh target/bundled/Patina.app/Contents/MacOS/Patina "$RUNNER_TEMP/look"
+      # This call stood still for 33 minutes once. Is it our icon, or this Mac?
+      - name: The icon that macOS gives a program, of one of its own apps and of ours
+        if: always() && steps.app.outcome == 'success'
+        timeout-minutes: 3
+        run: |
+          [ -x "$RUNNER_TEMP/eye" ] || swiftc -O lab/eye.swift -o "$RUNNER_TEMP/eye"
+          for app in /System/Applications/Calculator.app "$PWD/target/bundled/Patina.app"; do
+            out="$RUNNER_TEMP/look/asked-$(basename "$app" .app).png"
+            if perl -e 'alarm 30; exec @ARGV' "$RUNNER_TEMP/eye" icon "$app" "$out" 128; then
+              echo "$app: there"
+            else
+              echo "$app: none after 30 s, or an error"
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: look
+          path: ${{ runner.temp }}/look
