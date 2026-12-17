@@ -1,0 +1,11 @@
+# A crash turns into the chord you hold. Struck metal, and every one of its
+# tones is pulled by the nearest overtone of the key until it falls into step.
+synth anneal
+  lock   = 0 0..1               # 0 is struck metal, 1 the chord: for a lane or the wheel
+  after  = 3s 0..30             # a held key gets there by itself, this long after the blow; 0 never
+  bright = 9khz 300hz..16khz
+  heat   = 1.2 0.1..6           # how hard it is driven
+  alone  = after > 0 ? (max(t - 300ms, 0)/max(after, 100ms))^2 : 0
+  tones  = metal(pitch, lock + alone, vel)*vel | lowpass(bright)
+  out    = drive(tones/8, heat)
+  release = 1.5s

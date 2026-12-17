@@ -19,6 +19,7 @@
 //   mod.rs    the block's lines, knobs and settings
 //   code.rs   from expressions to a flat list of steps
 //   play.rs   the steps run a block at a time, voices, `harmonics`
+//   metal.rs  `metal`, a cymbal that falls into step with the key
 //   math.rs   the arithmetic, branch-free
 //
 // The whole thing is compiled when the song loads. A song without a `synth`
@@ -26,6 +27,7 @@
 
 mod code;
 mod math;
+mod metal;
 mod play;
 
 pub use play::SynthInstrument;

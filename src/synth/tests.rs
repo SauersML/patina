@@ -369,6 +369,9 @@ fn a_wild_line_never_gets_loud() {
         "harmonics(pitch*1000000, 1/k)",
         "saw(pitch)*env(0s, 0s, 9, 0s)",
         "smooth(saw(pitch), 0s)",
+        "metal(pitch*1000000, 1, 99)",
+        "metal(pitch - pitch, 1000*saw(pitch), 0 - 1)",
+        "metal(pitch*exp(t*1000), 1/(t - t))",
         "saw(pitch)*noise(t*1000000000000)",
         "hiss(t*1000000)*rand(t*1000000000000)",
     ] {
@@ -408,6 +411,63 @@ fn the_machines_work() {
     near(tone("out = sine(pitch*12st) * -6db", 500.0, 1000.0), 0.50119);
 }
 
+/// How much of a sound, up to 2 kHz, stands on the overtones of `hz` (8 cents
+/// to each side and what the window spreads), 0..1. And how much would by
+/// chance: if what lies around each overtone lay there anyhow.
+fn on_overtones(x: &[f64], hz: f64) -> (f64, f64) {
+    let bin = SR as f64 / x.len() as f64;
+    let (mut on, mut chance, mut all) = (0.0, 0.0, 0.0);
+    for f in (1..).map(|i| i as f64 * bin).skip_while(|f| *f < 30.0).take_while(|f| *f < 2000.0) {
+        let k = (f / hz).round().max(1.0);
+        let reach = 0.0046 * k * hz + 2.0 * bin;
+        let around = if k == 1.0 { 1.5 * hz - 30.0 } else { hz };
+        let e = level(x, f).powi(2);
+        all += e;
+        chance += e * (2.0 * reach / around).min(1.0);
+        if (f - k * hz).abs() <= reach {
+            on += e;
+        }
+    }
+    (on / all, chance / all)
+}
+
+/// Struck metal has nothing to do with the key; pulled all the way it is the
+/// key's own overtones and in tune, and it moves with the key.
+#[test]
+fn metal_falls_into_step_with_the_key() {
+    let part = |lock: f64, hz: f64| on_overtones(&hear(&format!("out = metal(pitch, {lock})"), hz, 1.5)[48_000..], hz);
+    // (one blow has a few loud tones, and one of them may sit on an overtone:
+    // so many keys together. Of 400 blows that knew nothing of the key, 99 in
+    // 100 had less than 1.38 times what chance gives)
+    let keys = [55.0, 73.42, 98.0, 110.0, 146.83, 196.0, 220.0, 311.13, 415.3, 523.25];
+    let metal = keys.map(|hz| part(0.0, hz));
+    let (on, chance) = metal.iter().fold((0.0, 0.0), |(a, b), m| (a + m.0 / 10.0, b + m.1 / 10.0));
+    let way = [55.0, 110.0, 220.0, 523.25].map(|hz| (hz, [0.0, 0.5, 1.0].map(|lock| part(lock, hz).0)));
+    let x = hear("out = metal(pitch*(t < 0.5s ? 1 : 1.5), 1)", 220.0, 1.5);
+    let (before, after) = (on_overtones(&x[4800..24_000], 220.0).0, on_overtones(&x[48_000..], 330.0).0);
+    println!("on overtones: struck {on:.3}, by chance {chance:.3}, each key {metal:.2?}");
+    println!("on overtones: struck, half way, standing {way:.3?}");
+    println!("on overtones: {before:.3}, a fifth up {after:.3}");
+    assert!(on < 1.38 * chance, "{on} {chance}");
+    for (hz, [metal, half, chord]) in way {
+        assert!(chord > 0.85, "{hz} Hz: {chord}");
+        // (at the highest key all have locked half way there)
+        assert!(hz > 500.0 || metal < half && half < chord, "{hz} Hz: {metal} {half} {chord}");
+    }
+    assert!(before > 0.85 && after > 0.85, "{before} {after}");
+}
+
+/// On the way from metal to chord no hole opens and nothing jumps out.
+#[test]
+fn metal_stays_as_loud_on_its_way() {
+    for hz in [55.0, 110.0, 220.0, 440.0] {
+        let x = hear("out = metal(pitch, (t/3s)^2)", hz, 5.0);
+        let db: Vec<f64> = x[38_400..].chunks_exact(24_000).map(|x| 20.0 * rms(x).log10()).collect();
+        let (low, high) = db.iter().fold((f64::MAX, f64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+        assert!(high - low < 6.0, "{hz} Hz: {db:.1?} dB");
+    }
+}
+
 #[test]
 fn errors_name_the_line_and_the_cure() {
     for (lines, line, says) in [
@@ -425,6 +485,7 @@ fn errors_name_the_line_and_the_cure() {
         ("out = saw(pitch)*k", 2, "it says k or f"),
         ("out = saw(pitch)*sum(2, i) + i", 2, "`i` counts the copies"),
         ("out = saw(pitch) | lowpass()", 2, "lowpass(sound, 800hz, resonance)"),
+        ("out = metal(pitch)", 2, "metal(pitch, how far it has locked"),
         ("out = delay(saw(pitch), 2s)", 2, "echo_send="),
         ("out saw(pitch)", 2, "`name = sound`"),
         ("gain = 3\nout = saw(pitch)", 2, "every track has"),

@@ -6,7 +6,7 @@
 // as many and the result comes down through two half-band filters once, at
 // the end of the voice, so nothing folds back and no two parts of a sound
 // are late against each other. What has no overtones of its own to lose
-// (`harmonics`, `hiss`) is made at the song's rate and brought up.
+// (`harmonics`, `hiss`, `metal`) is made at the song's rate and brought up.
 //
 // `harmonics` is a stack of sines k = 1, 2, 3 .. on one phase: harmonic k is
 // the k-th power of e^(i phase), so each costs one complex multiplication a
@@ -18,6 +18,7 @@
 
 use super::code::{Arg, Code, Line, Op, Pass, Run, Wave};
 use super::math::{self, pick, sine};
+use super::metal::Metal;
 use super::Synth;
 use crate::oscillator::PROGRAM_V;
 use crate::physical::{Bend, Gate};
@@ -312,6 +313,7 @@ struct Voice {
     tanks: Vec<Vec<f32>>,
     risers: Vec<[Half; 2]>,
     loud: Vec<Loudness>,
+    metals: Vec<Metal>,
     down: [Half; 2],
     /// The output's own high-pass (5 Hz): last in, last out.
     dc: [[f32; 2]; 2],
@@ -362,6 +364,7 @@ impl Voice {
                     scatter: 0.0,
                 })
                 .collect(),
+            metals: (0..code.metals).map(|_| Metal::new(r.song)).collect(),
             down: Default::default(),
             dc: [[0.0; 2]; 2],
             gate: 0.0,
@@ -446,6 +449,7 @@ impl Voice {
             tanks: &mut self.tanks,
             risers: &mut self.risers,
             loud: &mut self.loud,
+            metals: &mut self.metals,
         };
         let mut ringing = false;
         for line in &code.main {
@@ -499,6 +503,7 @@ struct Memory<'a> {
     tanks: &'a mut [Vec<f32>],
     risers: &'a mut [[Half; 2]],
     loud: &'a mut [Loudness],
+    metals: &'a mut [Metal],
 }
 
 fn tank_length(seconds: f32, r: &Rates) -> usize {
@@ -524,7 +529,7 @@ fn run(line: &Line, code: &Code, desk: &mut Desk, note: &[[f32; 2]], now: &Now, 
         desk.end[line.out[0] as usize] = v;
         return;
     }
-    if let Op::Harmonics(_) | Op::Hiss = line.op {
+    if let Op::Harmonics(_) | Op::Hiss | Op::Metal = line.op {
         let mut slow = [[0.0; BLOCK]; 2];
         if line.op == Op::Hiss {
             let shelf = Shelf { note, end: &desk.end, blocks: &desk.blocks, n: now.n };
@@ -532,6 +537,11 @@ fn run(line: &Line, code: &Code, desk: &mut Desk, note: &[[f32; 2]], now: &Now, 
                 let which = shelf.get(line.args[0], ear).last();
                 hiss(&mut m.cells[line.cell + ear], which, now, line.extra, &mut slow[ear]);
             }
+        } else if line.op == Op::Metal {
+            let shelf = Shelf { note, end: &desk.end, blocks: &desk.blocks, n: now.n };
+            let [hz, lock, hit, _] = line.args.map(|a| shelf.get(a, 0).last());
+            let first = now.first.then(|| now.luck.to_bits() ^ line.cell as u32);
+            m.metals[line.cell].block(first, hz, lock, hit, &mut slow);
         } else {
             harmonics(line, code, desk, note, now, r, m, &mut slow);
         }

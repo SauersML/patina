@@ -32,6 +32,13 @@ Numbers take units: `9ms 2s 800hz 2khz -6db 7st 10ct`. All the arithmetic and fu
 
 `harmonics(pitch, how loud)` stacks sines and asks your formula how loud each one is: `k` is its number, `f` its frequency. `1/k` is a saw, `k % 2 / k` a square, `exp(-((f - 700hz)/200hz)^2)` a bump at 700 Hz, and since the formula can move, so can any filter you can think of. The whole keeps the strength of one sine. A third word scatters where the sines start (0..1).
 
+`metal(pitch, lock)` is a blow on a big cymbal, some 230 tones that are no key's overtones. `lock` pulls each of them toward the overtone of `pitch` nearest to it. At 0 it is only metal. As it rises, the tones rub against the key slower and slower and fall into step one by one, the bass last, and at 1 they stand: out of the crash comes the note, or the chord if you hold one, for as long as you hold it. Nothing slides on the way. A third word is how hard it is hit (0..1, softer is darker). `synth=anneal` is this and little else: a held key locks by itself within `after=3s`, `lock` starts it further along or does it from a lane (`after=0`), `bright` and `heat` are its treble and its drive. Demo: `songs/anneal.song`.
+
+```song
+track crash synth=anneal after=4s reverb_send=0.3
+[Bb1 F2 D3 A3]:12
+```
+
 **What sound goes through.** `x | f(a)` is `f(x, a)`, so a chain reads from left to right:
 
 | | |
