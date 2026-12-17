@@ -4554,6 +4554,43 @@ fn a_bounce_plays_only_its_tracks() {
     assert!(ducked("[C2 G2 C3 G3]:4") != ducked("R:4"), "the duck is gone");
 }
 
+/// A `bounce` whose tracks have been silent for half a minute starts there and not at
+/// the first beat: the same notes, as loud as in the song. Where they play on, or
+/// hold a note all that time, the reel is the song's own sound, sample by sample.
+#[test]
+fn a_bounce_after_a_silence_starts_there() {
+    let level = |x: &[f32]| (x.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+    let mut unity = 0.0;
+    for (tracks, early) in [("bell", 36), ("hum", 36), ("late", 1)] {
+        let mut song = parse_song(&format!(
+            "bpm 120\ntail 0.5\nautomate reverb_wet\n0.2\ntrack hum\nC3:96\ntrack bell\n(C5:0.5 R:7.5)x12\n\
+             track late piano\nC4:0.5 R:71.5 C3 E3 G3 B3 D4 F4 A4 C5 Bb3 Ab3 Gb3 Eb3 Db4 G4 E4 D3\n\
+             bounce b from 72..88 tracks={tracks}\n\
+             track mem sample=@b slice=1 vel=1\n>100 0\n"
+        ))
+        .unwrap();
+        let heard = song.bounces[0].tracks.clone().unwrap();
+        let (part, before) = part_to_bounce(&mut song, Some(&heard), 36 * 48000, 44 * 48000, 48000.0);
+        assert_eq!(before, early * 48000, "{tracks}");
+        assert!((end_seconds(&part) - early as f64 - 8.0).abs() < 1e-3, "{tracks} plays {} s", end_seconds(&part));
+
+        // the same span in a render from the first beat
+        let reel = song.samplers[0].data.left.clone();
+        crate::audition::drop_unheard(&mut song, &heard);
+        let whole: Vec<f32> =
+            render_offline_set(&song, 48000.0, Some(heard)).map(|x| x.0).skip(36 * 48000).take(reel.len()).collect();
+        let up = level(&reel) / level(&whole);
+        if early == 36 {
+            let off = whole.iter().zip(&reel).map(|(w, r)| (*w as f64 * up - *r as f64).abs()).fold(0.0, f64::max);
+            assert!(off < 1e-5, "{tracks} is {off} off the song's own sound");
+            unity = up;
+        }
+        // (sixteen notes, because a single one is louder or softer by chance)
+        let db = 20.0 * (up / unity).log10();
+        assert!(db.abs() < 0.5, "{tracks} is {db} dB off the song");
+    }
+}
+
 /// `bounce` renders a span of the song to a reel; a sampler track
 /// plays it (`sample=@NAME`) at the level it printed, and a slice
 /// track's picks play its slices.
