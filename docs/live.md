@@ -6,6 +6,8 @@ own. What one of them changes, the others see and hear while the music goes on.
 **Not finished yet.** In our trials a line that was saved at the very moment somebody else's
 change arrived could vanish without a word. The causes we know are mended, the long trial
 isn't through. Until it is, look once at the end whether what you saved is there.
+If two people change the same note at the same moment, the line can be unreadable until one
+of them mends it; what was there before goes on playing.
 
 ## You
 
