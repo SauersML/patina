@@ -262,7 +262,7 @@ impl Page {
         if is_open {
             painter.circle_filled(at, 3.5 + 1.5 * loud, YOU);
         } else {
-            painter.circle_stroke(at, 3.5, Stroke::new(1.5, YOU));
+            painter.circle_stroke(at, 3.5, Stroke::new(1.5_f32, YOU));
         }
         if self.new_voice {
             let words = match (is_open, voice.free) {
