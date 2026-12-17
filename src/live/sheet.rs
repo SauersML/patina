@@ -29,8 +29,9 @@ pub(super) struct Sheet {
     moved: bool,
     /// What it said last, whoever wrote it.
     says: String,
-    /// What stood in its place when it was last written, if that was news.
-    was: Option<(PathBuf, Stamp)>,
+    /// What stood in its place when it was last written, if that was news, and
+    /// since when.
+    was: Option<(PathBuf, Stamp, Instant)>,
     /// Since when nothing can be written there.
     stuck: Option<Instant>,
 }
@@ -60,7 +61,8 @@ impl Sheet {
     pub fn new(path: &Path, text: &str) -> Result<Self, String> {
         let fill = || -> io::Result<()> {
             let mut file = std::fs::File::options().write(true).create_new(true).open(path)?;
-            io::Write::write_all(&mut file, text.as_bytes())
+            // (half a song would be taken for one that somebody has cut)
+            io::Write::write_all(&mut file, text.as_bytes()).inspect_err(|_| drop(std::fs::remove_file(path)))
         };
         fill().map_err(|e| format!("{}: {e}", path.display()))?;
         Self::open(path).map(|(sheet, _)| sheet)
@@ -87,16 +89,20 @@ impl Sheet {
     /// What somebody has written, once two looks in a row find the same file. And
     /// whether that was before what the file says now.
     pub fn look(&mut self) -> Option<(Result<String, String>, bool)> {
-        if let Some((path, seen)) = &mut self.was {
+        if let Some((path, seen, since)) = &mut self.was {
             let now = stamp(&path.to_string_lossy());
             if now != *seen {
                 *seen = now;
                 return None;
             }
-            let text = std::fs::read_to_string(&*path);
+            let text = std::fs::read_to_string(&*path).ok().filter(|text| !text.trim().is_empty());
+            // (one that is empty has only just been opened to be written)
+            if text.is_none() && since.elapsed() < BLINK {
+                return None;
+            }
             let _ = std::fs::remove_file(&*path);
             self.was = None;
-            return text.ok().filter(|text| !text.trim().is_empty()).map(|text| (Ok(text), true));
+            return text.map(|text| (Ok(text), true));
         }
         let seen = stamp(&self.path.to_string_lossy());
         self.moved = seen != self.seen;
@@ -138,6 +144,15 @@ impl Sheet {
         }
     }
 
+    /// What was found to have stood there before can't be read. So it has to stand
+    /// there again, for its writer to mend, unless somebody has written since.
+    pub fn put_back(&mut self, text: &str) {
+        let is_ours = std::fs::read(&self.path).is_ok_and(|now| now == self.says.as_bytes());
+        if is_ours && matches!(self.put(text), Ok(true)) {
+            self.unread();
+        }
+    }
+
     fn put(&mut self, text: &str) -> io::Result<bool> {
         // (a link stays a link: what it points to is replaced)
         let path = std::fs::canonicalize(&self.path)?;
@@ -159,7 +174,7 @@ impl Sheet {
             // (nothing is there if this disk can't swap)
             let before = std::fs::read(&new);
             if before.is_ok_and(|before| before != self.says.as_bytes()) {
-                self.was = Some((new, None));
+                self.was = Some((new, None, Instant::now()));
             } else {
                 let _ = std::fs::remove_file(&new);
             }
@@ -245,10 +260,25 @@ fn swap(_: &Path, _: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{patiently, swap};
+    use super::{patiently, swap, Sheet};
     use crate::hand::Splice;
     use crate::live::house::House;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn what_cannot_be_read_stands_there_again_unless_somebody_wrote_since() {
+        let path = std::env::temp_dir().join(format!("patina-back-{}.song", std::process::id()));
+        std::fs::write(&path, "one\n").unwrap();
+        let (mut sheet, _) = Sheet::open(&path).unwrap();
+        assert_eq!(sheet.write("two\n"), Ok(true));
+        sheet.put_back("one?\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one?\n");
+        assert_eq!(sheet.look(), Some((Ok("one?\n".to_string()), false)), "and is news");
+        std::fs::write(&path, "three\n").unwrap();
+        sheet.put_back("one?\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "three\n");
+        std::fs::remove_file(&path).unwrap();
+    }
 
     /// Somebody saves the whole file again and again, in both ways editors have,
     /// while just as many changes come from the window.
