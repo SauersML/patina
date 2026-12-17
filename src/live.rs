@@ -43,6 +43,8 @@ pub(crate) mod fence;
 pub mod house;
 pub mod join;
 mod lines;
+#[cfg(test)]
+mod orders;
 mod page;
 mod past;
 mod sheet;
