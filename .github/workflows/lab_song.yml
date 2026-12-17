@@ -1,0 +1,58 @@
+# Lab only, not for main. The app on a Mac whose sound output has inputs too, while macOS asks for the microphone.
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song-*"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  COMMIT: 3f5537da3388222ee7af28c4924e53c65c099187
+jobs:
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: bundle-and-app
+          save-if: "false"
+      - name: A sound output that has inputs too
+        timeout-minutes: 5
+        run: |
+          mkdir -p "$RUNNER_TEMP/lab" "$RUNNER_TEMP/out"
+          git fetch -q --depth 1 origin ${{ github.sha }}
+          for f in asked.py clear_away.py hand.swift gone.swift owners.swift try_sound.sh; do git show ${{ github.sha }}:lab/$f > "$RUNNER_TEMP/lab/$f"; done
+          bash "$RUNNER_TEMP/lab/try_sound.sh" "$RUNNER_TEMP/out"
+      - name: The app
+        timeout-minutes: 25
+        run: |
+          # (for this Mac's own processor only, which is all this trial needs)
+          sed -i '' -e 's/ --target aarch64-apple-darwin / /' -e 's#target/aarch64-apple-darwin/release/patina ##' scripts/bundle-app.sh
+          grep -nE "cargo build|release/patina" scripts/bundle-app.sh
+          bash scripts/bundle-app.sh 2>&1 | tail -5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patina-mac-intel
+          path: target/bundled/Patina-app-macos.zip
+          retention-days: 14
+      - name: Asked
+        timeout-minutes: 8
+        run: python3 -I "$RUNNER_TEMP/lab/asked.py" target/bundled/Patina.app "$RUNNER_TEMP/out" "$RUNNER_TEMP/lab"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: asked-mac
+          path: |
+            ${{ runner.temp }}/out/*.txt
+            ${{ runner.temp }}/out/*.png
