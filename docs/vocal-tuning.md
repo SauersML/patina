@@ -364,6 +364,13 @@ In a song that nobody edits, the question whether a new take is there costs
 voices beside it, and at most 0.02 % with no recording playing (x86). It is
 most with 4 or 8 sampler notes and nothing else: 0.33 to 0.61 %.
 
+### `scale=auto`: the key from the singing
+
+Each note adds its length to its pitch class, less the further it is from a
+semitone. The major key whose seven notes hold most of that is taken; its
+relative minor has the same notes, so for tuning they are one. A take can fit
+two keys almost equally well, a fifth apart: the tuner prints both shares.
+
 ## Not done yet
 
 - Several voices at once: PSOLA needs one. Struck strings have
