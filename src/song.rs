@@ -1249,6 +1249,9 @@ pub struct SongMix {
     pub macros: Vec<(u16, Wiring)>,
     /// `limit_holds samples`: the limiter reads no curve between them.
     pub limit_holds_samples: bool,
+    /// The strips of recorded voices that stand outside the default room
+    /// (`voices_aside`).
+    pub aside: Vec<u16>,
 }
 
 /// `0,7,12`: a granular pitch set, semitones (-24..24, at most 16).
@@ -1595,6 +1598,7 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     for (bus, members) in &song.mix.buses {
         vm.set_bus(*bus, members);
     }
+    vm.set_aside(&song.mix.aside);
     for &(channel, key) in song.mix.duck_keys.iter().filter(|k| joins(k.0)) {
         vm.add_duck_key(channel, key);
     }
@@ -5290,6 +5294,7 @@ fn parse_song_pass(
             None => mix.macros.push((channel, wiring)),
         }
     }
+    mix.aside = voices_aside(&vocals, &mix, &events);
     let round = round.map(|beats| Round { beats, secs: time_of(beats) });
     let time_of = Some(match round {
         Some(round) => round.clock(time_of),
@@ -5314,6 +5319,36 @@ fn parse_song_pass(
         lead_s: 0.0,
         runs_on: false,
     })
+}
+
+/// The strips of the recorded voices that stand outside the room: each
+/// `vocal=` track, or the bus it is on when only such tracks are. Nobody asked
+/// for that room, and it costs a sung line about one word in eight. A song that
+/// names `reverb_wet` has asked, and so has a voice with a `reverb_send`; one
+/// placed around the head needs the room to stand in. (A `chords=` track is no
+/// voice: it has no words to lose.)
+fn voices_aside(vocals: &[crate::tune::Vocal], mix: &SongMix, events: &[SongEvent]) -> Vec<u16> {
+    let set = |on: u16, which: &dyn Fn(Param) -> bool| {
+        events.iter().any(|e| matches!(e.kind, EventKind::Param { param, channel, .. } if channel == on && which(param)))
+    };
+    let named = |param: Param, on: u16| {
+        [0, on].iter().any(|&c| set(c, &|p| p == param) || mix.macros.iter().any(|(m, wiring)| *m == c && wiring.has(param)))
+    };
+    let mut strips = Vec::new();
+    if named(Param::ReverbWet, 0) {
+        return strips;
+    }
+    let voices = || vocals.iter().filter(|v| !v.request.chords);
+    for voice in voices() {
+        let alone = (voice.channel, vec![voice.channel]);
+        let (strip, on_it) = mix.buses.iter().find(|bus| bus.1.contains(&voice.channel)).unwrap_or(&alone);
+        let sings = |c: &u16| voices().any(|v| v.channel == *c);
+        let own_way = |&c: &u16| named(Param::ReverbSend, c) || set(c, &Param::is_binaural);
+        if on_it.iter().all(sings) && !on_it.iter().chain([strip]).any(own_way) && !strips.contains(strip) {
+            strips.push(*strip);
+        }
+    }
+    strips
 }
 
 /// The warning for a value outside what `param` takes, if it is.

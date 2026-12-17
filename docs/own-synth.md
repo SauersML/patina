@@ -46,6 +46,13 @@ A1:8
 
 `synth=undertow` is such a drum, ready to play: hold a key, and its strokes get faster until they are the note. `speed` is how many a second (a lane from 3 to 60 goes all the way), `rush` how long a held key takes to get there by itself (0: it stays at `speed`), `bite` how hard the beater is, `ring` how long a stroke sounds. Demo: `songs/undertow.song`.
 
+`metal(pitch, lock)` is a blow on a big cymbal, some 230 tones that are no key's overtones. `lock` pulls each of them toward the overtone of `pitch` nearest to it. At 0 it is only metal. As it rises, the tones rub against the key slower and slower and fall into step one by one, the bass last, and at 1 they stand: out of the crash comes the note, or the chord if you hold one, for as long as you hold it. Nothing slides on the way. Metal far below the key, at less than about half its pitch, has no overtone to go to: it dies away as `lock` rises, and if `lock` falls again within a note, that part doesn't come back until the next blow. A third word is how hard it is hit (0..1, softer is darker). `synth=anneal` is this and little else: a held key locks by itself within `after=3s`, `lock` starts it further along or does it from a lane (`after=0`), `bright` and `heat` are its treble and its drive. Demo: `songs/anneal.song`.
+
+```song
+track crash synth=anneal after=4s reverb_send=0.3
+[Bb1 F2 D3 A3]:12
+```
+
 **What sound goes through.** `x | f(a)` is `f(x, a)`, so a chain reads from left to right:
 
 | | |
