@@ -8,6 +8,7 @@
 // one drum row.
 
 use crate::hand::Splice;
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// A stretch of the text, and what stands there instead.
@@ -113,6 +114,14 @@ fn steps(text: &str, range: &Range<usize>, new: &str) -> bool {
         && before.ends_with('=')
         && (row.contains(['x', 'X', 'o', 'O']) || row.contains(".."))
         && row.chars().chain(new.chars()).all(step)
+}
+
+/// How long the lines are that only one of two texts has.
+pub(super) fn other_lines(a: &str, b: &str) -> usize {
+    let mut more: HashMap<&str, isize> = HashMap::new();
+    a.split_inclusive('\n').for_each(|line| *more.entry(line).or_default() += 1);
+    b.split_inclusive('\n').for_each(|line| *more.entry(line).or_default() -= 1);
+    more.iter().map(|(line, n)| line.len() * n.unsigned_abs()).sum()
 }
 
 /// From one text to another: line by line, and inside a line word by word.

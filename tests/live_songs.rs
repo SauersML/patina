@@ -364,6 +364,7 @@ fn a_file_saved_from_outside_is_an_edit() {
     // The editor still has the old text while b changes a note
     change(&mut room.songs[1], "C4", "E4");
     room.meet();
+    assert!(room.songs[0].save().is_some());
     let saved = a(&mut room, &BASS.replace("D4", "F4")).unwrap();
     assert_eq!(saved, "bpm 120\ntrack bass\nE4:1 F4\n");
     // Now it loads what is there, and adds a line
@@ -390,6 +391,22 @@ fn an_old_copy_saved_again_changes_nothing() {
         assert_eq!(room.songs[0].outside(&old), Ok(None));
         assert_eq!(room.songs[0].save(), Some(live.as_str()), "the file gets the song again");
     }
+}
+
+/// The same idea as somebody else had for a moment: what was never in the
+/// file is nobody's old copy, so it's an edit like any other.
+#[test]
+fn a_text_that_was_never_in_the_file_is_no_old_copy() {
+    let mut room = Room::new(vec![open("a.1", BASS), open("b.1", BASS)], 1);
+    room.meet();
+    for (old, new) in [("C4", "E4"), ("E4", "G4")] {
+        change(&mut room.songs[1], old, new);
+        room.meet();
+    }
+    let edit = room.songs[0].outside(&BASS.replace("C4", "E4")).unwrap().unwrap();
+    room.meet();
+    assert_eq!(room.text(), BASS.replace("C4", "G4"));
+    assert_eq!(room.songs[0].aside().iter().map(|a| a.edit).collect::<Vec<_>>(), [edit]);
 }
 
 /// Undo in the editor, or git: what was saved from there goes, and what
@@ -783,6 +800,7 @@ impl Session {
                 None => Ok(None),
             },
             6 => {
+                song.save();
                 self.old[who] = (version, before);
                 return;
             }
