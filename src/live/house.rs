@@ -728,15 +728,19 @@ impl Host {
     /// was killed and hasn't come back. (Whoever comes back hears the song from this thread,
     /// so they are here before they look there themselves.)
     fn clear_up(&mut self) {
-        let room = self.inner.room.lock();
-        if self.cleared.elapsed() < GONE || room.own || !matches!(self.paper, Paper::Open(_)) {
+        if self.cleared.elapsed() < GONE || !matches!(self.paper, Paper::Open(_)) {
             return;
         }
         self.cleared = Instant::now();
-        let here = room.song.here();
-        let is_here = |name: &str| here.iter().any(|who| called(who) == name);
-        let shown = clear_up(&self.song, is_here, |text| room.song.remembers(text));
+        let room = self.inner.room.lock();
+        let (own, here) = (room.own, room.song.here());
+        // (the window waits for the room at every picture, and a folder can be slow)
         drop(room);
+        if own {
+            return;
+        }
+        let is_here = |name: &str| here.iter().any(|who| called(who) == name);
+        let shown = clear_up(&self.song, is_here, |text| self.inner.room.lock().song.remembers(text));
         shown.iter().for_each(|to| self.say_where(to));
     }
 
