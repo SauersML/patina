@@ -40,7 +40,7 @@ impl<'a> Unheard<'a> {
             read[i] |= called(&edit.who) == name && edit.who != song.me;
             if read[i] {
                 let before = song.makers[&edit.who][..edit.n - 1].last().copied();
-                before.into_iter().chain(edit.rests_on()).for_each(|before| read[before] = true);
+                before.into_iter().chain(Vec::new()).for_each(|before| read[before] = true);
             }
         }
         // (what was only asked does nothing in the song, so nobody can miss it)
