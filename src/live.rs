@@ -167,6 +167,26 @@ pub struct Stays {
     pub at: Vec<Range<usize>>,
 }
 
+/// What the song's file is to somebody who finds it and hasn't written it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Adopted {
+    /// The song has said just this before.
+    Behind,
+    /// Somebody has written there since. `outside` finds what.
+    New,
+    /// The same, but nobody can tell from which text they made it.
+    Unclear,
+    /// It's another song.
+    Another,
+}
+
+/// What `place` has found: the text from which somebody made what the song's file says, and
+/// whether that is sure.
+pub struct Placed {
+    read: Option<(Knew, String)>,
+    is_sure: bool,
+}
+
 /// Somebody at the other end.
 #[derive(Default)]
 struct Link {
@@ -205,6 +225,8 @@ pub struct Song {
     /// The same for the old file that was last written in, and the `hash` of what stood
     /// there.
     late: Option<(u64, Past)>,
+    /// What the file said when nobody could place it, or was last made of that.
+    unclear: Option<String>,
     links: BTreeMap<usize, Link>,
     linked: usize,
     /// Own edits that `undo` has said others changed.
@@ -225,6 +247,23 @@ pub fn new_name(name: &str) -> String {
     };
     let tag: String = (0..5).map(|_| tag()).collect();
     format!("{}.{tag}", if name.is_empty() { "someone" } else { &name })
+}
+
+/// The lines that a text has beyond another one, and where they begin. Empty ones don't count.
+fn lines_beyond<'a>(text: &'a str, than: &str) -> Vec<(usize, &'a str)> {
+    let mut has: BTreeMap<&str, usize> = BTreeMap::new();
+    than.lines().for_each(|line| *has.entry(line.trim_end()).or_default() += 1);
+    let (mut all, mut at) = (Vec::new(), 0);
+    for whole in text.split_inclusive('\n') {
+        let line = whole.trim_end();
+        match has.get_mut(line).filter(|n| **n > 0) {
+            Some(n) => *n -= 1,
+            None if line.is_empty() => {}
+            None => all.push((at, line)),
+        }
+        at += whole.len();
+    }
+    all
 }
 
 /// The name without what makes it the only one.
@@ -264,6 +303,7 @@ impl Song {
             file: String::new(),
             past: Past::default(),
             late: None,
+            unclear: None,
             links: BTreeMap::new(),
             linked: 0,
             passed: Vec::new(),
@@ -674,22 +714,11 @@ impl Song {
     /// The lines of the song that this text hasn't got, each with who wrote there last. (What
     /// it began with is nobody's.)
     pub fn lacks(&self, file: &str) -> Vec<(String, String)> {
-        let mut has: BTreeMap<&str, usize> = BTreeMap::new();
-        file.lines().for_each(|line| *has.entry(line.trim_end()).or_default() += 1);
-        let (mut all, mut at) = (Vec::new(), 0);
-        for whole in self.text.split_inclusive('\n') {
-            let line = whole.trim_end();
-            match has.get_mut(line).filter(|n| **n > 0) {
-                Some(n) => *n -= 1,
-                None if line.is_empty() => {}
-                None => {
-                    let last = self.page.1.standing(at..at + line.len()).iter().map(|(_, c)| c.by).max();
-                    all.push((self.whose(last.unwrap_or(0)).to_string(), line.to_string()));
-                }
-            }
-            at += whole.len();
-        }
-        all
+        let who = |(at, line): (usize, &str)| {
+            let last = self.page.1.standing(at..at + line.len()).iter().map(|(_, c)| c.by).max();
+            (self.whose(last.unwrap_or(0)).to_string(), line.to_string())
+        };
+        lines_beyond(&self.text, file).into_iter().map(who).collect()
     }
 
     fn found(&mut self, file: &str, when: Option<SystemTime>) -> Result<Option<usize>, Refused> {
@@ -830,18 +859,57 @@ impl Song {
         self.file = file.to_string();
     }
 
-    /// The song's file, found by somebody who hasn't written it, and the song has
-    /// never said this: `outside` will compare it with what the song said lately.
-    /// False: it's another song.
-    pub fn adopt(&mut self, file: &str) -> bool {
+    /// The song as it is now, for `place`.
+    pub fn copy(&self) -> Self {
+        let (edits, order, makers) = (self.edits.clone(), self.order.clone(), self.makers.clone());
+        let (page, early, text) = (self.page.clone(), self.early.clone(), self.text.clone());
+        Self { edits, order, makers, page, early, text, ..Self::join(&self.me) }
+    }
+
+    /// The song's file, found by somebody who hasn't written it, and the song hasn't said
+    /// this lately. It may be from last week. In a long song that takes seconds, so do it with
+    /// a copy: others may have to wait for the song itself.
+    pub fn place(&self, file: &str) -> Placed {
+        let (read, is_sure) = unheard::read_in_the_file(self, file);
+        Placed { read: read.closest(file), is_sure }
+    }
+
+    /// Take over that file. Unless something new is in it, `unsaved` has the song to write
+    /// there.
+    pub fn adopt(&mut self, file: &str, Placed { read, is_sure }: Placed) -> Adopted {
         self.past = self.recalled();
-        let read = Unheard::by(self, called(&self.me)).less(self.all_of_it(), file);
-        if let Some((knew, text)) = read.closest(file) {
-            self.past.add(knew, &text);
+        // (whoever has the file open goes on from there)
+        read.iter().for_each(|(knew, text)| self.past.add(knew.clone(), text));
+        let what = match read {
+            _ if self.past.closest(file).is_none() => Adopted::Another,
+            Some((_, text)) if text == file => Adopted::Behind,
+            _ if is_sure => Adopted::New,
+            _ => Adopted::Unclear,
+        };
+        self.file = if what == Adopted::Behind { file.to_string() } else { String::new() };
+        if what == Adopted::Unclear {
+            self.is_unclear(file);
         }
-        let ours = self.past.closest(file).is_some();
-        self.file.clear();
-        ours
+        what
+    }
+
+    /// Is this made of a file that nobody could place? Somebody may still have that open, and
+    /// what it lacks would go out of the song.
+    pub fn is_from_unclear(&self, file: &str) -> bool {
+        let Some(unclear) = self.unclear.as_ref().filter(|_| !file.trim().is_empty()) else { return false };
+        let mut both = Past::default();
+        if let Some((knew, text)) = self.past.closest(file) {
+            both.add(knew, &text);
+        }
+        // (of two that are as close it takes the last)
+        both.add((0, Vec::new()), unclear);
+        both.closest(file).is_some_and(|((version, _), _)| version == 0)
+    }
+
+    /// The file says this and nobody can place it. `unsaved` has the song to write there.
+    pub fn is_unclear(&mut self, file: &str) {
+        self.unclear = Some(file.to_string());
+        self.file = file.to_string();
     }
 
     /// Every edit that was set aside, in everyone's order.
