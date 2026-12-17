@@ -1188,6 +1188,21 @@ fn how_long_a_frame_takes() {
         }
         told("nothing new", still);
         told("for the card, in every frame", card);
-        println!("  {corners} corners");
+        let lanes = || player.page.pictures.iter().flat_map(|pictures| pictures.lanes.iter().flatten());
+        let copper: usize = lanes().map(|lane| lane.copper.vertices.len()).sum();
+        let notes: usize = lanes().map(|lane| lane.notes.vertices.len()).sum();
+        println!("  {corners} corners, {copper} of them copper and {notes} notes");
+
+        for (name, along, nearer) in [("it goes along", 8.0 / near.zoom, 0.0), ("it goes closer", 0.0, 0.01)] {
+            let go = |i: usize| {
+                let way = if i % 2 == 0 { 1.0 } else { -1.0 };
+                player.page.from += way * along;
+                player.page.closer += way * nearer;
+                let start = Instant::now();
+                player.frame(vec![]);
+                ms(start)
+            };
+            told(name, (0..60).map(go).collect());
+        }
     }
 }
