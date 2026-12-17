@@ -797,6 +797,18 @@ fn it_opens_silent_and_says_how_to_play() {
     assert_eq!(player.page.now(), Some(8.0));
 }
 
+/// A song that goes round is never over: the place is where in the round the music is,
+/// and the picture has the round once, also where nobody has written yet.
+#[test]
+fn a_round_comes_round() {
+    let file = File::new("round", "bpm 120\nround 2 bars\ntrack a patch=init\nA3:1\n");
+    let mut player = Player::playing(file.page());
+    assert_eq!((player.page.now(), player.page.score.end), (Some(1.0), 8.0));
+    player.page.booth.song_is_at(4.0 * 25.0 + 1.5);
+    player.frame(vec![]);
+    assert_eq!(player.page.now(), Some(1.5));
+}
+
 /// Space plays from the bar the pointer is in, close up from the beat, with the
 /// text as it is, and stops it.
 #[test]
