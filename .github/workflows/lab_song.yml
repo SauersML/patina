@@ -1,0 +1,76 @@
+# Lab only, not for main. One commit of the surface: its tests, its pictures, the suite.
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  COMMIT: 13125d9373ce6840c00e24263fb54c304235f8ab
+jobs:
+  # (named like main's job, so that it finds main's cache)
+  test-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: "false"
+      - name: It compiles
+        run: cargo test --features editor --no-run
+      - name: The surface
+        run: |
+          cargo test --features editor --lib -- surface:: hand:: watch:: bars::
+      - name: The whole suite
+        if: ${{ !cancelled() }}
+        run: cargo test --features editor --no-fail-fast
+      - name: Without the app, and its warnings
+        if: ${{ !cancelled() }}
+        run: |
+          cargo check --no-default-features --lib --bins --tests 2>&1 | tee "$RUNNER_TEMP/bare.txt"
+          echo "warnings: $(grep -c "warning" "$RUNNER_TEMP/bare.txt" || true)"
+  photograph:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev mesa-vulkan-drivers
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: "false"
+      - name: Pictures
+        shell: bash
+        env:
+          WGPU_BACKEND: vulkan
+        run: |
+          cargo run --profile fast --features editor --example looking_glass -- "$PWD/pictures/after" | tee pictures.txt
+          mv pictures.txt pictures/
+      - name: The clock
+        shell: bash
+        if: ${{ !cancelled() }}
+        run: |
+          git show ${{ github.sha }}:examples/surface_clock.rs > examples/surface_clock.rs
+          cargo run --profile fast --features editor --example surface_clock -- songs/the-long-way-home.song songs/drums-for-steve.song songs/one-note-at-a-time.song | tee -a pictures/pictures.txt
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures
+          path: pictures/
