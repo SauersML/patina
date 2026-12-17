@@ -2545,39 +2545,85 @@ mod tests {
         assert_eq!(ui.patches().len(), crate::patch::FACTORY.len() + crate::patch::blocks().count() + 1);
     }
 
-    /// The sheet in the smallest window: the built-in sounds by family, and the
-    /// sentence about each has room.
+    /// The sheet in the smallest window: the built-in sounds by family, all in
+    /// view, and the sentence about each has room. With many sounds of one's own
+    /// it scrolls, and the sentence stays in view.
     #[test]
     fn the_shelf_says_what_a_sound_is() {
-        // Where the sheet says it, and on how many lines. The sheet is painted
-        // over the rest of the window: the last one is its own.
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), WINDOW_MIN.into());
+        // Where the sheet has these words, on how many lines, and whether they
+        // can be seen. The sheet is painted over the rest of the window: the
+        // last one is its own.
         let on_sheet = |shapes: &[egui::epaint::ClippedShape], words: &str| {
             shapes.iter().rev().find_map(|s| match &s.shape {
                 Shape::Text(text) if text.galley.text() == words => {
-                    let at = s.shape.visual_bounding_rect().center();
-                    Some((at, text.galley.rows.len()))
+                    let at = s.shape.visual_bounding_rect();
+                    let seen = s.clip_rect.intersect(screen).contains_rect(at);
+                    Some((at.center(), text.galley.rows.len(), seen))
                 }
                 _ => None,
             })
         };
+        let point = |hand: &mut Hand, sound: &crate::patches::Entry| {
+            let (name, says) = (&sound.name, &sound.says);
+            let sheet = hand.frame(vec![]).shapes;
+            let place = on_sheet(&sheet, name);
+            let (at, _, seen) = place.unwrap_or_else(|| panic!("`{name}` is not on the sheet"));
+            assert!(seen, "`{name}` is out of sight, at {at:?}");
+            hand.frame(vec![egui::Event::PointerMoved(at)]);
+            let shapes = hand.frame(vec![]).shapes;
+            let said = on_sheet(&shapes, says);
+            let (at, lines, seen) = said.unwrap_or_else(|| {
+                panic!("`{name}` can be seen at {at:?}, but the pointer doesn't reach it there")
+            });
+            assert!(seen, "{name}: `{says}` is out of sight, at {at:?}");
+            assert!(lines <= 2, "{name}: `{says}` has {lines} lines");
+        };
+
         let mut hand = Hand::new();
         let playing = hand.ui.patch.as_ref().map(|patch| patch.name.clone());
         hand.click_on(&playing.expect("a sound that plays"));
+        // The click has read the folder the test runs in: leave that out. And
+        // nothing is chosen, so that a sentence can only come from the pointer.
+        hand.ui.saved.clear();
+        hand.ui.patch = None;
+        hand.frame(vec![]);
         hand.frame(vec![]);
         let sheet = hand.frame(vec![]).shapes;
         for family in ["Bass", "Lead", "Pad", "Drum", "Morph"] {
-            assert!(on_sheet(&sheet, family).is_some(), "no `{family}`");
+            let place = on_sheet(&sheet, family);
+            assert!(matches!(place, Some((_, _, true))), "`{family}`: {place:?}");
         }
         for sound in crate::patches::menu() {
-            let (name, says) = (&sound.name, &sound.says);
-            assert_eq!(sound.family.is_empty(), name == "Init", "{name}");
-            let place = on_sheet(&sheet, name);
-            let (at, _) = place.unwrap_or_else(|| panic!("no `{name}`"));
-            hand.frame(vec![egui::Event::PointerMoved(at)]);
-            let shapes = hand.frame(vec![]).shapes;
-            let lines = on_sheet(&shapes, says).map(|(_, lines)| lines);
-            assert!(matches!(lines, Some(1 | 2)), "{name}: `{says}`, lines: {lines:?}");
+            let alone = sound.family.is_empty();
+            assert_eq!(alone, sound.name == "Init", "{}", sound.name);
+            point(&mut hand, sound);
         }
+
+        let mine = (0..90).map(|i| (format!("Mine {i}"), String::new()));
+        hand.ui.saved = mine.collect();
+        hand.frame(vec![]);
+        hand.frame(vec![]);
+        point(&mut hand, &crate::patches::menu()[0]);
+        let sheet = hand.frame(vec![]).shapes;
+        let mut all = crate::patches::menu().iter();
+        let below = all.find(|sound| matches!(on_sheet(&sheet, &sound.name), Some((_, _, false))));
+        let below = below.expect("a sheet that is longer than the window");
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -20.0),
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut turns = 0;
+        loop {
+            let sheet = hand.frame(vec![wheel.clone()]).shapes;
+            if matches!(on_sheet(&sheet, &below.name), Some((_, _, true))) {
+                break;
+            }
+            turns += 1;
+            assert!(turns < 60, "`{}` doesn't come into view", below.name);
+        }
+        point(&mut hand, below);
     }
 
     #[test]

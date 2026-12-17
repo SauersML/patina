@@ -108,17 +108,32 @@ pub fn row(
     egui::popup_below_widget(ui, popup, &response, close, |ui| {
         let most = ui.ctx().screen_rect().height() - 130.0;
         ui.set_max_height(most); // a popup has room for 400 otherwise
-        egui::ScrollArea::vertical()
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let talks = sounds.iter().any(|sound| !sound.about.is_empty());
+        let most = if talks { most - FOOT } else { most };
+        let shown = egui::ScrollArea::vertical()
             .max_height(most)
             .show(ui, |ui| {
                 sheet(ui, most, sounds, &order, chosen, &mut touched)
             });
+        if !talks {
+            return;
+        }
+        // The sentence stands below what scrolls: it is always in view
+        let size = vec2(shown.inner, FOOT);
+        let (foot, _) = ui.allocate_exact_size(size, Sense::hover());
+        if let Some(i) = touched.pointed.or(chosen) {
+            let about = sounds[i].about.to_string();
+            let font = FontId::proportional(14.0);
+            let about = ui.painter().layout(about, font, TXT, size.x - 16.0);
+            ui.painter().galley(foot.min + vec2(8.0, 8.0), about, TXT);
+        }
     });
     touched
 }
 
 /// All the sounds, in columns no higher than `most` as long as they fit side by
-/// side.
+/// side. Returns how wide it is.
 fn sheet(
     ui: &mut egui::Ui,
     most: f32,
@@ -126,11 +141,9 @@ fn sheet(
     order: &[usize],
     chosen: Option<usize>,
     touched: &mut Touched,
-) {
-    let talks = sounds.iter().any(|sound| !sound.about.is_empty());
-    let foot = if talks { FOOT } else { 0.0 };
+) -> f32 {
     // Each family under its name; one too long for a column goes on in the next
-    let tall = (((most - foot) / LINE) as usize).max(2);
+    let tall = ((most / LINE) as usize).max(2);
     let mut blocks: Vec<(&str, &[usize])> = Vec::new();
     for family in order.chunk_by(|&a, &b| sounds[a].family == sounds[b].family) {
         let heading = sounds[family[0]].family;
@@ -146,7 +159,7 @@ fn sheet(
     let wide = places.last().map_or(1, |&(column, _)| column + 1);
     let ends = places.iter().zip(&heights);
     let high = ends.map(|(&(_, line), h)| line + h).max().unwrap_or(0);
-    let size = vec2(wide as f32 * COLUMN, high as f32 * LINE + foot);
+    let size = vec2(wide as f32 * COLUMN, high as f32 * LINE);
     let (sheet, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter();
 
@@ -185,13 +198,7 @@ fn sheet(
             painter.galley(corner, name, color);
         }
     }
-
-    if let (true, Some(i)) = (talks, touched.pointed.or(chosen)) {
-        let about = sounds[i].about.to_string();
-        let font = FontId::proportional(14.0);
-        let about = painter.layout(about, font, TXT, sheet.width() - 16.0);
-        painter.galley(sheet.left_bottom() + vec2(8.0, 8.0 - FOOT), about, TXT);
-    }
+    size.x
 }
 
 /// One line of letters, cut short where the room ends: a name can be a file's.
