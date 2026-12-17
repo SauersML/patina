@@ -532,20 +532,23 @@ mod tests {
     /// another one on the same key plays on.
     #[test]
     fn a_hit_that_is_taken_out_ends() {
-        // (the pad itself is heard from second 4 on)
-        const HEAD: &str = "bpm 120\ntail 1\ntrack pad gain=0.5\nR:8 C3:8\nbounce b from 8..16 tracks=pad\n";
+        // (the pad itself is heard from second 4 on; and no room, which would ring on)
+        const HEAD: &str = "bpm 120\ntail 1\ntrack pad gain=1\nR:8 C3:8\nbounce b from 8..16 tracks=pad\n";
         let end = |old: &str, new: &str| {
-            let (old, new) = (format!("{HEAD}{old}\n"), format!("{HEAD}{new}\n"));
-            level(&play(&old, Some(&new), 3.0).0[(2.5 * RATE) as usize..])
+            let whole = |tape: &str| format!("{HEAD}{tape}\nautomate reverb_wet\n0\n");
+            level(&play(&whole(old), Some(&whole(new)), 3.0).0[(2.5 * RATE) as usize..])
+        };
+        let ends = |with: &str, without: &str| {
+            let (holds, gone, never) = (end(with, with), end(with, without), end(without, without));
+            let all = format!("{holds} dB, {gone} dB once it is taken out, {never} dB if it was never there");
+            assert!(holds > -60.0 && gone < holds - 40.0, "{with}: {all}");
+            holds
         };
         let hit = "track tape sample=@b mode=oneshot\nR:2 C4:0.25 R:1";
-        let holds = end(hit, hit);
-        assert!(holds > -60.0 && end(hit, &hit.replace("C4", "R")) < holds - 40.0, "it sounds on");
-        let two = hit.replace("R:1", "R:0.75 C4:0.25");
-        assert!((end(&two, hit) - holds).abs() < 0.5, "the other one is gone too");
-        let slice = "track tape sample=@b slice=2\nR:2 0:4";
-        let holds = end(slice, slice);
-        assert!(holds > -60.0 && end(slice, "track tape sample=@b slice=2\nR:6") < holds - 40.0, "the slice sounds on");
+        let one = ends(hit, &hit.replace("C4", "R"));
+        let left = end(&hit.replace("R:1", "R:0.75 C4:0.25"), hit);
+        assert!((left - one).abs() < 0.5, "the other one went too: {left} dB, alone it has {one} dB");
+        ends("track tape sample=@b slice=2\nR:2 0:4", "track tape sample=@b slice=2\nR:6");
     }
 
     /// Gone and back again it is the same track; and more than a few that are gone
