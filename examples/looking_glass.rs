@@ -679,6 +679,12 @@ fn main() {
             click: Some(pos2(1000.0, 29.0)), // the patch's name
             ..OPENING
         },
+        Scene {
+            name: "app-small-menu",
+            size: WINDOW_MIN,
+            click: Some(pos2(632.0, 29.0)), // the same, there
+            ..OPENING
+        },
     ] {
         app(dir, camera.as_mut(), live, &scene);
     }
