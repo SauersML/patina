@@ -267,13 +267,15 @@ impl View {
             }
             front
         };
-        if r - last > 0.5 {
-            for i in 1..4 {
-                let run = lerp(front, wide - round, i as f32 / 4.0);
-                add(run, body(run), 1.0);
-            }
+        // (between its ends a row every four points is enough, and in a short note one end
+        // begins where the other stops)
+        let room = wide - round - front;
+        let between = if r - last > 0.5 { (room / 4.0).ceil().clamp(0.0, 3.0) as usize } else { 0 };
+        for i in 1..=between {
+            let run = lerp(front, wide - round, i as f32 / (between + 1) as f32);
+            add(run, body(run), 1.0);
         }
-        for i in 0..=fine {
+        for i in usize::from(room < 0.1)..=fine {
             let (sin, cos) = (FRAC_PI_2 * i as f32 / fine as f32).sin_cos();
             add(wide - round * (1.0 - sin), last * cos, 1.0);
         }
