@@ -86,6 +86,11 @@ fn leave_of(own: &str, file: &File, number: usize, had: &str, new: &str, says: i
     std::fs::write(file.0.join(format!(".{own}.{number}-{had:016x}-{new:016x}.was")), says).unwrap();
 }
 
+/// A file that was to come with the text `new`, and says this so far.
+fn begin(file: &File, new: &str, says: &str) {
+    std::fs::write(file.0.join(format!(".x.song.1-{:016x}.tmp", hash(new.as_bytes()))), says).unwrap();
+}
+
 impl Drop for File {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -734,7 +739,7 @@ fn a_song_whose_file_had_just_gone_comes_back() {
             std::fs::remove_file(file.path()).unwrap();
             leave(&file, 1, "bpm 1\n", BASS, "bpm 1\n");
             leave(&file, 2, BASS, &new, BASS);
-            came.into_iter().for_each(|text| std::fs::write(file.0.join(".x.song.1.tmp"), text).unwrap());
+            came.into_iter().for_each(|text| begin(&file, &new, text));
             let house = match has_own {
                 true => House::join(&file.path(), None, SOON).unwrap().0,
                 false => House::open(&file.path(), None).unwrap(),
@@ -754,24 +759,35 @@ fn a_song_whose_file_had_just_gone_comes_back() {
 
 /// The same, but somebody has saved before anyone opened it. Theirs is the song, and what
 /// was to come gets a name that everybody sees, also if nothing had given its place to it
-/// yet. If the song says it already, nothing is left.
+/// yet. If the song says it already, nothing is left. It isn't enough that the song begins
+/// with it: then somebody has deleted the end.
 #[test]
 fn what_was_to_come_is_kept_if_somebody_was_quicker() {
     let new = BASS.replace("D4", "F4");
     let quicker = BASS.replace("120", "90");
-    for (song, gave_way, is_kept) in [(&quicker, true, true), (&quicker, false, true), (&new, true, false)] {
+    let (longer, bass) = (format!("{BASS}# the end\n"), BASS.to_string());
+    for (song, new, had, is) in [
+        (&quicker, &new, Some(BASS), &quicker),
+        (&quicker, &new, None, &quicker),
+        (&new, &new, Some(BASS), &new),
+        (&longer, &bass, None, &longer),
+        // (they saved what had been read there before, so that's no change)
+        (&longer, &bass, Some(longer.as_str()), &bass),
+    ] {
         let file = File::new("quicker", song);
-        if gave_way {
-            leave(&file, 2, BASS, &new, BASS);
+        if let Some(had) = had {
+            leave(&file, 2, had, new, had);
         }
-        std::fs::write(file.0.join(".x.song.1.tmp"), &new).unwrap();
+        begin(&file, new, new);
         let house = House::open(&file.path(), None).unwrap();
+        wait("the song", || house.news(0).text == *is && file.text() == *is);
+        let is_kept = is != new;
         if is_kept {
             wait("word of it", || house.news(0).left.is_some_and(|said| said.ends_with("x.before.song")));
-            assert_eq!(std::fs::read_to_string(file.0.join("x.before.song")).unwrap(), new);
+            assert_eq!(std::fs::read_to_string(file.0.join("x.before.song")).unwrap(), *new);
         }
         file.has_only(if is_kept { &["x.before.song", "x.song"] } else { &["x.song"] });
-        assert_eq!((house.news(0).text.as_str(), file.text().as_str()), (song.as_str(), song.as_str()));
+        assert_eq!((house.news(0).text.as_str(), file.text().as_str()), (is.as_str(), is.as_str()));
     }
 }
 

@@ -170,9 +170,18 @@ pub(super) fn clear_up(
     all.into_iter().filter_map(show).collect()
 }
 
-/// What a new file is called until it's whole and has come.
-fn coming(path: &Path, number: u64) -> PathBuf {
-    path.with_file_name(format!(".{}.{number}.tmp", path.file_name().unwrap_or_default().to_string_lossy()))
+/// What a new file with this text is called until it has come: `.x.song.NUMBER-HASH.tmp`.
+/// Whoever finds it sees from that whether it's whole.
+fn coming(path: &Path, number: u64, text: &[u8]) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.{number}-{:016x}.tmp", hash(text)))
+}
+
+/// The hash in that name, if it is one of ours. (An editor's have other names)
+fn meant(what: &str) -> Option<u64> {
+    let (number, text) = what.split_once('-')?;
+    number.parse::<u64>().ok()?;
+    u64::from_str_radix(text, 16).ok().filter(|_| text.len() == 16)
 }
 
 /// A file that wasn't there before, with this text or not at all.
@@ -185,7 +194,7 @@ fn begin(path: &Path, text: &[u8]) -> io::Result<()> {
 /// The same for the song's file, and it's whole from the first moment: an editor that finds
 /// it empty may save, and then we would write over that.
 fn make(path: &Path, text: &[u8]) -> io::Result<()> {
-    let new = coming(path, now());
+    let new = coming(path, now(), text);
     match begin(&new, text).and_then(|()| come(&new, path).inspect_err(|_| drop(std::fs::remove_file(&new)))) {
         // (this disk can't say that a name is taken)
         Err(e) if e.kind() == io::ErrorKind::Unsupported => begin(path, text),
@@ -225,7 +234,7 @@ pub(super) fn bring_back(path: &Path) {
     let Some(text) = came.or_else(|| std::fs::read(was).ok()) else { return };
     // (a copy comes there, and another one waits: somebody may save over the first before we
     // have read it. `inherit` finds the other one then)
-    if wait.contains(&text) || begin(&coming(&path, now()), &text).is_ok() {
+    if wait.contains(&text) || begin(&coming(&path, now(), &text), &text).is_ok() {
         let _ = make(&path, &text);
     }
 }
@@ -299,16 +308,17 @@ impl Sheet {
         let Ok(path) = std::fs::canonicalize(&self.path) else { return };
         let mut all = were(&path);
         let song = std::fs::read(&path).unwrap_or_default();
-        // A text that never came because whoever was to put it there was stopped. (An
-        // editor's have other names)
-        for (_, ours) in beside(&path, ".tmp").into_iter().filter(|(what, _)| what.parse::<u64>().is_ok()) {
-            let Ok(text) = std::fs::read(&ours) else { continue };
-            // (the song has all of it. It may also be its file, under a second name)
-            if song.starts_with(&text) {
+        // A text that never came because whoever was to put it there was stopped.
+        for (what, ours) in beside(&path, ".tmp") {
+            let (Some(meant), Ok(text)) = (meant(&what), std::fs::read(&ours)) else { continue };
+            let new = hash(&text);
+            // (the song has all of it. It may also be its file, under a second name. But if a
+            // whole one is only how the song begins, somebody has deleted the end)
+            let has_it = if new == meant { song == text } else { song.starts_with(&text) };
+            if has_it {
                 let _ = std::fs::remove_file(ours);
                 continue;
             }
-            let new = hash(&text);
             let last = all.iter().rev().find(|(_, _, came, _)| *came == new);
             let (number, stood) = last.map_or_else(|| (now(), 0), |(number, stood, ..)| (number + 1, *stood));
             // (if that fails it stays for whoever comes next)
@@ -531,7 +541,7 @@ impl Sheet {
         let was = self.was(&path, text);
         let old = self.were.last().filter(|_| self.half).map_or(&path, |before| &before.path);
         let half = std::cell::Cell::new(self.half);
-        let new = coming(&path, self.number);
+        let new = coming(&path, self.number, text.as_bytes());
         let fill = || -> io::Result<bool> {
             match std::fs::metadata(old) {
                 Ok(old) => std::fs::set_permissions(&new, old.permissions())?,
@@ -918,7 +928,7 @@ mod tests {
         drop(gone);
         std::io::Write::write_all(&mut editor, b"bpm 122\n").unwrap();
         drop(editor);
-        std::fs::write(dir.join(".x.song.1.tmp"), "bp").unwrap();
+        std::fs::write(coming(&path, 1, b"bpm 123\n"), "bp").unwrap();
         std::fs::write(dir.join(".x.song.save.tmp"), "an editor's").unwrap();
 
         let (mut next, text) = Sheet::open(&path).unwrap();
@@ -1104,7 +1114,7 @@ mod tests {
             let (path, had, new) = (dir.join("x.song"), "bpm 120\n", "bpm 121\n");
             let hashes = [had, new].map(|text| hash(text.as_bytes()));
             std::fs::write(named(&path, 1, hashes[0], hashes[1]), had).unwrap();
-            std::fs::write(coming(&path, 1), if is_whole { new } else { "bp" }).unwrap();
+            std::fs::write(coming(&path, 1, new.as_bytes()), if is_whole { new } else { "bp" }).unwrap();
             let back = if is_whole { new } else { had };
             // (the first time as if this disk had been full just then)
             for _ in 0..2 {
