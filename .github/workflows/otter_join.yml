@@ -1,0 +1,35 @@
+name: lab-plug-otter-join
+# plug-otter: the trial with real programs as it would land, twenty-five seeds, and the tests around it
+# (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/plug-otter-join-*"]
+jobs:
+  join:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: ALSA headers (cpal)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - run: cargo test --no-run --test live_processes
+      - name: Sixty seeds
+        if: ${{ !cancelled() }}
+        run: |
+          n=0; o="$RUNNER_TEMP/seed.txt"
+          for i in $(seq 26 85); do
+            LIVE_SEED=$i cargo test -q --test live_processes -- --include-ignored --nocapture > "$o" 2>&1 || { n=$((n+1)); echo "== seed $i"
+              grep -v '^warning' "$o" | grep -A25 'panicked' | cut -c1-700 | head -60; }
+            grep -h 'saves, ' "$o" | sort -u || true
+          done
+          echo "$n of 60 seeds failed"; exit $n
