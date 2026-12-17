@@ -335,7 +335,7 @@ fn reel_seconds(song: &Song, channel: u16) -> Option<f64> {
 
 /// Start `song` at `p` seconds and stop it at `to`: earlier events collapse
 /// onto the new start (see the header), later ones move with it.
-fn seek(song: &mut Song, p: f64, to: Option<f64>) {
+pub(crate) fn seek(song: &mut Song, p: f64, to: Option<f64>) {
     let total = to.unwrap_or_else(|| {
         song.events.iter().map(SongEvent::at).fold(0.0, f64::max) + song.tail_seconds
     }) - p;
