@@ -35,6 +35,7 @@ An agent that can't keep a command open while it works asks with
 - A wish is a line in the song: `#? 17-18 less busy`. The bars come first, counted from 1, and the track is the one whose line stands right under it; over an empty line it is about the whole song. Whoever does it does all of it, in every track it means, and takes the line out in the same save. That can mean notes somebody else wrote.
 - To say anything else, write it the same way: `#? 7 is the D5 meant to be here?` Whoever has answered takes it out.
 - Two at the same note: the first stands. The other one is told, and can write it again.
+- What is saved at once goes in whole or not at all. If one of its places was taken, you are told of every one of them, line by line.
 - A text that can't be read isn't sent to anybody. Its writer is told the line and the reason.
 - `patina listen x.lark.song` says in numbers how it sounds.
 
