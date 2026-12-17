@@ -125,6 +125,7 @@ def main():
     if first == 1:
         m = [r for r in res if r[0] == "made"]
         print("made-up singers against the truth; done", sum(bool(r[3]) for r in m), "of", len(m))
+        print("the smallest anyone can ask for is the row floor")
         table(m, ["levels", "colour", "edges", "low1", "mid1", "mid2", "air1", "air2", "flutter", "worst", "air_level"],
               [("-20", "+50", "-100", "tuned"), "+200", "-200", "+300", "-500", "-700"], ["floor"] + NAMES)
     r = [r for r in res if r[0] == "real"]
@@ -134,7 +135,11 @@ def main():
 
 
 def call(j):
-    return (made if j[0] == "made" else real)(j[1])
+    try:
+        return (made if j[0] == "made" else real)(j[1])
+    except Exception as e:
+        print("failed:", j, repr(e)[:200], flush=True)
+        return j[0], *j[1], {}
 
 
 if __name__ == "__main__":
