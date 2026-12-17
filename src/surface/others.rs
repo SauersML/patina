@@ -19,7 +19,7 @@
 use super::band::{notes_of, Band, Body, Score};
 use super::paint::{self, Lamp, Metal, View, BRASS, LEFT};
 use super::{sign, Page, Sign, LEAST, YOU};
-use crate::hand::{put, Hand};
+use crate::hand::{put, Hand, Splice};
 use crate::live::{called, Aside, Change};
 use crate::metal::{mix, rgb};
 use crate::panel::TXT_LOW;
@@ -295,7 +295,7 @@ impl Others {
             // (what I took back can't be put in: it is no change of its own)
             let text = put(&hand.text, &aside.puts).filter(|_| !aside.puts.is_empty());
             let says = match text {
-                Some(_) => format!("{why}. Enter puts yours there."),
+                Some(_) => format!("{why}. Enter puts {} there.", yours(&aside.puts, hand)),
                 None if by.is_empty() => why + ".",
                 None => " has changed this since.".into(),
             };
@@ -412,6 +412,22 @@ impl Others {
             next = next.min(0.033);
         }
         next.is_finite().then(|| Duration::from_secs_f64(next))
+    }
+}
+
+/// How much of yours waits, in notes: whoever pulls at the end of one changes two words, its
+/// length and the rest behind it. What is no note is just yours.
+fn yours(puts: &[Splice], hand: &Hand) -> String {
+    let touched = |step: &&Step| {
+        let on = |s: &Splice| s.old != s.new && s.at < step.place.to && step.place.from < s.at + s.old.len();
+        notes_of(step).is_some() && puts.iter().any(on)
+    };
+    // (a bar that is repeated has its notes several times)
+    let notes: HashSet<usize> = hand.steps.iter().filter(touched).map(|step| step.place.from).collect();
+    match notes.len() {
+        0 | 1 => "yours".to_string(),
+        2 => "both of yours".to_string(),
+        n => format!("all {n} of yours"),
     }
 }
 
