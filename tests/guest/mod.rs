@@ -24,6 +24,8 @@ pub struct Guest {
     pub ways: BTreeMap<usize, (Mouth, usize)>,
     /// Everything that happened: `mine`, `came`, `gone`.
     pub diary: Vec<&'static str>,
+    /// Every line about an edit.
+    pub heard: Vec<String>,
     file: PathBuf,
     /// It never wants to be the next keeper.
     pub modest: bool,
@@ -54,6 +56,7 @@ impl Guest {
             events,
             ways: BTreeMap::new(),
             diary: Vec::new(),
+            heard: Vec::new(),
             file: file.to_path_buf(),
             modest: false,
         }
@@ -78,6 +81,9 @@ impl Guest {
                 Event::Heard(id, line) => {
                     if let Some((_, link)) = self.ways.get(&id) {
                         self.song.hear(*link, &line).unwrap();
+                    }
+                    if line.starts_with("edit ") || line.starts_with("back ") {
+                        self.heard.push(line);
                     }
                 }
                 Event::Gone(id) => {
