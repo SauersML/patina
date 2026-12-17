@@ -239,6 +239,10 @@ enum Pick {
     Alt,
 }
 
+/// The most slots a pattern fills in one chord. They are all written out, so a
+/// typo in a length or in `grid=` would fill the memory.
+const MOST_SLOTS: f64 = 100_000.0;
+
 #[derive(Clone, Debug)]
 enum Step {
     Rest,
@@ -1192,6 +1196,15 @@ impl GuitarScore {
                 dur
             ));
         }
+        if pattern.is_some() && dur / self.grid > MOST_SLOTS {
+            return Err(format!(
+                "pattern '{}' over {} beats in slots of {}: at most {} slots fit one chord",
+                pattern.unwrap(),
+                dur,
+                self.grid,
+                MOST_SLOTS
+            ));
+        }
         let on0 = t + shift + Self::lean(t, swing);
         let tf = t.min(on0);
         for s in 0..STRINGS {
@@ -1775,6 +1788,9 @@ mod tests {
         assert!(err("3/5:1z").contains("'z' is not a technique"), "{}", err("3/5:1z"));
         assert!(err("C:1=d.du.udu").contains("longer than"), "{}", err("C:1=d.du.udu"));
         assert!(err("C:4=dq").contains("'q' is not a pattern step"), "{}", err("C:4=dq"));
+        assert!(err("C:60000=b3a2").contains("at most 100000 slots"), "{}", err("C:60000=b3a2"));
+        let e = GuitarScore::new(STANDARD, 0, 1e-5).token("C:4=b3a2", 0.0, ctx()).unwrap_err();
+        assert!(e.contains("at most 100000 slots"), "{e}");
         assert!(err("Cblah").contains("unknown chord quality"), "{}", err("Cblah"));
         assert!(err("E2/1").contains("not on string 1"), "{}", err("E2/1"));
         assert!(err("x3201").contains("shape"), "{}", err("x3201"));
