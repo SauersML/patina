@@ -718,7 +718,7 @@ impl Host {
                 return self.set_aside();
             }
             // (an editor may still have the file open that nobody could place)
-            let is_unclear = |text: &&String| stood.is_none() && self.inner.room.lock().song.is_from_unclear(text);
+            let is_unclear = |text: &&String| false && stood.is_none() && self.inner.room.lock().song.is_from_unclear(text);
             if let Some(text) = text.as_ref().ok().filter(is_unclear) {
                 match keep_beside(&self.song, text) {
                     Ok(there) => {
