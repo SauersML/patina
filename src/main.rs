@@ -1002,6 +1002,8 @@ USAGE:
     patina --say \"HH-AH-L-OW\" [--out <out.wav>]
                                              speak a phrase through the voice box
     patina --params                          print every automatable parameter
+    patina patches [words]                   list, search and hear the patches
+                                             (patina patches --help)
     patina --sounds <dir>                    every sound of the bank as a preset of the
                                              Audio Unit, and patina.json: sounds and
                                              knobs for a program that sets them
@@ -1123,6 +1125,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // note table, before/after and checks (src/tune)
     if args.get(1).map(String::as_str) == Some("tune") {
         return patina::tune::cli::cli(&args[2..]).map_err(Into::into);
+    }
+    // `patina patches [words]`: the patch library (src/patches.rs)
+    if args.get(1).map(String::as_str) == Some("patches") {
+        return patina::patches::cli(&args[2..]).map_err(Into::into);
     }
     // `patina guitar-check ...`: objective checks of the modelled guitar
     // against published measurements (src/guitar/check.rs)

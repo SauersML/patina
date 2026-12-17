@@ -1,0 +1,44 @@
+# Wet Cat: acid. One saw, a filter close to whistling, slides, and claws when
+# you hit it.
+#
+# for: sixteenth lines; play soft notes with a few hard ones, then turn the cutoff
+# tags: bass acid resonant mono slide
+# keys: C1..C4
+# wheel: vibrato
+# play: 128 | A1:0.25@0.6 A1:0.25@0.6 A2:0.25@1 A1:0.25@0.5 C2:0.25@0.6 A1:0.25@0.6 G2:0.25@1 E2:0.25@0.6 A1:0.25@0.6 A1:0.25@0.9 D2:0.25@0.6 Eb2:0.25@0.6 E2:0.25@1 G1:0.25@0.6 A1:0.25@0.6 A2:0.25@0.8 | A1:0.25@0.6 A1:0.25@0.6 A2:0.25@1 A1:0.25@0.5 C2:0.25@0.6 C3:0.25@1 G2:0.25@0.7 E2:0.25@0.6 A1:0.25@1 A1:0.25@0.6 D2:0.25@0.6 E2:0.25@1 G2:0.25@0.6 E2:0.25@0.6 D2:0.25@0.8 C2:0.25@0.6 | A1:1@1
+
+# Oscillators
+circuit 0
+waveform 2
+mono 1
+glide 0.05
+
+# LFO (the wheel uses its rate)
+lfo_rate 5.5
+
+# Filter
+cutoff 330
+resonance 2.9
+key_track 0.25
+drive 1.7
+saturation 0.6
+hpf 20
+filter_env 2.4
+filter_attack 0.001
+filter_decay 0.28
+filter_sustain 0
+filter_release 0.08
+vel_filter 2.4
+
+# Amplifier
+attack 0.002
+decay 1.2
+sustain 0.35
+release 0.03
+vel_amp 0.45
+volume 0.668
+octave 2
+
+# Effects
+reverb_wet 0
+tape_drive 0.3
