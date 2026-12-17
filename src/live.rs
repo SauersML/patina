@@ -599,6 +599,22 @@ impl Song {
         Ok(Some(made))
     }
 
+    /// Somebody called this has written `file` from a text that nobody knows any more. They
+    /// had read all that was there when they last changed something, so it's the closest of
+    /// those that came since, and the oldest if several are as close: from one that is too old
+    /// they only seem to bring what the song has already, but from one that is too new they
+    /// would take something back. This gives its hash. None: they have changed nothing lately.
+    pub fn read_by(&self, name: &str, file: &str) -> Option<u64> {
+        let lately = self.lately();
+        let first = lately.clone().rev().find(|version| called(self.who(version - 1)) == name)?;
+        let mut past = Past::default();
+        // (of those that are as close it takes the last)
+        for version in (first..=*lately.end()).rev() {
+            past.add((version, Vec::new()), &self.page_in(version, &[]).text(&self.edits));
+        }
+        past.closest(file).map(|(_, text)| hash(text.as_bytes()))
+    }
+
     fn found(&mut self, file: &str) -> Result<Option<usize>, Refused> {
         if file.len() > LONGEST_SONG {
             return Err(Refused::TooLong);

@@ -125,9 +125,16 @@ fn was(path: &Path, last: u64, stood: u64, new: u64) -> (u64, PathBuf) {
 /// One's own file is there already, so whoever had it was killed, and may not have come to
 /// all that was saved there. It gives its place to one with this text, and `look` reads it
 /// then like any other. What had been read there is a text that the song `remembers`, or
-/// else the one that came there last. If nobody can tell, it's set aside.
-pub(super) fn make_way(path: &Path, text: &str, remembers: impl Fn(u64) -> bool) -> io::Result<()> {
-    let is = hash(&patiently(|| std::fs::read(path))?);
+/// else the one that came there last. If it had been quiet nothing says which that was, but
+/// perhaps the song knows what they had `read`. If nobody can tell, it's set aside.
+pub(super) fn make_way(
+    path: &Path,
+    text: &str,
+    remembers: impl Fn(u64) -> bool,
+    read: impl Fn(&str) -> Option<u64>,
+) -> io::Result<()> {
+    let says = patiently(|| std::fs::read(path))?;
+    let is = hash(&says);
     let all = were(path);
     let number = all.last().map_or(0, |(number, ..)| *number);
     // (0: whoever put it there didn't know either)
@@ -141,9 +148,24 @@ pub(super) fn make_way(path: &Path, text: &str, remembers: impl Fn(u64) -> bool)
         // name. So this was made from the one that stood here)
         Some((stood, new, was)) if was == new || waiting(path).iter().any(|text| hash(text) == new) => stood,
         Some((_, new, _)) => new,
-        None => 0,
+        None => std::str::from_utf8(&says).ok().and_then(read).unwrap_or(0),
     };
     patiently(|| std::fs::rename(path, was(path, number, stood, hash(text.as_bytes())).1))
+}
+
+/// What was set aside beside this file and is still there. Whoever was to say so may have
+/// been killed before.
+pub(super) fn set_aside_before(path: &Path) -> Vec<PathBuf> {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let is_it = |file: &PathBuf| {
+        let file = file.file_name().unwrap_or_default().to_string_lossy();
+        let number = file.strip_prefix(&format!("{name}.before")).and_then(|rest| rest.strip_suffix(".song"));
+        number.is_some_and(|n| n.is_empty() || n.strip_prefix('-').is_some_and(|n| n.parse::<u32>().is_ok()))
+    };
+    let files = path.parent().and_then(|folder| std::fs::read_dir(folder).ok());
+    let mut all: Vec<_> = files.into_iter().flatten().flatten().map(|file| file.path()).filter(is_it).collect();
+    all.sort();
+    all
 }
 
 /// What still lies beside somebody's own file, a minute after they were killed: what had
@@ -168,11 +190,16 @@ pub(super) fn clear_up(
         let is = hash(&text);
         let is_half = || meant.is_some_and(|meant| meant != is);
         let begins = || std::fs::read(song).is_ok_and(|song| song.starts_with(&text));
+        let own = song.with_extension(format!("{name}.song"));
         if stood == Some(is) || remembers(is) || is_half() && begins() {
-            let _ = std::fs::remove_file(&left);
+            // (if nobody has heard what the file itself says, the names of these tell what that
+            // was made from)
+            if !std::fs::read(&own).is_ok_and(|own| !remembers(hash(&own))) {
+                let _ = std::fs::remove_file(&left);
+            }
             return None;
         }
-        put_away(&left, &song.with_extension(format!("{name}.song"))).ok()
+        put_away(&left, &own).ok()
     };
     let own = song.with_extension("");
     let mut all = [beside(&own, ".was"), beside(&own, ".tmp")].concat();
@@ -945,19 +972,31 @@ mod tests {
         std::fs::write(begun("x.newt.song", 3000, "bpm 90\n"), "bpm 90\n").unwrap();
         std::fs::write(begun("x.newt.song", 4000, "bpm 91\n"), "bp").unwrap();
         std::fs::write(begun("x.crow.song", 3000, "bpm 66\n"), "bpm 66\n").unwrap();
+        // (nobody has heard what Moth's file says, and it takes both to tell what that was
+        // made from)
+        leave("x.moth.song", 1000, "bpm 120\n");
+        let moths = begun("x.moth.song", 3000, "bpm 121\n");
+        std::fs::write(&moths, "bpm 121\n").unwrap();
+        std::fs::write(dir.join("x.moth.song"), "bpm 55\n").unwrap();
         let larks = begun("x.lark.song", 3000, "bpm 66\n");
         std::fs::write(&larks, "bpm 66\n").unwrap();
 
-        let (is_here, remembers) = (|name: &str| name == "lark", |text: u64| text == hash(b"bpm 90\n"));
+        let known = [hash(b"bpm 90\n"), new];
+        let (is_here, remembers) = (|name: &str| name == "lark", |text: u64| known.contains(&text));
         let clear = || clear_up(&dir.join("x.song"), is_here, remembers);
         let crows = ["x.crow.before.song", "x.crow.before-2.song"].map(|name| dir.join(name));
         assert_eq!(clear(), crows);
         assert_eq!(crows.map(|path| std::fs::read_to_string(path).unwrap()), ["bpm 77\n", "bpm 66\n"]);
-        let larks = larks.file_name().unwrap().to_string_lossy().into_owned();
-        let mut left = [name("x.lark.song", 1000), larks, name("x.song", 1000), name("x.wren.song", just_now)].to_vec();
-        left.extend(["x.crow.before-2.song", "x.crow.before.song", "x.song"].map(String::from));
+        let [larks, moths] = [larks, moths].map(|path| path.file_name().unwrap().to_string_lossy().into_owned());
+        let mut left = [name("x.lark.song", 1000), larks, name("x.moth.song", 1000), moths].to_vec();
+        left.extend([name("x.song", 1000), name("x.wren.song", just_now)]);
+        left.extend(["x.crow.before-2.song", "x.crow.before.song", "x.moth.song", "x.song"].map(String::from));
         assert_eq!(names(&dir), left);
         assert!(clear().is_empty());
+        let moth = dir.join("x.moth.song");
+        make_way(&moth, "bpm 121\n", remembers, |_| None).unwrap();
+        let last = super::were(&moth).pop().unwrap();
+        assert_eq!((last.1, last.2, std::fs::read_to_string(last.3).unwrap()), (had, new, "bpm 55\n".to_string()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1288,7 +1327,7 @@ mod tests {
                     patiently(|| std::fs::rename(&new, &path)).unwrap();
                 });
                 at_once.wait();
-                make_way(&path, "", |_| true).unwrap();
+                make_way(&path, "", |_| true, |_| None).unwrap();
             });
             let left: Vec<_> = names(&dir).iter().map(|name| std::fs::read_to_string(dir.join(name)).unwrap()).collect();
             assert!(left.iter().any(|text| text == "new"), "round {round}: {:?} {left:?}", names(&dir));
