@@ -157,6 +157,16 @@ pub struct Change {
     pub wrote: Vec<(Range<usize>, String)>,
 }
 
+/// Something that stands, although a save in the file still had what was there before.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stays {
+    /// Who made it: mostly one.
+    pub makers: Vec<String>,
+    pub edits: Vec<usize>,
+    /// The places in the text now.
+    pub at: Vec<Range<usize>>,
+}
+
 /// Somebody at the other end.
 #[derive(Default)]
 struct Link {
@@ -881,6 +891,88 @@ impl Song {
     /// Or they had it and took it back: from the file nobody can tell.
     pub fn missed(&self) -> &[usize] {
         &self.missed
+    }
+
+    /// An edit as every song of the same people knows it: its maker, and its number among
+    /// theirs.
+    pub fn signed(&self, edit: usize) -> Option<(String, usize)> {
+        self.edits.get(edit).map(|edit| (edit.who.clone(), edit.n))
+    }
+
+    /// The edit that is signed so, if I have it.
+    pub fn signed_so(&self, (who, n): &(String, usize)) -> Option<usize> {
+        self.makers.get(who)?.get(n.checked_sub(1)?).copied()
+    }
+
+    /// Of these edits, which a save in the file didn't know: what stands just as it was made,
+    /// so that `put_back` can bring what the save had. What was done at one place goes
+    /// together, whoever did it, or something would come back that nobody had.
+    pub fn stays(&self, missed: &[usize]) -> Vec<Stays> {
+        let Some(first) = missed.iter().min() else { return Vec::new() };
+        let mut all = self.changes(*first);
+        all.retain(|change| missed.contains(&change.edit));
+        // (what was put in and taken out again might as well never have been)
+        let mut out = Vec::new();
+        for change in &all {
+            match self.edits[change.edit].what {
+                What::Back(of) if missed.contains(&of) && !out.contains(&of) => out.extend([of, change.edit]),
+                _ => {}
+            }
+        }
+        let touch = |a: &[Range<usize>], b: &[Range<usize>]| {
+            a.iter().any(|a| b.iter().any(|b| a.start <= b.end && b.start <= a.end))
+        };
+        let mut places: Vec<(Vec<usize>, Vec<Range<usize>>)> = Vec::new();
+        for change in all.into_iter().filter(|change| !out.contains(&change.edit)) {
+            let (mut edits, mut at) = (vec![change.edit], change.at);
+            places.retain(|place| {
+                let meets = touch(&place.1, &at);
+                if meets {
+                    edits.extend(&place.0);
+                    at.extend(place.1.iter().cloned());
+                }
+                !meets
+            });
+            places.push((edits, at));
+        }
+        // (if the save had something else there, that was set aside, and is said already)
+        let aside = self.aside();
+        let had_another = |(edits, at): &(Vec<usize>, Vec<Range<usize>>)| {
+            aside.iter().any(|aside| edits.iter().all(|edit| *edit < aside.edit) && touch(&[aside.at.clone()], at))
+        };
+        let mut stays: Vec<Stays> = Vec::new();
+        for (edits, at) in places.into_iter().filter(|place| !had_another(place) && self.without(&place.0).is_some()) {
+            let mut makers: Vec<String> = edits.iter().map(|edit| self.who(*edit).to_string()).collect();
+            makers.sort();
+            makers.dedup();
+            match stays.iter_mut().find(|stays| stays.makers == makers) {
+                Some(stays) => {
+                    stays.edits.extend(edits);
+                    stays.at.extend(at);
+                }
+                None => stays.push(Stays { makers, edits, at }),
+            }
+        }
+        stays
+    }
+
+    /// The text as if these edits had never been. None: somebody has changed since what one of
+    /// them did.
+    fn without(&self, edits: &[usize]) -> Option<String> {
+        let mut page = self.page.1.clone();
+        // (the last one first: it may have changed what another one brought)
+        for edit in self.order.iter().rev().filter(|edit| edits.contains(edit)) {
+            page.take_back(self.edits.len(), self.last_of(*edit).ok()?, &self.edits).ok()?;
+        }
+        Some(page.text(&self.edits))
+    }
+
+    /// What stood there before these edits, all of it as one edit of mine. If somebody has
+    /// changed it since, nothing happens.
+    pub fn put_back(&mut self, edits: &[usize]) -> Result<Option<usize>, Refused> {
+        let text = self.without(edits).ok_or(Refused::Nothing)?;
+        let all = Splice { at: 0, old: self.text.clone(), new: text };
+        self.edit(self.version(), &[all])
     }
 
     /// Where piece `p` of an edit is in the text, or would have been, and whether that is

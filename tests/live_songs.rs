@@ -597,6 +597,51 @@ fn an_old_copy_saved_again_changes_nothing() {
     }
 }
 
+/// Somebody saves what they had read before two others went on: all of that stays. What was
+/// done at one place comes out again together, as one edit of whoever wants that, and only
+/// as long as nobody has gone on there.
+#[test]
+fn what_a_save_did_not_know_can_be_put_back() {
+    let text = "bpm 120\ntrack bass\nC4:1 D4:1\nE4:1 F4:1\n";
+    let mut room = Room::new(["a.1", "b.1", "c.1"].map(|name| open(name, text)).into(), 1);
+    room.meet();
+    for (who, old, new) in [(1, "D4", "G4"), (1, "G4", "A4"), (2, "F4", "B4")] {
+        change(&mut room.songs[who], old, new);
+        room.meet();
+        room.songs[0].save();
+    }
+    room.songs[0].outside(&text.replace("120", "90")).unwrap().unwrap();
+    room.meet();
+    let all = text.replace("120", "90").replace("D4", "A4").replace("F4", "B4");
+    assert_eq!(room.text(), all);
+    let missed = room.songs[0].missed().to_vec();
+    let of = |song: &Song, missed: &[usize]| {
+        let stays = song.stays(missed).into_iter();
+        stays.map(|stays| (stays.makers.concat(), stays.edits.len())).collect::<Vec<_>>()
+    };
+    let (theirs, others) = (("b.1".to_string(), 2), ("c.1".to_string(), 1));
+    assert_eq!(of(&room.songs[0], &missed), [theirs.clone(), others.clone()]);
+    // The others have the same edits, by numbers of their own
+    let signed: Vec<_> = missed.iter().map(|edit| room.songs[0].signed(*edit).unwrap()).collect();
+    let there: Vec<usize> = signed.iter().map(|signed| room.songs[2].signed_so(signed).unwrap()).collect();
+    assert_eq!(of(&room.songs[2], &there), [theirs.clone(), others.clone()]);
+
+    let place = room.songs[0].stays(&missed).remove(0).edits;
+    room.songs[0].put_back(&place).unwrap().unwrap();
+    room.meet();
+    assert_eq!(room.text(), all.replace("A4", "D4"), "not what was there in between");
+    assert_eq!(of(&room.songs[0], &missed), [others.clone()]);
+    room.songs[0].undo().unwrap();
+    room.meet();
+    assert_eq!(room.text(), all, "one step takes all of it back");
+
+    change(&mut room.songs[2], "A4", "C5");
+    room.meet();
+    assert_eq!(of(&room.songs[0], &missed), [others]);
+    assert_eq!(room.songs[0].put_back(&place), Err(Refused::Nothing));
+    assert_eq!(room.text(), all.replace("A4", "C5"));
+}
+
 /// Two at one note, and one of them has only the file. They started from what it
 /// said last, and not from what it said for a moment, however alike the letters.
 #[test]

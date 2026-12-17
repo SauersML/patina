@@ -452,3 +452,70 @@ mod wishes {
         assert_eq!(file.text(), wished);
     }
 }
+
+/// Lark has written a B4 for the A4, and then somebody saves an old copy of the file, with
+/// something new in it. Both are in the song, and the surface says that the B4 stays.
+fn with_an_old_copy(name: &str) -> (File, Player, House, String) {
+    let file = File::new(name, SONG);
+    let mut player = Player::new(&file);
+    let lark = House::open(&file.path(), Some("lark")).unwrap();
+    player.until("Lark", |page| page.here.iter().any(|who| called(who) == "lark"));
+    change(&lark, "A4:1", "B4:1");
+    let theirs = SONG.replace("A4:1", "B4:1");
+    player.until("Lark's note", |page| page.hand.text == theirs);
+    player.look();
+    file.write(&SONG.replace("(C4:1", "(D4:1"));
+    let both = theirs.replace("(C4:1", "(D4:1");
+    player.until("both", |page| page.hand.text == both);
+    player.look();
+    (file, player, lark, both)
+}
+
+const LARKS_STAYS: &str = "Lark's bar 5 stays: the file's save still had the old one.";
+
+/// Backspace on these words, and only there, brings back what the save had. That is a change
+/// of my own, and one step back takes it back.
+#[test]
+fn what_an_old_copy_had_comes_back_by_a_key_on_the_words() {
+    let (file, mut player, _lark, both) = with_an_old_copy("old-copy");
+    let note = player.note(18.0, 71.0).center();
+    player.frame(vec![Event::PointerMoved(note)]);
+    let words = player.sign(LARKS_STAYS).expect("nobody says that it stays");
+    let looks = player.view();
+    player.press(Modifiers::NONE, Key::Backspace);
+    assert_eq!(file.text(), both, "the key was for the note");
+
+    player.frame(vec![Event::PointerMoved(words.center())]);
+    player.press(Modifiers::NONE, Key::Backspace);
+    assert_eq!(file.text(), both.replace("B4:1", "A4:1"));
+    assert!(player.sign(LARKS_STAYS).is_none());
+    let mine = |player: &Player| player.page.glow.iter().filter(|(_, glow)| glow.yours).map(|(sign, _)| sign.1).collect::<Vec<_>>();
+    assert_eq!(mine(&player), [180000]);
+    assert_eq!(player.view(), looks, "the view has moved");
+
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file.text(), both);
+    assert!(player.sign(LARKS_STAYS).is_none(), "it is said twice");
+}
+
+/// Once somebody goes on with that bar there is nothing to choose any more: the words go at
+/// once, and if the key comes in the same instant, what is newer stays.
+#[test]
+fn what_is_newer_stays_whatever_the_key_was_for() {
+    let (file, mut player, lark, both) = with_an_old_copy("newer");
+    let words = player.sign(LARKS_STAYS).expect("nobody says that it stays");
+    player.frame(vec![Event::PointerMoved(words.center())]);
+    change(&lark, "B4:1", "C5:1");
+    let newer = both.replace("B4:1", "C5:1");
+    let since = Instant::now();
+    while player.page.runner.house.news(0).text != newer {
+        assert!(since.elapsed() < Duration::from_secs(10), "the C5 never comes");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // (the surface hasn't looked yet, and still says it)
+    assert!(!player.page.others.stays_at(words.center()).unwrap().is_empty());
+    player.press(Modifiers::NONE, Key::Backspace);
+    assert_eq!((file.text(), &player.page.hand.text), (newer.clone(), &newer));
+    assert!(player.page.said.is_none() && player.page.aside.is_empty());
+    assert!(player.sign(LARKS_STAYS).is_none());
+}

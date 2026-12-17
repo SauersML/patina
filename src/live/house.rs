@@ -14,7 +14,7 @@
 
 use super::door::{Door, Knock};
 use super::sheet::{bring_back, can_come_back, clear_up, make_way, patiently, set_aside_before, Sheet, BLINK, GONE};
-use super::{called, fence, new_name, since, Aside, Change, Refused, Song, LONGEST_LINE};
+use super::{called, fence, new_name, since, Aside, Change, Refused, Song, Stays, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -110,6 +110,9 @@ pub struct News {
     /// wasn't in it. That stands as it did.
     pub missed: (usize, Vec<Change>),
 }
+
+/// A save, so that no two are the same: its number, and the edits it didn't know.
+pub type Save = (usize, Vec<(String, usize)>);
 
 struct Inner {
     version: AtomicUsize,
@@ -456,6 +459,30 @@ impl House {
     /// doesn't fit any more it is set aside (`News::aside`).
     pub fn edit(&self, version: usize, splices: &[Splice]) -> Result<Option<usize>, Refused> {
         self.0.inner.act(|song| song.edit(version, splices))
+    }
+
+    /// What stands although the last save in the song's file still had what was there before
+    /// (`Song::stays`), which save that was, and the version the places are in. Only for
+    /// whoever has the file: the save is heard there, and there the edits have other numbers.
+    pub fn stays(&self) -> (usize, Save, Vec<Stays>) {
+        let save = self.keeper(|room| {
+            let (save, missed) = &room.missed;
+            Some((*save, missed.iter().filter_map(|edit| room.song.signed(*edit)).collect()))
+        });
+        let save: Save = save.unwrap_or_default();
+        let room = self.0.inner.room.lock();
+        let song = &room.song;
+        // (one of them may still be on its way to me, and then it is as if nobody had saved)
+        let missed: Option<Vec<usize>> = save.1.iter().map(|signed| song.signed_so(signed)).collect();
+        match missed {
+            Some(missed) => (song.version(), save, song.stays(&missed)),
+            None => (0, Save::default(), Vec::new()),
+        }
+    }
+
+    /// What was there before these edits, as one of mine, if nobody has changed it since.
+    pub fn put_back(&self, edits: &[usize]) -> Result<Option<usize>, Refused> {
+        self.0.inner.act(|song| song.put_back(edits))
     }
 
     /// Take back my own last change that still stands.
