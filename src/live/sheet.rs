@@ -507,11 +507,26 @@ impl Sheet {
     /// What was found to have stood there before can't be read. So it has to stand
     /// there again, for its writer to mend. False: somebody has written since.
     pub fn put_back(&mut self, text: &str) -> bool {
-        let is_ours = std::fs::read(&self.path).is_ok_and(|now| now == self.says.as_bytes());
+        let [ours, back] = [&self.says, text].map(|text| hash(text.as_bytes()));
+        let is_ours = std::fs::read(&self.path).is_ok_and(|now| hash(&now) == ours);
         let is_back = is_ours && matches!(self.put(text), Ok(true));
         if is_back {
             self.unread();
-            self.is_written();
+            let told = self.were.iter_mut().find(|before| before.path == self.told);
+            let stood = told.map_or(0, |told| {
+                told.only = false;
+                told.stood
+            });
+            // (the song's file hasn't got ours any more, and until this is mended nobody
+            // writes there. So ours stays, and its name says that it never got there)
+            let ours = self.were.last_mut().filter(|before| (before.stood, before.new) == (ours, back));
+            if let (Some(before), Ok(path)) = (ours, std::fs::canonicalize(&self.path)) {
+                before.only = true;
+                let to = named(&path, self.number, stood, before.stood);
+                if std::fs::rename(&before.path, &to).is_ok() {
+                    before.path = to;
+                }
+            }
         }
         is_back
     }
@@ -1162,6 +1177,34 @@ mod tests {
             assert_eq!(names(&dir).len(), 2);
             [&to, left].into_iter().for_each(|file| std::fs::remove_file(file).unwrap());
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Somebody has saved late where the file stood before, and somebody else at the same
+    /// moment what can't be read. That stands there again, and until it's mended the late one
+    /// is in no song's file. If we are gone by then, the next one still finds it.
+    #[test]
+    fn what_gives_way_to_what_cannot_be_read_stays() {
+        let Some((dir, path)) = folder("odd", "bpm 120\n") else { return };
+        let (mut sheet, _) = Sheet::open(&path).unwrap();
+        put(&mut sheet, "bpm 121\n");
+        std::fs::write(&path, "bpm what\n").unwrap();
+        put(&mut sheet, "bpm 122\n");
+        let had = hash(b"bpm 121\n");
+        assert_eq!(heard(&mut sheet), (Ok("bpm what\n".to_string()), Some(had)));
+        assert!(sheet.put_back("bpm what\n"));
+        let since = Instant::now();
+        while since.elapsed() < STAYS + Duration::from_secs(1) {
+            assert!(!sheet.look().is_some_and(|(_, stood)| stood.is_some()), "an old one says something new");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(sheet);
+
+        let (mut next, text) = Sheet::open(&path).unwrap();
+        next.inherit();
+        assert_eq!((text.as_str(), heard(&mut next)), ("bpm what\n", (Ok("bpm 122\n".to_string()), Some(had))));
+        until_the_old_ones_go(&mut next);
+        assert_eq!(names(&dir), ["x.song"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
