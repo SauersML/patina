@@ -540,15 +540,14 @@ impl Oscillator {
         let tri_out =
             |o: &Self| amp_tri * o.fold_triangle(o.polyblep_triangle(t, hz));
         let sine_out = |o: &Self| {
+            // Both rounding networks lie flat at the triangle's tips, so
+            // behind them no corner is left. A tip rounded in front of them
+            // would only shave the crest, each time a little differently.
             let shaped = match o.model {
                 // 901-B: the 1N34 diode-ladder rounding network
-                CircuitModel::Moog => {
-                    o.diode_sine(o.fold_triangle(o.polyblep_triangle(t, hz)))
-                }
+                CircuitModel::Moog => o.diode_sine(o.fold_triangle(Self::triangle(t))),
                 // 4027-1: single-transistor peak rounding, no diode knee
-                CircuitModel::Arp => Self::transistor_round(
-                    o.fold_triangle(o.polyblep_triangle(t, hz)),
-                ),
+                CircuitModel::Arp => Self::transistor_round(o.fold_triangle(Self::triangle(t))),
                 // A table-exact sine on the same ramp, in phase with the
                 // triangle (rising zero crossing at t = 0.25)
                 CircuitModel::Digital => -(std::f32::consts::TAU * t).cos(),
@@ -654,18 +653,23 @@ impl Oscillator {
         }
     }
 
-    fn polyblep_triangle(&self, t: f32, frequency: f32) -> f32 {
-        let dt = frequency / self.sample_rate;
-        let naive = if t < 0.5 {
+    /// The ramp folded over at a half, corners and all.
+    #[inline]
+    fn triangle(t: f32) -> f32 {
+        if t < 0.5 {
             4.0 * t - 1.0
         } else {
             3.0 - 4.0 * t
-        };
+        }
+    }
+
+    fn polyblep_triangle(&self, t: f32, frequency: f32) -> f32 {
+        let dt = frequency / self.sample_rate;
         // The slope turns by 8 per cycle, up at phase 0 and down at a half
         let samples = 1.0 / dt;
         let round = |t: f32| corner(t * samples) + corner((1.0 - t) * samples);
         let from_half = if t < 0.5 { t + 0.5 } else { t - 0.5 };
-        naive + 8.0 * dt * (round(t) - round(from_half))
+        Self::triangle(t) + 8.0 * dt * (round(t) - round(from_half))
     }
 
     fn soft_clip(&self, x: f32) -> f32 {
@@ -847,6 +851,21 @@ mod tests {
             assert!((edge - (x - 0.5)).abs() < 1e-6, "an edge {x} before a sample: {edge}");
             let turn = corner(1.0 - x) + corner(2.0 - x) + corner(x) + corner(1.0 + x);
             assert!((turn - (0.5 * x * (x - 1.0) + 0.15)).abs() < 1e-6, "a corner {x} before a sample: {turn}");
+        }
+    }
+
+    /// A sine has no corners, so it is the same curve at every pitch. What
+    /// changes with the pitch falls on another spot in every cycle, and folds.
+    #[test]
+    fn a_sine_is_the_same_curve_at_every_pitch() {
+        for model in [CircuitModel::Moog, CircuitModel::Arp, CircuitModel::Digital] {
+            let mut osc = digital(Waveform::Sine, 440.0);
+            osc.set_model(model);
+            for k in 0..1000 {
+                let t = k as f32 / 1000.0;
+                let (low, high) = (osc.convert(t, 20.0, false), osc.convert(t, 4186.0, false));
+                assert!((low - high).abs() < 1e-5, "{model:?} at {t} of a cycle: {low} V at 20 Hz, {high} V at C8");
+            }
         }
     }
 
