@@ -38,6 +38,11 @@ isn't; if none comes within a few seconds, look into the file and save it again.
 An agent that can't keep a command open while it works asks with
 `patina join x.song --as lark --next`: that waits for the next lines and ends.
 
+Everybody needs a file of their own, and `patina join` gives them one. Two who open x.song
+itself in ordinary editors are to Patina one and the same person: whoever saves last takes out
+what the other has saved since. Everyone in the song sees that change. What comes from the
+window or from somebody's own file stays, even if an editor saves x.song without having seen it.
+
 - A wish is a line in the song: `#? 17-18 less busy`. The bars come first, counted from 1. The line right under it says whose it is: a track's line means that track alone, a `section` line that part, and an empty line the whole song, notes by others included. Whoever does it does all of it and takes the line out in the same save.
 - To say anything else, write it the same way: `#? 7 is the D5 meant to be here?` Whoever has answered takes it out.
 - Two at the same note: the first stands. The other one is told, and can write it again. One may change its pitch and the other its length, but two never leave a word between them that no song can have, such as `E2A2` or `C4:1:2`. Put in again, a change takes only what it is about, the pitch, the length or the velocity, and leaves the note the rest that others gave it. If the note isn't there any more, nothing goes in, and whoever still wants the change has to write it again.

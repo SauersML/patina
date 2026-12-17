@@ -595,6 +595,25 @@ mod tests {
         assert_eq!(said.len(), 3);
     }
 
+    /// Two have only the song's file, and the second takes out what the first has just
+    /// written there: whoever is in the song is told so.
+    #[test]
+    fn what_goes_from_the_songs_file_is_said() {
+        let mut lark = Song::open("lark.1", BASS).unwrap();
+        let mut file = Song::join("file.2");
+        talk(&mut lark, &mut file);
+        let mut told = Told::new(&news(&lark, 0, &[]), "x.song", None);
+        file.outside(&format!("{BASS}E4 F4\n")).unwrap().unwrap();
+        talk(&mut lark, &mut file);
+        assert_eq!(told.tell(news(&lark, told.version, &[])), ["x.song: line 4 is now  E4 F4"]);
+        file.outside(&BASS.replace("120", "90")).unwrap().unwrap();
+        talk(&mut lark, &mut file);
+        let said = told.tell(news(&lark, told.version, &[]));
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said[0], "x.song: line 1 is now  bpm 90");
+        assert!(said[1].starts_with("x.song: something went"), "{said:?}");
+    }
+
     /// Three places in one save, and one of them was just taken: none of them is in, and
     /// all three are said. Without that one the other two are in.
     #[test]

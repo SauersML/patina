@@ -139,6 +139,65 @@ fn the_window_and_the_file_are_two_who_have_the_song_open() {
     assert!(house.news(0).aside.is_empty());
 }
 
+/// Somebody has the song's file open in an editor and hasn't seen a new line in it. When
+/// they save, as it was or with something new, the line stays: the text without it is one
+/// that stood there before. It doesn't matter whether it came from the window or from a file
+/// of one's own, how the editor saves, or who has the song's file by then.
+#[test]
+fn an_editor_takes_out_nothing_that_it_has_not_seen() {
+    for by in ["ada", "lark"] {
+        for is_new_file in [false, true] {
+            let file = File::new(&format!("unseen-{by}-{is_new_file}"), BASS);
+            let window = House::open(&file.path(), Some("ada")).unwrap();
+            let (lark, own) = House::join(&file.path(), Some("lark"), SOON).unwrap();
+            let save = |text: &str| if is_new_file { file.replace(text) } else { file.save(text) };
+            let with = |text: &str| text.replace("D4\n", "D4\nE4 F4\n");
+            let all_have = |text: String| {
+                let all = || [file.text(), says(&own), lark.news(0).text];
+                wait("the same everywhere", || all().iter().all(|it| *it == text));
+            };
+            if by == "ada" {
+                change(&window, "D4\n", "D4\nE4 F4\n");
+            } else {
+                std::fs::write(&own, with(BASS)).unwrap();
+            }
+            all_have(with(BASS));
+            let version = window.version();
+            save(BASS);
+            all_have(with(BASS));
+            assert_eq!(window.version(), version, "an old copy is no change");
+            // The same editor, with something new, and once more without having looked
+            let faster = BASS.replace("120", "90");
+            save(&faster);
+            all_have(with(&faster));
+            save(&faster);
+            all_have(with(&faster));
+            assert_eq!(window.news(0).text, with(&faster));
+            // Whoever has the file next knows the old text too
+            drop(window);
+            save(&BASS.replace("C4", "A3"));
+            all_have(with(&faster.replace("C4", "A3")));
+        }
+    }
+}
+
+/// Whoever has no file of their own but the song's is `file`, and two of them are one:
+/// whoever saves last takes out what the other has saved since. Everyone hears that.
+#[test]
+fn two_who_have_only_the_songs_file_are_one() {
+    let file = File::new("one", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    file.save(&format!("{BASS}E4 F4\n"));
+    wait("the first one's line", || window.news(0).text.ends_with("E4 F4\n"));
+    let version = window.version();
+    file.save(&BASS.replace("120", "90"));
+    wait("the second one's save", || window.news(0).text == BASS.replace("120", "90"));
+    let news = window.news(version);
+    let [change] = &news.changes[..] else { panic!("{:?}", news.changes) };
+    assert_eq!(called(&change.who), "file");
+    assert!(change.gone.iter().any(|gone| gone.contains("E4 F4")), "{:?}", change.gone);
+}
+
 /// What the hand has taken back is nobody's beginning any more.
 #[test]
 fn a_save_after_a_step_back_counts() {
