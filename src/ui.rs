@@ -6,7 +6,7 @@ use eframe::egui::{
 use parking_lot::Mutex;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -293,6 +293,9 @@ pub struct SynthUI {
     /// closes: the patch it began as, and its text.
     kept: Vec<(String, String)>,
     save_error: Option<String>,
+    /// Why a song that somebody wanted to open here isn't open, or what was saved before
+    /// it came, until a click.
+    said: Option<String>,
     /// A sound output, and the system's MIDI service.
     no_sound: Missing,
     no_midi: Missing,
@@ -436,6 +439,7 @@ impl SynthUI {
             saved: Vec::new(),
             kept: Vec::new(),
             save_error: None,
+            said: None,
             no_sound: Missing::default(),
             no_midi: Missing::default(),
             comp_needle: 0.0,
@@ -531,6 +535,44 @@ impl SynthUI {
         self.tuner_open = open;
     }
 
+    /// Before a song takes the window's place: save what was changed here and not saved,
+    /// the sounds in `dir` and the tuner's edits beside their song. Returns what there is
+    /// to say about it, or why the song can't come.
+    pub fn put_away(&mut self, dir: &Path) -> Result<Option<String>, String> {
+        if let Some(page) = &mut self.tuner {
+            page.leave().map_err(|e| format!("No other song can be opened: the Tuner's edits can't be kept. {e}"))?;
+        }
+        self.keep_changes(self.display.params);
+        let mut names = Vec::new();
+        while let Some((_, text)) = self.kept.first() {
+            let saved = crate::patch::save_user_text(dir, text);
+            let why = |e: std::io::Error| format!("No song can be opened: the sound you changed can't be saved in {}. {e}", dir.display());
+            names.push(saved.map_err(why)?);
+            self.kept.remove(0);
+        }
+        Ok(match &names[..] {
+            [] => None,
+            [name] => Some(format!("The sound you changed is saved as {name}.")),
+            names => Some(format!("The sounds you changed are saved as {}.", names.join(", "))),
+        })
+    }
+
+    /// The engine has a song now, and the window begins anew over it, with these pages.
+    /// What this computer has and what the player likes stays. (`put_away` was before.)
+    pub fn turn_to_a_song(&mut self, surface: Option<surface::Page>, tuner: Option<roll::Page>) {
+        let new = Self::over_a_song(Arc::clone(&self.voice_manager));
+        let old = std::mem::replace(self, new);
+        (self.no_sound, self.no_midi) = (old.no_sound, old.no_midi);
+        (self.sky, self.can_draw_sky, self.settings) = (old.sky, old.can_draw_sky, old.settings);
+        (self.theme_applied, self.plate) = (old.theme_applied, old.plate);
+        (self.surface, self.tuner) = (surface, tuner);
+    }
+
+    /// Say this in the window, until a click.
+    pub fn say(&mut self, words: String) {
+        self.said = Some(words);
+    }
+
     /// The window is this song now, and nothing else.
     pub fn set_surface(&mut self, page: surface::Page) {
         self.surface = Some(page);
@@ -615,9 +657,17 @@ impl SynthUI {
         let plate = self.plate.as_ref().map(|plate| plate.texture.id());
         let Some(page) = &mut self.surface else { return };
         page.keep_up();
+        let said = self.said.as_deref();
         let bare = egui::CentralPanel::default().frame(egui::Frame::NONE);
-        bare.show(ctx, |ui| page.show(ui, plate));
+        let clicked = bare.show(ctx, |ui| {
+            page.show(ui, plate);
+            let corner = ui.ctx().screen_rect().right_top() + vec2(-24.0, 24.0);
+            said.is_some_and(|words| note(ui, corner, words))
+        });
         let finger = page.finger();
+        if clicked.inner {
+            self.said = None;
+        }
         self.press(finger);
     }
 
@@ -903,6 +953,10 @@ impl SynthUI {
         if let Some(error) = &self.save_error {
             if note(ui, at, error) {
                 self.save_error = None;
+            }
+        } else if let Some(words) = &self.said {
+            if note(ui, at, words) {
+                self.said = None;
             }
         } else if self.no_sound.said {
             self.no_sound.said = !note(ui, at, NO_SOUND);
@@ -2078,6 +2132,41 @@ mod tests {
         let wait = hand.frame(vec![]).viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         assert!(!hand.ui.display.sounding() && !hand.ui.display.notes[60]);
         assert!(wait > Duration::from_secs(1), "the next frame in {wait:?}");
+    }
+
+    /// A sound that was changed and not saved is a file before a song takes its place, one
+    /// that nobody touched is not. If it can't be saved it is still there.
+    #[test]
+    fn a_changed_sound_is_saved_before_a_song_comes() {
+        let dir = std::env::temp_dir().join(format!("patina-puts-away-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut hand = Hand::new();
+        hand.frame(vec![]);
+        assert_eq!(hand.ui.put_away(&dir), Ok(None));
+        Param::Cutoff.apply(&mut hand.ui.voice_manager.lock(), 432.0);
+        hand.frame(vec![]);
+        // (a file is where the folder would be)
+        let taken = dir.join("taken");
+        std::fs::write(&taken, "").unwrap();
+        assert!(hand.ui.put_away(&taken).is_err_and(|e| e.contains("can't be saved")));
+        assert_eq!(hand.ui.kept.len(), 1);
+        assert_eq!(hand.ui.put_away(&dir), Ok(Some("The sound you changed is saved as user-1.".into())));
+        let saved = std::fs::read_to_string(dir.join("user-1.patch")).unwrap();
+        assert!(saved.lines().any(|line| line.trim() == "cutoff 432"), "{saved}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file that isn't a song: the window says so, and the next click puts it away.
+    #[test]
+    fn a_song_that_does_not_open_is_said_until_a_click() {
+        const WHY: &str = "take.wav is not a song.";
+        let mut hand = Hand::new();
+        hand.ui.say(WHY.into());
+        // (a new area is only measured in its first frame)
+        hand.frame(vec![]);
+        hand.click_on(WHY);
+        hand.frame(vec![]);
+        assert_eq!(hand.find(WHY), None);
     }
 
     /// What is missing is said, the sound first, until a click or until it is
