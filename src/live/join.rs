@@ -885,6 +885,7 @@ mod tests {
         let mut file = Song::join("file.2");
         talk(&mut lark, &mut file);
         let mut told = Told::new(&news(&lark, 0, &[]), "x.song", None);
+        assert_eq!(told.tell(news(&lark, told.version, &[])), [""; 0]);
         file.outside(&format!("{BASS}E4 F4\n")).unwrap().unwrap();
         talk(&mut lark, &mut file);
         assert_eq!(
