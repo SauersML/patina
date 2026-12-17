@@ -65,6 +65,21 @@ last one back, and what somebody else saves in the file appears here too.
 
 Tracks that are sung aren't shown yet. Not together with `--osc`.
 
+## Sing into it
+
+`patina sing x.song take.wav --track lead --at m5` hears what was sung in a recording, and
+writes it under that track as notes: in the key and on the beat of the song, as far as you
+sang roughly. Whoever sings exactly gets what they sang.
+
+- **Notes** go to the octave the track plays in, so a bass line can be hummed where your voice is.
+- **On a drum machine's track** do the drums with your mouth. If all your hits sound alike, a pen on the table for example, they are the drum that `--drum` names.
+- **It is one line of text**, `>16 E4:0.5 G4:0.5 R:1 A4:2`, that can be changed like any other.
+- **Without headphones** say `--speakers`, and what the song played is taken out of the recording.
+
+A song may still be empty if it goes round: `bpm 120`, `round 8 bars`, `track lead`, and what
+you sing is its beginning. It can't be written for guitars and bowed strings yet. More with
+`patina sing --help`.
+
 ## MIDI
 
 Every knob answers to a controller, scaled like the knob on the screen. A MIDI file is
