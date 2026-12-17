@@ -265,8 +265,8 @@ impl Page {
         self.runs.iter().filter(|r| r.stands()).map(|r| &edits[r.by].brings[r.from..r.to]).collect()
     }
 
-    /// The edit that changes this page's text so, and what it brings.
-    pub fn edit(&self, text: &str, changes: Vec<words::Change>) -> (What, String) {
+    /// The pieces of an edit that changes this page's text so, and what it brings.
+    pub fn edit(&self, text: &str, changes: Vec<words::Change>) -> (Vec<Piece>, String) {
         let mut brings = String::new();
         let mut pieces = Vec::new();
         for (range, new) in changes {
@@ -275,7 +275,7 @@ impl Page {
             brings.push_str(&new);
             pieces.push(Piece { old, new: from..brings.len() });
         }
-        (What::Pieces(pieces), brings)
+        (pieces, brings)
     }
 
     /// What a change of this part of the text replaces, or what it comes between.
