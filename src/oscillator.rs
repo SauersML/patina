@@ -358,13 +358,27 @@ impl Oscillator {
         };
         let mut y = self.convert(t, hz, high);
         let (wrap, fall) = (self.polyblep(t, dt), self.polyblep(from_fall, dt));
-        if wrap != 0.0 {
-            y += wrap * self.jump(hz, (1.0, false), (0.0, true));
-        }
-        if fall != 0.0 {
-            y += fall * self.jump(hz, (self.duty, true), (self.duty, false));
+        if wrap != 0.0 || fall != 0.0 {
+            let (saw, pulse) = self.edges();
+            if (saw || pulse) && wrap != 0.0 {
+                y += wrap * self.jump(hz, (1.0, false), (0.0, true));
+            }
+            if pulse && fall != 0.0 {
+                y += fall * self.jump(hz, (self.duty, true), (self.duty, false));
+            }
         }
         y
+    }
+
+    /// Whether the saw and the pulse sound: the two waves with edges of their
+    /// own. A triangle or a sine only jumps where hard sync resets it.
+    #[inline]
+    fn edges(&self) -> (bool, bool) {
+        if self.mix.iter().any(|&m| m > 0.0) {
+            (self.mix[0] > 0.0, self.mix[1] > 0.0)
+        } else {
+            (self.waveform == Waveform::Sawtooth, self.waveform == Waveform::Square)
+        }
     }
 
     /// How far the output jumps, in volts, where the ramp and the pulse go
@@ -456,7 +470,7 @@ impl Oscillator {
             // The comparator flips where ramp and threshold cross
             let (a, b) = (past_duty(self.phase, left), past_duty(phase, end));
             let (was, high) = (a < 0.0, b < 0.0);
-            if was != high {
+            if was != high && self.edges().1 {
                 let x = end + (left - end) * b / (b - a);
                 let t = (self.phase + (left - x) * dt) as f32;
                 Held::edge(self.jump(hz, (t, was), (t, high)), x as f32, &mut round);
@@ -642,7 +656,8 @@ impl Oscillator {
         // The slope turns by 8 per cycle, up at phase 0 and down at a half
         let samples = 1.0 / dt;
         let round = |t: f32| corner(t * samples) + corner((1.0 - t) * samples);
-        naive + 8.0 * dt * (round(t) - round((t + 0.5) % 1.0))
+        let from_half = if t < 0.5 { t + 0.5 } else { t - 0.5 };
+        naive + 8.0 * dt * (round(t) - round(from_half))
     }
 
     fn soft_clip(&self, x: f32) -> f32 {
@@ -855,6 +870,29 @@ mod tests {
                 };
                 let (on, middle) = (at(edge), 0.5 * (at(edge - 2.0 * dt) + at(edge + 2.0 * dt)));
                 assert!((on - middle).abs() < 0.02, "{circuit:?} {wave:?} at {edge}: {on} V, not {middle}");
+            }
+        }
+    }
+
+    /// `step` leaves out the jumps of waves that have none: they are zero,
+    /// not just small.
+    #[test]
+    fn a_wave_without_an_edge_does_not_jump() {
+        for model in [CircuitModel::Moog, CircuitModel::Arp, CircuitModel::Digital] {
+            for wave in [Waveform::Sawtooth, Waveform::Square, Waveform::Triangle, Waveform::Sine] {
+                for mix in [[0.0; 4], [0.7, 0.0, 0.4, 0.9], [0.0, 0.6, 0.0, 0.3], [0.0, 0.0, 0.8, 0.5]] {
+                    for hz in [55.0, 1318.5, 9000.0] {
+                        let mut osc = Oscillator::new(48000.0, hz, 9);
+                        osc.set_model(model);
+                        osc.set_waveform(wave);
+                        osc.set_mix(mix);
+                        let wrap = osc.jump(hz, (1.0, false), (0.0, true));
+                        let fall = osc.jump(hz, (0.37, true), (0.37, false));
+                        let (saw, pulse) = osc.edges();
+                        assert_eq!(wrap != 0.0, saw || pulse, "{model:?} {wave:?} {mix:?} {hz} Hz, wrap: {wrap} V");
+                        assert_eq!(fall != 0.0, pulse, "{model:?} {wave:?} {mix:?} {hz} Hz, fall: {fall} V");
+                    }
+                }
             }
         }
     }
