@@ -33,7 +33,7 @@ const WIDE: f32 = 260.0;
 /// And so much of its words is there in any case.
 const WORDS: f32 = 90.0;
 /// What the key that throws back is called.
-const BACK: &str = if cfg!(target_os = "macos") { "Delete" } else { "Backspace" };
+pub(super) const BACK: &str = if cfg!(target_os = "macos") { "Delete" } else { "Backspace" };
 const LONGEST: usize = 200;
 /// Longer than `Bars` takes for a bar line, and shorter than any bar.
 const INTO_BAR: f64 = 0.05;
@@ -170,7 +170,7 @@ impl Page {
         // Thrown back by somebody, or by who did it
         answers.retain(|answer| flags.iter().all(|flag| flag.key != answer.flag.key));
         for answer in answers.iter_mut() {
-            answer.stands = self.house.can_take_back(answer.edit);
+            answer.stands = self.runner.can_take_back(answer.edit);
         }
         were.clear();
     }
@@ -568,34 +568,39 @@ fn pole(painter: &Painter, words: Rect, [from, to]: [f32; 2], color: Color32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::{File, Player};
     use super::*;
 
     /// Four bars of keys in one line and two in another, and drums.
-    const SONG: &str = "bpm 120\nsection A 0..16\nsection B 16..24\n\
+    pub(in crate::surface) const SONG: &str = "bpm 120\nsection A 0..16\nsection B 16..24\n\
                         track keys\n(C4:1 [E4 G4]:1 R:2)x4\nA4:4 G4:4\n\
                         track beat kit=909\n(BD SD:0.5 CH:0.5)x12\n";
 
-    fn with(above: &str, line: &str) -> String {
+    /// How many wishes stand there, and how many were done.
+    pub(in crate::surface) fn wishes(player: &Player) -> (usize, usize) {
+        (player.page.saying.flags.len(), player.page.saying.answers.len())
+    }
+
+    pub(in crate::surface) fn with(above: &str, line: &str) -> String {
         SONG.replace(above, &format!("{line}\n{above}"))
     }
 
     /// Where this beat is, on the lane of a track or over all of them.
-    fn place(player: &Player, track: Option<&str>, beat: f64) -> Pos2 {
+    pub(in crate::surface) fn place(player: &Player, track: Option<&str>, beat: f64) -> Pos2 {
         let view = player.view();
         let bands = &player.page.score.bands;
         let y = track.map_or(view.edge() - 30.0, |name| view.lane_y(bands.iter().position(|b| b.name == name).unwrap()));
         pos2(view.x(beat), y)
     }
 
-    fn point(player: &mut Player, track: Option<&str>, beat: f64) {
+    pub(in crate::surface) fn point(player: &mut Player, track: Option<&str>, beat: f64) {
         let at = place(player, track, beat);
         player.frame(vec![Event::PointerMoved(at)]);
     }
 
     /// As a keyboard does it: each key with its letter.
-    fn strike(player: &mut Player, words: &str) {
+    pub(in crate::surface) fn strike(player: &mut Player, words: &str) {
         for letter in words.chars() {
             let key = if letter == ' ' { Key::Space } else { Key::from_name(&letter.to_uppercase().to_string()).unwrap() };
             let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
@@ -604,7 +609,7 @@ mod tests {
         }
     }
 
-    fn click(player: &mut Player, at: Pos2) {
+    pub(in crate::surface) fn click(player: &mut Player, at: Pos2) {
         player.frame(vec![Event::PointerMoved(at)]);
         player.drag(at, vec2(0.0, 0.0));
     }
@@ -647,7 +652,7 @@ mod tests {
         point(&mut player, Some("keys"), 5.0);
         strike(&mut player, "3 more notes");
         player.press(Modifiers::NONE, Key::Enter);
-        assert_eq!(file.text(), with("(C4", "#? 2 3 more notes"));
+        assert_eq!((file.text(), wishes(&player)), (with("(C4", "#? 2 3 more notes"), (1, 0)));
         let wish = &player.page.saying.flags[0].wish;
         assert_eq!((wish.bars, wish.words.as_str()), (Some((2, 2)), "3 more notes"));
         assert!(player.find("3 more notes").is_some());
@@ -731,43 +736,6 @@ mod tests {
         assert_eq!(file.text(), SONG);
     }
 
-    /// Whoever takes the line out and writes something has done it, and there it can be
-    /// thrown back: the notes and the wish return. Whoever only takes it out has not.
-    #[test]
-    fn what_was_done_for_a_wish_can_be_thrown_back() {
-        let wished = with("(C4", "#? 2 less busy");
-        let done = SONG.replace("(C4:1 [E4 G4]:1 R:2)x4", "(C4:4)x4");
-        let file = File::new("done", &wished);
-        let mut player = Player::new(&file);
-        for (now, flags, answers) in [(SONG, 0, 0), (wished.as_str(), 1, 0), (done.as_str(), 0, 1)] {
-            file.write(now);
-            player.look();
-            assert_eq!(player.page.hand.text, now);
-            assert_eq!(player.page.saying.flags.len(), flags, "{now}");
-            assert_eq!(player.page.saying.answers.len(), answers, "{now}");
-            if flags > 0 {
-                assert!(player.find("The file: less busy").is_some(), "nobody knows who has said it");
-            }
-            point(&mut player, Some("keys"), 6.0);
-            let says = format!("The file did a wish: less busy. {BACK} undoes it.");
-            assert_eq!(player.find(&says).is_some(), answers > 0);
-        }
-        // on another track, or in another bar, it is nobody's
-        for (track, beat) in [("beat", 6.0), ("keys", 9.0)] {
-            point(&mut player, Some(track), beat);
-            assert_eq!(player.find("undoes it"), None);
-            player.press(Modifiers::NONE, Key::Backspace);
-            assert_eq!(file.text(), done);
-        }
-        point(&mut player, Some("keys"), 6.0);
-        player.press(Modifiers::NONE, Key::Backspace);
-        assert_eq!(file.text(), wished);
-        assert!(player.page.saying.answers.is_empty() && player.find("less busy").is_some());
-        // (and that was your own change)
-        player.press(Modifiers::COMMAND, Key::Z);
-        assert_eq!(file.text(), done);
-    }
-
     /// It is known which change has done which wish.
     #[test]
     fn an_answer_belongs_to_its_wish() {
@@ -785,110 +753,6 @@ mod tests {
         // in other words, or for somebody else, it is a wish as before
         assert_eq!(answers(&wished, &with("A4:4", "#? 6 end on E4:4")), [""; 0]);
         assert_eq!(answers(&with("(C4", "#? 2 less"), &with("(BD", "#? 2 less")), [""; 0]);
-
-        // Two with the same words, done one after the other and heard at once: each is
-        // thrown back at its own place
-        let wished = with("(C4", "#? 2 less").replace("(BD", "#? 2 less\n(BD");
-        let beat = with("(C4", "#? 2 less").replace("(BD SD:0.5 CH:0.5)x12", "(BD:2)x12");
-        let both = beat.replace("#? 2 less\n(C4:1 [E4 G4]:1 R:2)x4", "(C4:4)x4");
-        let file = File::new("twins", &wished);
-        let mut player = Player::new(&file);
-        for text in [&beat, &both] {
-            let before = player.page.house.version();
-            file.write(text);
-            let since = Instant::now();
-            while player.page.house.version() == before {
-                assert!(since.elapsed() < Duration::from_secs(10), "it never came");
-                std::thread::sleep(Duration::from_millis(2));
-            }
-        }
-        player.look();
-        assert_eq!(player.page.saying.answers.len(), 2);
-        point(&mut player, Some("keys"), 5.0);
-        player.press(Modifiers::NONE, Key::Backspace);
-        assert_eq!(file.text(), beat);
-        point(&mut player, Some("beat"), 5.0);
-        player.press(Modifiers::NONE, Key::Backspace);
-        assert_eq!(file.text(), wished);
-    }
-
-    /// You, Lark and Wren: it is said who did whose wish. However narrow the bars and long
-    /// the wish, what the key does can be read.
-    #[test]
-    fn it_is_said_who_did_whose_wish() {
-        let file = File::new("whose", SONG);
-        let mut player = Player::new(&file);
-        let [lark, wren] = ["lark", "wren"].map(|name| House::open(&file.path(), Some(name)).unwrap());
-        player.until("Lark and Wren", |page| page.here.len() == 2);
-        let does = |player: &mut Player, house: &House, old: &str, new: &str| {
-            let since = Instant::now();
-            while !house.news(0).text.contains(old) {
-                assert!(since.elapsed() < Duration::from_secs(10), "{old:?} never came");
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            let news = house.news(0);
-            let at = news.text.find(old).unwrap();
-            house.edit(news.version, &[Splice { at, old: old.to_string(), new: new.to_string() }]).unwrap();
-            player.until(new, |page| page.hand.text.contains(new) && (new.contains(old) || !page.hand.text.contains(old)));
-        };
-        point(&mut player, Some("keys"), 5.0);
-        strike(&mut player, "less busy");
-        player.press(Modifiers::NONE, Key::Enter);
-        does(&mut player, &lark, "#? 2 less busy\n(C4:1 [E4 G4]:1 R:2)x4", "(C4:4)x4");
-        let says = format!("Lark did your wish: less busy. {BACK} undoes it.");
-        assert!(player.find(&says).is_some());
-
-        does(&mut player, &wren, "A4:4 G4:4", "#? 5 and up?\nA4:4 G4:4");
-        does(&mut player, &wren, "#? 5 and up?\nA4:4 G4:4", "C5:4 G4:4");
-        point(&mut player, Some("keys"), 17.0);
-        let says = format!("Wren did their own wish: and up? {BACK} undoes it.");
-        assert!(player.find(&says).is_some());
-
-        // in the last bar, at the edge of the window
-        let long = "#? 6 fewer of them, and the last one rings until the song is over and everybody has gone home\n(BD";
-        does(&mut player, &wren, "(BD", long);
-        does(&mut player, &lark, &format!("{long} SD:0.5 CH:0.5)x12"), "(BD:2)x12");
-        point(&mut player, Some("beat"), 21.0);
-        let output = player.frame(vec![]);
-        let says = |text: &str| text.starts_with("Lark did Wren's wish: fewer") && text.ends_with(&format!("…. {BACK} undoes it."));
-        let sign = output.shapes.iter().find_map(|s| match &s.shape {
-            Shape::Text(t) if says(t.galley.text()) => Some(s.shape.visual_bounding_rect()),
-            _ => None,
-        });
-        let (sign, field) = (sign.expect("nothing says so"), player.view().field);
-        assert!(field.contains_rect(sign), "{sign:?} is not all in {field:?}");
-    }
-
-    /// Two signs would belong at one place: the one about your own note comes first, and as
-    /// long as that waits the key of the other one does nothing.
-    #[test]
-    fn a_note_that_waits_comes_before_what_was_done() {
-        let (wished, done) = (with("A4:4", "#? 5 higher"), SONG.replace("A4:4", "B4:4"));
-        let file = File::new("order", &wished);
-        let mut player = Player::new(&file);
-        let at = player.note(16.0, 69.0).center();
-        let down = player.up(-2.0);
-        player.take(at, down);
-        file.write(&done);
-        player.look();
-        player.button(at + down, false);
-        assert_eq!((file.text(), player.page.saying.answers.len()), (done.clone(), 1));
-        let mine = "The file was first. Enter puts yours there.";
-        assert!(player.find(mine).is_some());
-        assert_eq!(player.find("undoes it"), None);
-        player.press(Modifiers::NONE, Key::Backspace);
-        assert_eq!(file.text(), done, "a key did what is written nowhere");
-
-        // Enter, and theirs is gone: there is nothing to undo. One step back, and it is there
-        player.press(Modifiers::NONE, Key::Enter);
-        assert_eq!(file.text(), SONG.replace("A4:4", "G4:4"));
-        assert_eq!(player.find("undoes it"), None);
-        player.press(Modifiers::COMMAND, Key::Z);
-        assert_eq!(file.text(), done);
-        assert_eq!(player.find(mine), None);
-        assert!(player.find(&format!("The file did a wish: higher. {BACK} undoes it.")).is_some());
-        player.press(Modifiers::NONE, Key::Backspace);
-        assert_eq!(file.text(), wished);
     }
 
     /// Backspace that is held takes one flag, not the pile. A click into words that lie
