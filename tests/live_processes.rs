@@ -276,7 +276,8 @@ impl Table {
         let left = self.left();
         let there: BTreeSet<&str> = text.lines().filter(|line| line.starts_with("# w")).collect();
         let all = self.watcher.song.aside();
-        let aside = |mark: &str| all.iter().any(|aside| aside.wanted.contains(mark));
+        // (all of an edit is set aside, also what would have fitted)
+        let aside = |mark: &str| all.iter().any(|aside| self.watcher.edits[&aside.edit].contains(mark));
         let gone: BTreeSet<&str> = self.saves.iter().filter_map(|save| save.gone.as_deref()).collect();
         let mut lost = Vec::new();
         for save in &self.saves {
@@ -285,7 +286,7 @@ impl Table {
             let word = new.trim_start_matches("# ");
             let kept = there.contains(&new[..]) || gone.contains(&new[..]) || aside(word);
             if !kept && !(save.late && left.contains(new)) {
-                let heard: Vec<_> = self.watcher.heard.iter().filter(|line| line.contains(word)).collect();
+                let heard: Vec<_> = self.watcher.edits.values().filter(|line| line.contains(word)).collect();
                 lost.push(format!("{save:?}: {heard:#?}"));
             }
         }
