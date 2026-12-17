@@ -123,8 +123,7 @@ pub(super) fn make_way(path: &Path, text: &str, remembers: impl Fn(u64) -> bool)
         _ if remembers(is) => is,
         // (killed before the two had changed places: the new one lies there, and this is
         // still the one that stood here)
-        Some((stood, new, was)) if was == new => stood,
-        Some((_, new, _)) => new,
+        Some((_stood, new, _)) => new,
         None => 0,
     };
     patiently(|| std::fs::rename(path, was(path, number, stood, hash(text.as_bytes())).1))
