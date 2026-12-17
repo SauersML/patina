@@ -84,6 +84,8 @@ struct Before {
     news: bool,
     /// `look` has told of what was found here, and the song's file hasn't got it yet.
     only: bool,
+    /// Whoever had the file before us left it there.
+    left: bool,
 }
 
 /// The files beside this one that are called `.x.song.`, something, and `end`.
@@ -127,16 +129,10 @@ fn was(path: &Path, last: u64, stood: u64, new: u64) -> (u64, PathBuf) {
 /// One's own file is there already, so whoever had it was killed, and may not have come to
 /// all that was saved there. It gives its place to one with this text, and `look` reads it
 /// then like any other. What had been read there is a text that the song `remembers`, or
-/// else the one that came there last. If it had been quiet nothing says which that was, but
-/// perhaps the song knows what they had `read`. If nobody can tell, it's set aside.
-pub(super) fn make_way(
-    path: &Path,
-    text: &str,
-    remembers: impl Fn(u64) -> bool,
-    read: impl Fn(&str) -> Option<u64>,
-) -> io::Result<()> {
-    let says = patiently(|| std::fs::read(path))?;
-    let is = hash(&says);
+/// else the one that came there last. 0: nothing says which that was. It had been quiet, or
+/// they had put this there themselves, and perhaps nobody has heard what is new in it.
+pub(super) fn make_way(path: &Path, text: &str, remembers: impl Fn(u64) -> bool) -> io::Result<()> {
+    let is = hash(&patiently(|| std::fs::read(path))?);
     let all = were(path);
     let number = all.last().map_or(0, |(number, ..)| *number);
     // (0: whoever put it there didn't know either)
@@ -144,13 +140,13 @@ pub(super) fn make_way(
     let last = last.map(|(_, stood, new, was)| (stood, new, std::fs::read(was).map_or(0, |text| hash(&text))));
     let stood = match last {
         // (two that say the same: that is read once, and only what comes later is new)
-        Some((.., was)) if was == is => is,
+        Some((stood, _, was)) if was == is && stood != is => is,
         _ if remembers(is) => is,
         // (killed before the new one had come here: it lies there, or it still has its first
         // name. So this was made from the one that stood here)
         Some((stood, new, was)) if was == new || waiting(path).iter().any(|text| hash(text) == new) => stood,
-        Some((_, new, _)) => new,
-        None => std::str::from_utf8(&says).ok().and_then(read).unwrap_or(0),
+        Some((_, new, _)) if new != is => new,
+        _ => 0,
     };
     patiently(|| std::fs::rename(path, was(path, number, stood, hash(text.as_bytes())).1))
 }
@@ -379,7 +375,8 @@ impl Sheet {
         for (number, stood, new, path) in all {
             self.number = self.number.max(number);
             let since = Instant::now();
-            self.were.push(Before { path, stood, read: stood, new, seen: None, since, news: true, only: false });
+            let (read, seen, news, only, left) = (stood, None, true, false, true);
+            self.were.push(Before { path, stood, read, new, seen, since, news, only, left });
         }
     }
 
@@ -433,6 +430,11 @@ impl Sheet {
     /// Who had the file before us may have ended just before it got there.
     pub fn is_own(&self) -> bool {
         self.were.iter().any(|before| before.path == self.told && before.read == before.new)
+    }
+
+    /// Has whoever had the file before us left what `look` has just found?
+    pub fn is_left(&self) -> bool {
+        self.were.iter().any(|before| before.path == self.told && before.left)
     }
 
     pub fn is_gone(&self) -> bool {
@@ -592,7 +594,8 @@ impl Sheet {
         // (first the time, then the text: what comes in between is seen later)
         let seen = stamp(&was.to_string_lossy());
         let news = !std::fs::read(&was).is_ok_and(|text| hash(&text) == stood);
-        self.were.push(Before { path: was, stood, read: stood, new, seen, since, news, only: false });
+        let (path, read, only, left) = (was, stood, false, false);
+        self.were.push(Before { path, stood, read, new, seen, since, news, only, left });
     }
 
     /// Put this text there, and what gives its place to it says these two in its name.
@@ -997,7 +1000,7 @@ mod tests {
         assert_eq!(names(&dir), left);
         assert!(clear().is_empty());
         let moth = dir.join("x.moth.song");
-        make_way(&moth, "bpm 121\n", remembers, |_| None).unwrap();
+        make_way(&moth, "bpm 121\n", remembers).unwrap();
         let last = super::were(&moth).pop().unwrap();
         assert_eq!((last.1, last.2, std::fs::read_to_string(last.3).unwrap()), (had, new, "bpm 55\n".to_string()));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1338,7 +1341,7 @@ mod tests {
                     patiently(|| std::fs::rename(&new, &path)).unwrap();
                 });
                 at_once.wait();
-                make_way(&path, "", |_| true, |_| None).unwrap();
+                make_way(&path, "", |_| true).unwrap();
             });
             let left: Vec<_> = names(&dir).iter().map(|name| std::fs::read_to_string(dir.join(name)).unwrap()).collect();
             assert!(left.iter().any(|text| text == "new"), "round {round}: {:?} {left:?}", names(&dir));

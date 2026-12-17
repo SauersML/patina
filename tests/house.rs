@@ -720,6 +720,100 @@ fn what_never_got_there_before_a_kill_is_not_taken_back() {
     }
 }
 
+/// Newt's program was killed just as its file had got a new text, on a disk where that takes
+/// several steps. So the text lies there twice. Newt's program wrote it, with a line of
+/// Newt's own, before it had heard of Ada's note. Nobody has saved it a second time, and
+/// what the others have done since stays.
+#[test]
+fn what_lies_there_twice_after_a_kill_is_no_second_save() {
+    let file = File::new("twice", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    change(&window, "C4", "E4");
+    let heard = window.news(0).text;
+    wait("Ada's note in Newt's file", || says(&own) == heard);
+    std::fs::write(&own, format!("{heard}# newt\n")).unwrap();
+    wait("Newt's line", || window.news(0).text.contains("# newt"));
+    drop(newt);
+    file.has_only(&["x.song"]);
+    change(&window, "120", "90");
+
+    let came = format!("{BASS}# newt\n");
+    std::fs::write(&own, &came).unwrap();
+    leave_of("x.newt.song", &file, 1000, BASS, &came, BASS);
+    begin("x.newt.song", &file, &came, &came);
+    let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    let all = format!("{}# newt\n", heard.replace("120", "90"));
+    file.has_only(&["x.newt.song", "x.song"]);
+    assert_eq!((window.news(0).text, says(&own), file.text()), (all.clone(), all.clone(), all));
+    assert_eq!((newt.news(0).left, newt.news(0).stale), (None, 0), "Newt has done nothing wrong");
+}
+
+/// Wren's line had not come to Newt yet when Newt's program was killed, but Ada's note had,
+/// which is later in everyone's order. So Newt's file says what the song has never said to
+/// the next Newt. It lacks Wren's line, and nobody has taken that out.
+#[test]
+fn what_newt_had_not_heard_before_a_kill_stays() {
+    for has_saved in [false, true] {
+        let file = File::new("unheard", BASS);
+        let window = House::open(&file.path(), Some("ada")).unwrap();
+        let (wren, _) = House::join(&file.path(), Some("wren"), SOON).unwrap();
+        let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        std::fs::write(&own, format!("{BASS}# newt\n")).unwrap();
+        wait("Newt's line", || wren.news(0).text.contains("# newt"));
+        drop(newt);
+        file.has_only(&["x.song", "x.wren.song"]);
+        change(&wren, "bpm 120\n", "bpm 120\n# wren\n");
+        wait("Wren's line", || window.news(0).text.contains("# wren"));
+        change(&window, "C4", "E4");
+        let now = window.news(0).text;
+        let save = |text: &str| if has_saved { text.replace("D4", "F4") } else { text.to_string() };
+        std::fs::write(&own, save(&now.replace("# wren\n", ""))).unwrap();
+
+        let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        file.has_only(&["x.newt.song", "x.song", "x.wren.song"]);
+        let all = save(&now);
+        assert_eq!((window.news(0).text, says(&own), file.text()), (all.clone(), all.clone(), all));
+        assert!(newt.news(0).left.is_none(), "{:?}", newt.news(0).left);
+    }
+}
+
+/// Newt's program had read what Newt saved, and written it back with Ada's note in it. Then
+/// it was killed, before anybody had heard of it. So the file says what that program put
+/// there itself, but the song doesn't know Newt's line. It comes in, or if nobody can tell
+/// what Newt had read, everybody can see where it is.
+#[test]
+fn what_nobody_has_heard_before_a_kill_is_not_lost() {
+    for is_known in [true, false] {
+        let file = File::new("untold", BASS);
+        let window = House::open(&file.path(), Some("ada")).unwrap();
+        if is_known {
+            let (_newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+            std::fs::write(&own, format!("{BASS}# newt\n")).unwrap();
+            wait("Newt's line", || window.news(0).text.contains("# newt"));
+        }
+        file.has_only(&["x.song"]);
+        let read = format!("{}# late\n", window.news(0).text);
+        change(&window, "C4", "E4");
+        let (now, came) = (window.news(0).text, read.replace("C4", "E4"));
+        std::fs::write(file.0.join("x.newt.song"), &came).unwrap();
+        leave_of("x.newt.song", &file, 1000, &read, &came, &read);
+
+        let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        if is_known {
+            wait("Newt's last line", || window.news(0).text == came && says(&own) == came && file.text() == came);
+            file.has_only(&["x.newt.song", "x.song"]);
+            assert!(newt.news(0).left.is_none() && window.news(0).text == came);
+        } else {
+            let is_there = |said: String| said.ends_with(" x.newt.before.song");
+            wait("word of it", || newt.news(0).left.is_some_and(is_there));
+            file.has_only(&["x.newt.before.song", "x.newt.song", "x.song"]);
+            assert_eq!(says(&file.0.join("x.newt.before.song")), came);
+            assert_eq!((window.news(0).text, says(&own)), (now.clone(), now));
+        }
+    }
+}
+
 /// It had been quiet for a while when Newt saved something and the program was killed. So
 /// nothing beside the file says what Newt had read. But Newt has changed the song before,
 /// and it's one of the texts that came since. Ada's changes from after the kill stay.
