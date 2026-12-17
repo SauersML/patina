@@ -51,7 +51,7 @@ mod words;
 
 use crate::hand::Splice;
 use page::{Chars, Edit, Fate, Old, Page, Piece, What, Why};
-use past::Past;
+use past::{Knew, Past};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
@@ -423,6 +423,17 @@ impl Song {
     /// aside, though, it is made `again`. Another song altogether replaces what is
     /// there now.
     pub fn outside(&mut self, file: &str) -> Result<Option<usize>, Refused> {
+        self.found(file, None)
+    }
+
+    /// The same for what somebody wrote in the file just before it was given the
+    /// text it has now. Who writes there next has read that one, and doesn't know
+    /// of this yet.
+    pub fn outside_before(&mut self, file: &str) -> Result<Option<usize>, Refused> {
+        self.found(file, self.past.last())
+    }
+
+    fn found(&mut self, file: &str, since: Option<(Knew, String)>) -> Result<Option<usize>, Refused> {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
         }
@@ -432,7 +443,9 @@ impl Song {
         let now = || ((self.version(), Vec::new()), self.text.clone());
         let ((version, mut also), old) = self.past.closest(file).unwrap_or_else(now);
         let made = self.edit_in(version, &also, &[Splice { at: 0, old, new: file.to_string() }])?;
-        self.file = file.to_string();
+        if since.is_none() {
+            self.file = file.to_string();
+        }
         let made = match (made, also.last()) {
             (None, Some(last)) if matches!(self.page.1.fate.get(*last), Some(Some(Fate::Aside(..)))) => {
                 self.again(*last).unwrap_or(None)
@@ -443,6 +456,7 @@ impl Song {
             also.push(made);
             self.past = Past::default();
             self.past.add((version, also), file);
+            since.into_iter().for_each(|(knew, text)| self.past.add(knew, &text));
             self.written();
         }
         Ok(made)
