@@ -119,6 +119,18 @@ impl Room {
         seen
     }
 
+    /// The outlines of mine, once they have been looked at: from when to when, and the key.
+    fn outlined(&self) -> Vec<(f64, f64, f64)> {
+        let would = self.others.held.iter().filter_map(|held| held.would.as_ref()?.get());
+        would.flatten().map(|spot| (spot.body.beat, spot.body.end, spot.body.key.unwrap())).collect()
+    }
+
+    /// The same for the notes of the keys.
+    fn notes(&self) -> Vec<(f64, f64, f64)> {
+        let keys = self.score.bands.iter().find(|band| band.name == "keys").unwrap();
+        keys.bodies.iter().map(|body| (body.beat, body.end, body.key.unwrap())).collect()
+    }
+
     /// Where the note of the keys is drawn that begins on this beat.
     fn note(&self, beat: f64) -> Rect {
         let view = self.view();
@@ -307,6 +319,69 @@ fn all_that_was_set_aside_is_shown() {
     room.change(0, "G4:1 R:1", "G4:1.5 R:0.5");
     room.talk();
     assert_eq!(room.look(0.0).said()[0], "Wren was first. Enter puts yours there.");
+}
+
+/// What is drawn of mine is what Enter writes, note by note: not where it would have been
+/// before somebody else's change, and nothing that only moves along with it.
+#[test]
+fn the_outline_is_what_enter_writes() {
+    let line = "C4:1 E4:1 G4:1 R:1 C5:4 D4:4 F4:4";
+    for (theirs, mine, enter, note) in [
+        // They have changed the note before it too, or all of them
+        ("C4:1 E4:1 A4:1 R:1 D5:4 D4:4 F4:4", ("C5:4", "E5:4"), "A4:1 R:1 E5:4 D4:4", (4.0, 76.0)),
+        ("C4:1 E4:1 A4:0.5 R:1.5 D5:3@0.6 F4:5 F4:4", ("C5:4", "E5:4"), "R:1.5 E5:3@0.6 F4:5", (4.0, 76.0)),
+        // Two notes behind it begin later
+        ("C4:1 E4:1 G4:1 R:1 D5:3 D4:4 F4:4", ("C5:4", "C5:5"), "R:1 D5:5 D4:4", (4.0, 74.0)),
+    ] {
+        let mut room = Room::new("zoe.1", SONG);
+        room.change(1, line, theirs);
+        let edit = room.change(0, mine.0, mine.1);
+        room.talk();
+        assert!(room.hand.text.contains(theirs), "{}", room.hand.text);
+        let seen = room.look(0.0);
+        assert_eq!((seen.said()[0], seen.outlines.len()), ("Wren was first. Enter puts yours there.", 1), "{theirs}");
+        assert_eq!(room.outlined().iter().map(|is| (is.0, is.2)).collect::<Vec<_>>(), [note], "{theirs}");
+        // Something else makes it later before I press Enter
+        room.change(1, "C4:1", "C4:3");
+        room.talk();
+        room.look(1.0);
+        let later = room.outlined();
+        assert_eq!(later.iter().map(|is| (is.0, is.2)).collect::<Vec<_>>(), [(note.0 + 2.0, note.1)], "{theirs}");
+        room.songs[0].again(edit).unwrap().unwrap();
+        room.talk();
+        assert!(room.hand.text.contains(enter), "{}", room.hand.text);
+        // From when to when, too
+        assert!(room.notes().contains(&later[0]), "{later:?} in {:?}", room.notes());
+    }
+}
+
+/// The line of my note is gone, at once or while I still think about it. Then Enter does
+/// nothing, and that is said.
+#[test]
+fn what_has_no_place_any_more_has_no_outline() {
+    let line = "C4:1 E4:1 G4:1 R:1 C5:4 D4:4 F4:4\n";
+    let says = "Wren was first. Yours has no place there any more.";
+    let mut room = Room::new("zoe.1", SONG);
+    room.change(1, line, "");
+    let edit = room.change(0, "D4:4", "E4:4");
+    room.talk();
+    let seen = room.look(0.0);
+    assert!(seen.said().contains(&says), "{:?}", seen.said());
+    assert_eq!((room.outlined(), room.others.again()), (vec![], None));
+    assert!(room.songs[0].again(edit).is_err());
+
+    let mut room = Room::new("zoe.1", SONG);
+    room.change(1, "D4:4", "F4:3");
+    let edit = room.change(0, "D4:4", "E4:4");
+    room.talk();
+    room.look(0.0);
+    assert_eq!((room.outlined().len(), room.others.again()), (1, Some(edit)));
+    room.change(1, &line.replace("D4:4", "F4:3"), "");
+    room.talk();
+    let seen = room.look(30.0);
+    assert!(seen.said().contains(&says), "{:?}", seen.said());
+    assert_eq!((room.outlined(), room.others.again()), (vec![], None));
+    assert!(!room.look(60.0).said().contains(&says), "it stays for good");
 }
 
 #[test]
