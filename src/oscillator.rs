@@ -155,15 +155,10 @@ pub struct Oscillator {
 /// nothing at the sample rate, whose neighbours fold down to the bass.
 #[inline]
 fn lacking(x: f32) -> f32 {
-    if x < 1.0 {
-        let w = 1.0 - x;
-        -1.0 / 120.0 + w * (1.0 / 15.0 + w * (2.0 / 5.0 + w * (1.0 / 6.0 - w / 8.0)))
-    } else if x < 2.0 {
-        let w = 2.0 - x;
-        w * w * (w * w / 24.0 - 1.0 / 20.0)
-    } else {
-        0.0
-    }
+    // (what is left of one sample and of two; nothing further away)
+    let (one, two) = ((1.0 - x).max(0.0), (2.0 - x).max(0.0));
+    let (a, b) = (one * one, two * two);
+    (b * (5.0 * b - 6.0) + 4.0 * a * (6.0 - 5.0 * a)) * (1.0 / 120.0)
 }
 
 /// The integral of `lacking`: what rounds off a corner whose slope rises by
@@ -171,19 +166,9 @@ fn lacking(x: f32) -> f32 {
 /// one sample; Esqueda, Valimaki and Bilbao 2016).
 #[inline]
 fn corner(x: f32) -> f32 {
-    // (both before the question, so that several can be asked at once)
-    let w = 1.0 - x;
-    let w2 = 1.0 / 30.0 + w * (2.0 / 15.0 + w * (1.0 / 24.0 - w / 40.0));
-    let near = -1.0 / 120.0 + w * (-1.0 / 120.0 + w * w2);
-    let w = 2.0 - x;
-    let far = w * w * w * (w * w / 120.0 - 1.0 / 60.0);
-    if x < 1.0 {
-        near
-    } else if x < 2.0 {
-        far
-    } else {
-        0.0
-    }
+    let (one, two) = ((1.0 - x).max(0.0), (2.0 - x).max(0.0));
+    let (a, b) = (one * one, two * two);
+    (b * two * (b - 2.0) + 4.0 * a * one * (2.0 - a)) * (1.0 / 120.0)
 }
 
 /// Adds to `y` what rounds off corners at these places in a cycle, which turn
@@ -1179,6 +1164,21 @@ mod tests {
                     assert_eq!(osc.fall_jump(), fresh, "{model:?} {mix:?}, width {width}");
                 }
             }
+        }
+    }
+
+    /// Halfway through a jump half of it is still lacking, two samples on
+    /// nothing is, and `corner` is the integral of that.
+    #[test]
+    fn the_curves_round_what_they_should() {
+        assert!((lacking(0.0) - 0.5).abs() < 1e-6, "{}", lacking(0.0));
+        for x in [2.0, 2.5, 100.0] {
+            assert_eq!((lacking(x), corner(x)), (0.0, 0.0), "{x} samples away");
+        }
+        let h = 1.0 / 64.0;
+        for x in (1..160).map(|k| k as f32 * h) {
+            let slope = (corner(x - h) - corner(x + h)) / (2.0 * h);
+            assert!((slope - lacking(x)).abs() < 1e-3, "{x} samples away: {slope}, not {}", lacking(x));
         }
     }
 
