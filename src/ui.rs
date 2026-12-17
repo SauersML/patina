@@ -308,6 +308,8 @@ pub struct SynthUI {
     /// Why a song that somebody wanted to open here isn't open, or what was saved before
     /// it came, until a click.
     said: Option<String>,
+    /// The song that is being read, and takes the window then.
+    opening: Option<String>,
     /// A sound output, and the system's MIDI service.
     no_sound: Missing,
     no_midi: Missing,
@@ -464,6 +466,7 @@ impl SynthUI {
             kept: Vec::new(),
             save_error: None,
             said: None,
+            opening: None,
             no_sound: Missing::default(),
             no_midi: Missing::default(),
             comp_needle: 0.0,
@@ -602,6 +605,12 @@ impl SynthUI {
         self.space = Some(space);
     }
 
+    /// This song is being read, and what is open goes on until then.
+    pub fn set_opening(&mut self, path: Option<&str>) {
+        let name = |path: &str| Path::new(path).file_name().map(|name| name.to_string_lossy().into_owned());
+        self.opening = path.and_then(name).map(|name| format!("Opening {name} ..."));
+    }
+
     /// Say this in the window, until a click.
     pub fn say(&mut self, words: String) {
         self.said = Some(words);
@@ -694,7 +703,8 @@ impl SynthUI {
         let plate = self.plate.as_ref().map(|plate| plate.texture.id());
         let Some(page) = &mut self.surface else { return };
         page.keep_up();
-        let said = self.said.as_deref().or(self.no_sound.said.then_some(NO_SOUND));
+        let said = self.opening.as_deref().or(self.said.as_deref());
+        let said = said.or(self.no_sound.said.then_some(NO_SOUND));
         let bare = egui::CentralPanel::default().frame(egui::Frame::NONE);
         let clicked = bare.show(ctx, |ui| {
             page.show(ui, plate);
@@ -702,7 +712,7 @@ impl SynthUI {
             said.is_some_and(|words| note(ui, corner, words))
         });
         let finger = page.finger();
-        if clicked.inner && self.said.take().is_none() {
+        if clicked.inner && self.opening.is_none() && self.said.take().is_none() {
             self.no_sound.said = false;
         }
         self.press(finger);
@@ -998,7 +1008,9 @@ impl SynthUI {
         }
         // A failed save is in sight until the next one works, or a click on it
         let at = pos2(save.rect.right(), rail.bottom() + 8.0);
-        if let Some(error) = &self.save_error {
+        if let Some(words) = &self.opening {
+            note(ui, at, words);
+        } else if let Some(error) = &self.save_error {
             if note(ui, at, error) {
                 self.save_error = None;
             }
@@ -2364,6 +2376,19 @@ mod tests {
         hand.click_on(WHY);
         hand.frame(vec![]);
         assert_eq!(hand.find(WHY), None);
+    }
+
+    /// While a song is read the window says so, whatever else there is to say.
+    #[test]
+    fn a_song_that_is_being_read_is_said() {
+        let mut hand = Hand::new();
+        hand.ui.say("this stays".to_string());
+        hand.ui.set_opening(Some("/somewhere/long.song"));
+        assert!(hand.find("Opening long.song ...").is_some() && hand.find("this stays").is_none());
+        hand.click_on("Opening long.song ...");
+        assert!(hand.find("Opening long.song ...").is_some());
+        hand.ui.set_opening(None);
+        assert!(hand.find("Opening").is_none() && hand.find("this stays").is_some());
     }
 
     /// What is missing is said, the sound first, until a click or until it is
