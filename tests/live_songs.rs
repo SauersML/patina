@@ -11,6 +11,7 @@ use patina::live::{hash, new_name, Aside, Refused, Song, LONGEST_LINE};
 use patina::rng::{seed, Rng};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 const BASS: &str = "bpm 120\ntrack bass\nC4:1 D4\n";
 
@@ -952,6 +953,54 @@ fn what_never_stood_in_the_file_was_read_by_nobody() {
     song.is_behind(BASS);
     song.outside(&theirs).unwrap().unwrap();
     assert_eq!(both(&song), (mine, 1));
+}
+
+/// Two new lines that are nearly the same look like one that was changed. Where nobody knows
+/// that the first ever stood in the file, or where it can't have been read, both stay.
+#[test]
+fn a_new_line_that_nobody_can_have_read_stays_beside_the_next() {
+    let [mine, theirs] = ["C5", "D5"].map(|last| format!("G4:1 A4 B4 {last}\n"));
+    let file = format!("{BASS}{theirs}");
+    for how in ["behind", "adopted", "new", "late"] {
+        let mut song = open("a.1", BASS);
+        change(&mut song, "C4:1 D4\n", &format!("C4:1 D4\n{mine}"));
+        let made = match how {
+            "behind" => {
+                song.is_behind(BASS);
+                song.outside(&file)
+            }
+            "adopted" => {
+                assert!(song.adopt(&file));
+                song.outside(&file)
+            }
+            "new" => {
+                let now = SystemTime::now();
+                song.save_at(now).unwrap();
+                song.outside_at(&file, now)
+            }
+            _ => {
+                song.save().unwrap();
+                song.outside_before(&file, hash(BASS.as_bytes()))
+            }
+        };
+        made.unwrap().unwrap();
+        assert!(song.text().contains(&mine) && song.text().contains(&theirs), "{how}: {}", song.text());
+        assert_eq!((song.text().len(), song.aside().len()), (file.len() + mine.len(), 0), "{how}");
+    }
+}
+
+/// Somebody puts a line in, saves, changes it and saves again, all in one moment, and
+/// somebody else's change comes in between. It's their own line, so it stands there once.
+#[test]
+fn who_changes_their_own_new_line_at_once_has_it_once() {
+    let now = SystemTime::now();
+    let mut song = open("a.1", BASS);
+    let [first, second] = ["C5", "D5"].map(|last| format!("{BASS}G4:1 A4 B4 {last}\n"));
+    song.outside_at(&first, now).unwrap().unwrap();
+    change(&mut song, "120", "90");
+    song.save_at(now).unwrap();
+    song.outside_at(&second, now).unwrap().unwrap();
+    assert_eq!((song.text(), song.aside().len()), (second.replace("120", "90").as_str(), 0));
 }
 
 /// Two saves in one breath. When the first is looked at, the file says something
