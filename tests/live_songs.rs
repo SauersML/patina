@@ -257,10 +257,11 @@ fn a_wish_is_answered_once_and_an_answer_can_be_thrown_back() {
     assert_eq!(room.text(), answered);
     room.songs[2].take_back(answer).unwrap();
     assert_eq!(room.songs[2].text(), wished);
-    // Throwing it back was my own last change, and before that comes the wish
+    // Throwing it back was my own last change, and before that comes the wish. (Its
+    // line is gone, so nothing stands where it was.)
     room.songs[2].undo().unwrap();
     assert_eq!(room.songs[2].text(), answered);
-    assert_eq!(room.songs[2].undo(), Err(Refused::Changed("a.1".to_string(), 11..20)));
+    assert_eq!(room.songs[2].undo(), Err(Refused::Changed("a.1".to_string(), 11..11)));
     room.meet();
     // Once somebody has gone on with it, it stays
     change(&mut room.songs[0], "C4:2", "C4:3");
