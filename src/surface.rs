@@ -17,6 +17,8 @@
 //                                        (until then the song stands still)
 //   Shift-Space                          only the track there; while it plays, at once
 //   Cmd-Z                                takes your own last change back
+//   Enter                                what the words say: puts in what was set aside,
+//                                        or throws back what can't be read with the rest
 //
 // What stands here is the song's text (hand.rs), and nothing is kept beside it. The
 // text is everybody's (live/house.rs): whoever has the song open changes it, each at
@@ -269,7 +271,6 @@ pub struct Page {
     /// the others don't hear what is done here.
     broken: Option<String>,
     /// The last of two changes that don't go together: taken back, the rest can be read.
-    #[allow(dead_code)] // (for surface/others.rs)
     torn: Option<usize>,
     glow: HashMap<Sign, Glow>,
     /// What didn't fit, and who is there.
@@ -310,6 +311,7 @@ impl Page {
         let hand = Arc::new(Hand::read(&news.text, path.parent())?);
         let score = Arc::new(Score::of(&hand, None, None));
         let now = Version { number: news.version, hand: Arc::clone(&hand), score: Arc::clone(&score) };
+        let others = Others::new(&house.name(), &news.aside, &hand, &score);
         Ok(Page {
             runner: Runner::new(house.clone(), now),
             house,
@@ -339,7 +341,7 @@ impl Page {
             glow: HashMap::new(),
             aside: news.aside,
             here: news.here,
-            others: Others::default(),
+            others,
             saying: Say::default(),
             told: false,
             course: Course::Silent,
@@ -411,14 +413,12 @@ impl Page {
     }
 
     /// Once more what was set aside, over what stands there now.
-    #[allow(dead_code)] // (for surface/others.rs)
     fn again(&mut self, edit: usize) {
         let spot = self.aside.iter().find(|aside| aside.edit == edit).and_then(|aside| self.spot(&aside.at));
         self.errand(Errand::Again(edit), spot);
     }
 
     /// Put back what stood there before this change, whoever made it.
-    #[allow(dead_code)] // (for surface/others.rs)
     fn take_back(&mut self, edit: usize) {
         self.errand(Errand::TakeBack(edit), None);
     }
@@ -435,6 +435,9 @@ impl Page {
         let glow = came.fresh.into_iter().map(|(sign, who, yours)| (sign, Glow { age: 0.0, who, yours }));
         self.glow.extend(glow);
         self.others_did(&came.changes);
+        if let Some((by, at)) = came.stays {
+            self.others.stays(&by, at, &self.hand, &self.score);
+        }
         let Some(said) = came.said else { return };
         let spot = self.spots.pop_front().flatten();
         match said {
@@ -495,21 +498,6 @@ impl Page {
             same(step, channel, &self.hand).or_else(|| any(channel).filter(|_| drag.pull == Some(Pull::Track)))
         });
         self.lay(drag);
-    }
-
-    /// The steps that these characters of the text are.
-    #[allow(dead_code)] // (for surface/others.rs)
-    fn steps_at(&self, at: &[Range<usize>]) -> Vec<usize> {
-        let there = |step: &Step| at.iter().any(|at| step.place.from < at.end && step.place.to > at.start);
-        (0..self.hand.steps.len()).filter(|step| there(&self.hand.steps[*step])).collect()
-    }
-
-    /// Where the first note of a step lies.
-    #[allow(dead_code)] // (for surface/others.rs)
-    fn place_of(&self, view: &View, step: usize) -> Option<Rect> {
-        self.score.bands.iter().enumerate().find_map(|(lane, band)| {
-            Some(view.around(band, lane, band.bodies.iter().find(|body| body.step == step)?))
-        })
     }
 
     /// The note that these characters are, or the first one after them.
@@ -1046,10 +1034,10 @@ impl Page {
             painter.add(Shape::mesh(paint::upper_edge(plate, view.field)));
         }
         self.draw_parts(&painter, view);
-        self.draw_others(&painter, view);
         self.draw_said(&painter, view);
         self.draw_space(&painter, view);
         self.draw_say(&painter, view);
+        self.draw_others(&painter, view);
         self.point(ui, view, pointer);
 
         let moves = now != self.played;
@@ -1130,7 +1118,7 @@ impl Page {
     /// A note's metal while nobody holds it: what is new cools down to the others'.
     fn metal(&self, step: usize) -> [crate::metal::Rgb; 3] {
         self.glow(step).map_or(blend(REST, REST, 0.0), |glow| {
-            blend(REST, if glow.yours { BRASS } else { others::colors_of(&glow.who).0 }, glow.left(COLOR_S))
+            blend(REST, if glow.yours { BRASS } else { self.others.color(&glow.who).metal }, glow.left(COLOR_S))
         })
     }
 
@@ -1203,7 +1191,7 @@ impl Page {
                 if moves && place == Some(self.hand.steps[b.step].place) {
                     metal = blend(REST, BRASS, 0.55); // (it moves along)
                 } else if let Some(glow) = glow {
-                    let color = if glow.yours { 0xFFD98A } else { others::colors_of(&glow.who).1 };
+                    let color = if glow.yours { 0xFFD98A } else { self.others.color(&glow.who).light };
                     paint::halo(&mut mesh, &form, color, 5.0 + 13.0 * view.z, 0.5 * glow.left(HALO_S));
                 }
                 paint::note(&mut mesh, view, light, &form, metal);
