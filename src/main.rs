@@ -45,6 +45,18 @@ impl eframe::App for SynthApp {
                 let _ = pen.device.poll(wgpu::Maintain::Wait);
             }
         }
+        self.draw(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.ui.leave();
+    }
+}
+
+impl SynthApp {
+    /// One picture of the window. Nothing here may wait for the sound: macOS can be asking
+    /// for the microphone, and then whoever asks it for an output waits for the answer too.
+    fn draw(&mut self, ctx: &egui::Context) {
         if self.scanned_at.elapsed() >= RESCAN_EVERY {
             self.midi.refresh();
             self.ui.set_midi_missing(self.midi.missing());
@@ -81,12 +93,6 @@ impl eframe::App for SynthApp {
         self.ui.update(ctx);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.ui.leave();
-    }
-}
-
-impl SynthApp {
     /// Somebody opens this song in the window that is there: it takes the place of what
     /// was open, as if Patina had been started with it. One that is open stays as it is.
     /// (Of two that are opened one after the other the later counts.)
@@ -330,6 +336,8 @@ struct Output {
 
 impl Output {
     fn find() -> Result<Self, Box<dyn std::error::Error>> {
+        #[cfg(test)]
+        drop(tests::SYSTEM.lock());
         let device = cpal::default_host().default_output_device().ok_or("there is no output")?;
         let config = takes(&device).and_then(output_config).ok_or("there is no output that can be used")?;
         Ok(Self { device, config })
@@ -359,6 +367,9 @@ struct Sound {
     osc: Option<Arc<Mutex<osc::Player>>>,
     bell: Arc<Doorbell>,
     outlet: Option<Outlet>,
+    next: Next,
+    /// The rate of the output that was found last.
+    output_rate: f32,
     /// Opening it makes macOS ask for the microphone.
     asks: Arc<AtomicBool>,
     /// The output it plays on.
@@ -507,18 +518,35 @@ impl Sound {
     /// Another song takes the place of all that plays, with its engine and its tray. Its
     /// pages belong in the booth that comes back.
     fn turn_to(&mut self, engine: VoiceManager, deck: Option<Deck>, tray: Arc<Tray>) -> Arc<Booth> {
-        let output = Output::find();
-        let rate = output.as_ref().map_or(self.rate, Output::rate);
+        // One that hasn't begun takes this song along. (It may wait for its owner's answer, and
+        // whoever asks the system for an output now waits too: the window never came.)
+        let next = Arc::clone(&self.next);
+        let waits = self.outlet.as_ref().and_then(|_| Some(next.lock()).filter(|next| next.is_some()));
+        let output = if waits.is_none() { Some(Output::find()) } else { None };
+        let rate = match &output {
+            Some(output) => output.as_ref().map_or(self.rate, Output::rate),
+            None => self.output_rate,
+        };
         let (booth, speaker) = booth::open(rate, Arc::clone(&tray));
-        // (the old song's output goes first: it holds the old song)
-        self.outlet = None;
+        if output.is_some() {
+            // (the old song's output goes first: it holds the old song)
+            self.outlet = None;
+        }
         *self.voice_manager.lock() = engine;
         self.tray = tray;
         self.cue = deck.as_ref().map(|(player, _)| player.cue());
         self.song = deck.map(|deck| Arc::new(Mutex::new(deck)));
+        if let Some(mut next) = waits {
+            *next = Some(self.programme(speaker));
+            if self.drawn {
+                self.start_song();
+            }
+            return booth;
+        }
         match output {
-            Ok(output) => self.open(output, speaker),
-            Err(e) => self.explain(e.to_string()),
+            Some(Ok(output)) => self.open(output, speaker),
+            Some(Err(e)) => self.explain(e.to_string()),
+            None => {}
         }
         booth
     }
@@ -538,22 +566,32 @@ impl Sound {
         if self.drawn {
             self.start_song();
         }
-        let programme = Programme {
-            voice_manager: Arc::clone(&self.voice_manager),
-            song: self.song.clone(),
-            osc: self.osc.clone(),
-            bell: Arc::clone(&self.bell),
-            blocks: Arc::clone(&self.pulse.blocks),
-            rate: self.rate,
-            speaker,
-        };
+        self.output_rate = output.rate();
+        self.next = Arc::new(Mutex::new(Some(self.programme(speaker))));
+        let (next, blocks) = (Arc::clone(&self.next), Arc::clone(&self.pulse.blocks));
         // (looked up on that thread too: here nothing waits for the system)
         self.asks = Arc::default();
         let asks = Arc::clone(&self.asks);
         self.outlet = Some(Outlet::open(move |over| {
             asks.store(is_asked_about(), Ordering::Relaxed);
-            programme.play_on(&output, over)
+            output.play(next, blocks, over)
         }));
+    }
+
+    /// All that is there now, for an output with the rate that was found last.
+    fn programme(&self, speaker: Speaker) -> Programme {
+        let ferry = Ferry::new(self.rate, self.output_rate);
+        if ferry.is_some() {
+            println!("The engine stays at {} Hz.", self.rate);
+        }
+        Programme {
+            voice_manager: Arc::clone(&self.voice_manager),
+            song: self.song.clone(),
+            osc: self.osc.clone(),
+            bell: Arc::clone(&self.bell),
+            ferry,
+            speaker,
+        }
     }
 }
 
@@ -563,63 +601,71 @@ struct Programme {
     song: Option<Arc<Mutex<Deck>>>,
     osc: Option<Arc<Mutex<osc::Player>>>,
     bell: Arc<Doorbell>,
-    blocks: Arc<AtomicU32>,
-    rate: f32,
+    ferry: Option<Ferry>,
     speaker: Speaker,
 }
 
-impl Programme {
-    fn play_on(self, output: &Output, over: Over) -> Result<(cpal::Stream, String), Box<dyn std::error::Error>> {
+/// What an output will play. It takes it with its first block, and until then another song
+/// can take its place.
+type Next = Arc<Mutex<Option<Programme>>>;
+
+impl Output {
+    fn play(
+        &self,
+        next: Next,
+        blocks: Arc<AtomicU32>,
+        over: Over,
+    ) -> Result<(cpal::Stream, String), Box<dyn std::error::Error>> {
         // (asked first: once the output has played, nothing here may fail)
-        let on = output.device.name()?;
-        let stream = match output.config.sample_format() {
-            SampleFormat::F32 => self.stream::<f32>(output, over),
-            SampleFormat::I32 => self.stream::<i32>(output, over),
-            SampleFormat::I16 => self.stream::<i16>(output, over),
-            SampleFormat::U16 => self.stream::<u16>(output, over),
-            SampleFormat::I8 => self.stream::<i8>(output, over),
-            SampleFormat::U8 => self.stream::<u8>(output, over),
+        let on = self.device.name()?;
+        let stream = match self.config.sample_format() {
+            SampleFormat::F32 => self.stream::<f32>(next, blocks, over),
+            SampleFormat::I32 => self.stream::<i32>(next, blocks, over),
+            SampleFormat::I16 => self.stream::<i16>(next, blocks, over),
+            SampleFormat::U16 => self.stream::<u16>(next, blocks, over),
+            SampleFormat::I8 => self.stream::<i8>(next, blocks, over),
+            SampleFormat::U8 => self.stream::<u8>(next, blocks, over),
             format => return Err(format!("unsupported sample format {format:?}").into()),
         }?;
         stream.play()?;
         println!("Output device: {on}");
-        println!("Selected output config: {:?}", output.config);
+        println!("Selected output config: {:?}", self.config);
         Ok((stream, on))
     }
 
-    fn stream<T>(self, output: &Output, over: Over) -> Result<cpal::Stream, cpal::BuildStreamError>
+    fn stream<T>(&self, next: Next, blocks: Arc<AtomicU32>, over: Over) -> Result<cpal::Stream, cpal::BuildStreamError>
     where
         T: Sample + SizedSample + FromSample<f32>,
     {
-        let Programme { voice_manager: vm, song, osc, bell, blocks, rate, mut speaker } = self;
-        let config = output.config.config();
+        let config = self.config.config();
         let channels = config.channels as usize;
         let blocks_so_far = Arc::clone(&blocks);
         let mut said_at = None;
-        let mut ferry = Ferry::new(rate, output.rate());
-        if ferry.is_some() {
-            println!("The engine stays at {rate} Hz.");
-        }
-        let (mut seen, mut begun) = (None, false);
-        output.device.build_output_stream(
+        let (mut seen, mut begun, mut programme) = (None, false, None);
+        self.device.build_output_stream(
             &config,
             move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
-                let time = info.timestamp();
-                let ahead = time.playback.duration_since(&time.callback).unwrap_or_default();
-                speaker.sounds_at(std::time::Instant::now() + ahead);
+                // (before anything that may wait: a song that is sung is laid on this time)
+                let now = std::time::Instant::now();
                 if !std::mem::replace(&mut begun, true) {
                     the_sound_goes_first();
+                    programme = next.lock().take();
                 }
                 let over = over.lock();
-                if *over {
+                let Some(Programme { voice_manager: vm, song, osc, bell, ferry, speaker }) =
+                    programme.as_mut().filter(|_| !*over)
+                else {
                     data.fill(T::EQUILIBRIUM);
                     return;
-                }
+                };
+                let time = info.timestamp();
+                let ahead = time.playback.duration_since(&time.callback).unwrap_or_default();
+                speaker.sounds_at(now + ahead);
                 // (nobody else has these two while a stream runs)
                 let mut song = song.as_ref().map(|song| song.lock());
                 let mut osc = osc.as_ref().map(|osc| osc.lock());
                 let (song, osc) = (song.as_deref_mut(), osc.as_deref_mut());
-                write_data(data, channels, &vm, song, osc, ferry.as_mut(), &mut speaker, &bell, &mut seen);
+                write_data(data, channels, vm, song, osc, ferry.as_mut(), speaker, bell, &mut seen);
                 blocks.fetch_add(1, Ordering::Relaxed);
             },
             // (a lost device can fail thousands of times a second)
@@ -793,6 +839,8 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         osc: osc.map(|osc| Arc::new(Mutex::new(osc))),
         bell: Arc::clone(&doorbell),
         outlet: None,
+        next: Next::default(),
+        output_rate: rate,
         asks: Arc::default(),
         on: String::new(),
         pulse: Pulse::default(),
@@ -1891,6 +1939,8 @@ mod tests {
             osc: None,
             bell: Arc::default(),
             outlet: None,
+            next: Next::default(),
+            output_rate: 48_000.0,
             asks: Arc::default(),
             on: String::new(),
             pulse: Pulse::default(),
@@ -1948,6 +1998,95 @@ mod tests {
             sound.look().is_none() && sound.on == "an interface"
         });
         assert!(plays && !sound.is_missing() && !sound.is_asked());
+    }
+
+    /// Whoever double-clicks a song on the first day has it in the window while macOS still
+    /// waits for an answer. The output that waits takes it along, and nobody asks for another.
+    #[test]
+    fn an_output_that_waits_takes_the_next_song_along() {
+        use super::*;
+        let path = std::env::temp_dir().join(format!("patina-comes-along-{}.song", std::process::id()));
+        std::fs::write(&path, "bpm 120\ntrack a\nC4:4\n").unwrap();
+        let empty = Order { song: None, patch: None, keys: None, watch: false, surface: false, waits: false };
+        let mut sound = without_an_output(empty.set_up(48_000.0, false).unwrap().0);
+        sound.output_rate = 44_100.0;
+        let next = Arc::new(Mutex::new(Some(sound.programme(booth::open(44_100.0, Arc::default()).1))));
+        sound.next = Arc::clone(&next);
+        let (answer, answered) = mpsc::channel::<()>();
+        sound.outlet = Some(Outlet::open(move |_| {
+            answered.recv()?;
+            Ok(((), "an interface".to_string()))
+        }));
+
+        let tray = Arc::<Tray>::default();
+        let order = Order::just(&path.to_string_lossy(), false);
+        let opened = order.open(48_000.0, false, booth::open(48_000.0, Arc::clone(&tray)).0).unwrap();
+        sound.turn_to(opened.engine, opened.deck, tray);
+        let comes = next.lock().take().expect("it was taken away");
+        assert!(Arc::ptr_eq(&comes.song.unwrap(), sound.song.as_ref().unwrap()), "the old song would play");
+        assert!(comes.ferry.is_some(), "the song would play too fast");
+        assert!(sound.look().is_none() && sound.on.is_empty(), "another output was opened");
+        answer.send(()).unwrap();
+        assert!((0..1000).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            sound.look().is_none() && sound.on == "an interface"
+        }));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Whoever holds this has the computer's whole sound to itself, as an output on a Mac
+    /// has while macOS asks for the microphone.
+    pub static SYSTEM: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+    /// The whole window, while an output waits for an answer that doesn't come: it goes on
+    /// drawing, and a song that is opened stands in it.
+    #[test]
+    fn a_song_comes_into_the_window_while_an_output_waits() {
+        use super::*;
+        let path = std::env::temp_dir().join(format!("patina-comes-while-{}.song", std::process::id()));
+        std::fs::write(&path, "bpm 120\ntrack kettle\nC4:4\n").unwrap();
+        let (answer, answered) = mpsc::channel::<()>();
+        let (tell, told) = mpsc::channel();
+        let its = path.clone();
+        std::thread::spawn(move || {
+            let empty = Order { song: None, patch: None, keys: None, watch: false, surface: false, waits: false };
+            let mut sound = without_an_output(empty.set_up(48_000.0, false).unwrap().0);
+            sound.next = Arc::new(Mutex::new(Some(sound.programme(booth::open(48_000.0, Arc::default()).1))));
+            let (holds, held) = mpsc::channel();
+            sound.outlet = Some(Outlet::open(move |_| {
+                let _all_of_it = SYSTEM.lock();
+                holds.send(())?;
+                answered.recv()?;
+                Ok(((), "an interface".to_string()))
+            }));
+            held.recv().unwrap();
+            let ui = window(Arc::clone(&sound.voice_manager), false, false);
+            let midi = MidiHandler::new(Arc::clone(&sound.voice_manager));
+            let scanned_at = Instant::now();
+            let mut app = SynthApp { ui, song: None, opening: None, by_hand: false, sound, midi, scanned_at };
+            let ctx = egui::Context::default();
+            let mut shows_it = |dropped_files: Vec<egui::DroppedFile>| {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, patina::ui::WINDOW.into());
+                let input = egui::RawInput { screen_rect: Some(screen), dropped_files, ..Default::default() };
+                let drawn = ctx.run(input, |ctx| app.draw(ctx));
+                let is_it = |shape: &egui::Shape| matches!(shape, egui::Shape::Text(t) if t.galley.text().contains("kettle"));
+                drawn.shapes.iter().any(|s| is_it(&s.shape))
+            };
+            assert!(!shows_it(vec![]));
+            shows_it(vec![egui::DroppedFile { path: Some(its), ..Default::default() }]);
+            // (long enough for the window to look after its sound too, once a second)
+            let begun = Instant::now();
+            let mut shows = false;
+            while begun.elapsed() < 2 * RESCAN_EVERY || !shows && begun.elapsed() < Duration::from_secs(20) {
+                shows = shows_it(vec![]);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = tell.send(shows);
+        });
+        let shows = told.recv_timeout(Duration::from_secs(40));
+        let _ = answer.send(());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(shows, Ok(true), "the window stands still, or the song isn't in it");
     }
 
     /// A song that comes into an open window: it is read beside it, and until then what is
