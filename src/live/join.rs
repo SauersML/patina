@@ -13,8 +13,8 @@
 
 use super::house::{House, News};
 use super::wish::{wishes, About, Wish};
-use super::{called, new_name};
-use crate::hand::Hand;
+use super::{called, new_name, Aside};
+use crate::hand::{Hand, Splice};
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
@@ -287,15 +287,7 @@ impl<'a> Told<'a> {
 
         for aside in news.aside.iter().filter(|aside| !self.aside.contains(&aside.edit)) {
             let yours = aside.who == news.me;
-            let (n, ..) = place(text, &aside.at);
-            let who = if yours { "you" } else { self.name(&aside.who) };
-            let wrote = match short(aside.wanted.trim()) {
-                gone if gone.is_empty() => format!("{who} wanted something gone"),
-                wanted => format!("{who} wrote  {wanted}"),
-            };
-            let again = if yours { ". If you still want yours, write it again" } else { "" };
-            let now = short(line(text, n));
-            say.push(format!("set aside, line {n}: {}. It says  {now}  now, and {wrote}{again}", aside.why));
+            say.extend(set_aside(text, aside, if yours { "you" } else { self.name(&aside.who) }, yours));
         }
         self.aside = news.aside.iter().map(|aside| aside.edit).collect();
         if news.stale > self.stale {
@@ -391,6 +383,60 @@ fn describe(text: &str, (from, to, there): Place) -> String {
         lines.push("\n  ... the rest is in your file".to_string());
     }
     format!("lines {from}-{to} are now{}", lines.concat())
+}
+
+/// What was in the way, and every place that is set aside with it: whoever wrote there
+/// has it nowhere else. None: they wanted what is there already.
+fn set_aside(text: &str, aside: &Aside, who: &str, yours: bool) -> Option<String> {
+    let why = format!("set aside, line {}: {}", place(text, &aside.at).0, aside.why);
+    if aside.puts.is_empty() {
+        return Some(format!("{why}. {who} wanted to take something back"));
+    }
+    let all = wanted(text, &aside.puts);
+    let most = if yours { all.len() } else { PLACES };
+    let mut rows = String::new();
+    for (n, now, new) in all.iter().take(most) {
+        let or_nothing = |lines: &str| if lines.trim().is_empty() { "(nothing)".to_string() } else { lines.to_string() };
+        for (i, line) in or_nothing(now).lines().enumerate() {
+            rows += &format!("\n  {} now  {}", n + i, short(line));
+        }
+        or_nothing(new).lines().for_each(|line| rows += &format!("\n  {n} {who}  {line}"));
+    }
+    if all.len() > most {
+        rows += &format!("\n  and {} more places", all.len() - most);
+    }
+    let again = if yours { "\nWrite again what you still want" } else { "" };
+    let whole = "What is saved at once goes in whole or not at all, so this isn't in";
+    (!all.is_empty()).then(|| format!("{why}. {whole}:{rows}{again}"))
+}
+
+/// What an edit wanted, as whole lines: the number of the first, what they say now and
+/// what they would say. Where that is the same, there is nothing to say.
+fn wanted(text: &str, puts: &[Splice]) -> Vec<(usize, String, String)> {
+    // The lines, what has been put together for them, and up to where
+    let mut all: Vec<(Range<usize>, String, usize)> = Vec::new();
+    for put in puts {
+        let end = put.at + put.old.len();
+        let from = text[..put.at].rfind('\n').map_or(0, |i| i + 1);
+        // (the end of a line belongs to the line)
+        let last = end - usize::from(put.old.ends_with('\n'));
+        let to = text[last..].find('\n').map_or(text.len(), |i| last + i).max(end);
+        match all.last_mut() {
+            Some((lines, new, done)) if from < lines.end || from == lines.start => {
+                // (somebody may have put one word where these were two)
+                *new += text.get(*done..put.at).unwrap_or(" ");
+                *new += &put.new;
+                (lines.end, *done) = (lines.end.max(to), end.max(*done));
+            }
+            _ => all.push((from..to, format!("{}{}", &text[from..put.at], put.new), end)),
+        }
+    }
+    let whole = all.into_iter().map(|(lines, new, done)| {
+        let n = 1 + text[..lines.start].matches('\n').count();
+        let rest = text.get(done..lines.end).unwrap_or("");
+        (n, text[lines].to_string(), new + rest)
+    });
+    whole.filter(|(_, now, new)| now.trim() != new.trim()).collect()
 }
 
 /// ` (track floor, bar 8): only the E`
@@ -518,7 +564,8 @@ mod tests {
             [
                 "wren has left",
                 "yours: line 3 is in",
-                "set aside, line 3: lark was first. It says  A4:1 F4  now, and wren wrote  G4",
+                "set aside, line 3: lark was first. What is saved at once goes in whole or not at all, so this isn't \
+                 in:\n  3 now  A4:1 F4\n  3 wren  G4:1 F4",
             ]
         );
 
@@ -529,6 +576,68 @@ mod tests {
         assert_eq!(said[..2], ["wren: line 3 is now  A4:1 F4:x", "no longer wished: 1-2 less busy"]);
         assert!(said[2].starts_with("the song can't be read as it is now, line 3: "), "{said:?}");
         assert_eq!(said.len(), 3);
+    }
+
+    /// Three places in one save, and one of them was just taken: none of them is in, and
+    /// all three are said. Without that one the other two are in.
+    #[test]
+    fn every_place_that_is_set_aside_is_said() {
+        let text = "bpm 120\ntrack bass\nC4:1 D4 E4 F4\nG4:1 A4 B4 C5\nR:4\n";
+        let mut lark = Song::open("lark.1", text).unwrap();
+        let mut wren = Song::join("wren.2");
+        talk(&mut lark, &mut wren);
+        let mut told = Told::new(&news(&wren, 0, &[]), "x.song", None);
+        told.tell(news(&wren, told.version, &[]));
+        change(&mut lark, "D4", "D5");
+        let two = text.replace("A4", "A3").replace("R:4\n", "R:4\nC3:4\n");
+        wren.outside(&two.replace("D4", "D3")).unwrap().unwrap();
+        talk(&mut lark, &mut wren);
+        assert_eq!(wren.text(), text.replace("D4", "D5"));
+        let said = told.tell(news(&wren, told.version, &[]));
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said[0], "lark: line 3 is now  C4:1 D5 E4 F4");
+        let rows: Vec<&str> = said[1].lines().collect();
+        assert!(rows[0].starts_with("set aside, line 3: lark was first. "), "{said:?}");
+        assert_eq!(
+            rows[1..],
+            [
+                "  3 now  C4:1 D5 E4 F4",
+                "  3 you  C4:1 D3 E4 F4",
+                "  4 now  G4:1 A4 B4 C5",
+                "  4 you  G4:1 A3 B4 C5",
+                "  6 now  (nothing)",
+                "  6 you  C3:4",
+                "Write again what you still want",
+            ]
+        );
+        // The file has the song's text again, and there the two are written once more
+        assert_eq!(wren.save(), Some(text.replace("D4", "D5").as_str()));
+        wren.outside(&two.replace("D4", "D5")).unwrap().unwrap();
+        assert_eq!(wren.text(), two.replace("D4", "D5"));
+        assert_eq!(told.tell(news(&wren, told.version, &[])), ["yours: line 4, line 6 are in"]);
+    }
+
+    #[test]
+    fn what_was_wanted_is_said_in_whole_lines() {
+        let text = "bpm 120\nC4 D4 E4\nF4\nG4\n";
+        let wants = |puts: &[(&str, &str, &str)]| {
+            let put = |(before, old, new): &(&str, &str, &str)| {
+                let at = text.find(before).unwrap() + before.len();
+                assert!(text[at..].starts_with(old));
+                Splice { at, old: old.to_string(), new: new.to_string() }
+            };
+            wanted(text, &puts.iter().map(put).collect::<Vec<_>>())
+        };
+        let is = |n: usize, now: &str, new: &str| (n, now.to_string(), new.to_string());
+        // Two words of one line are one place, and one that is there already is none
+        assert_eq!(wants(&[("0\n", "C4", "C5"), ("D4 ", "E4", "E5")]), [is(2, "C4 D4 E4", "C5 D4 E5")]);
+        assert_eq!(wants(&[("0\n", "C4", "C4"), ("E4\n", "F4", "F5")]), [is(3, "F4", "F5")]);
+        // A line that goes, one that comes before another, and one at the end
+        assert_eq!(wants(&[("E4\n", "F4\n", "")]), [is(3, "F4\n", "")]);
+        assert_eq!(wants(&[("E4\n", "", "A4\n")]), [is(3, "F4", "A4\nF4")]);
+        assert_eq!(wants(&[("G4\n", "", "A4\n")]), [is(5, "", "A4\n")]);
+        // Somebody has put one word where two were
+        assert_eq!(wants(&[("E4\n", "F4", "A4"), ("E4\n", "F4", "B4")]), [is(3, "F4", "A4 B4")]);
     }
 
     /// A line that went is said where it was, not after all the others.

@@ -295,7 +295,10 @@ impl Others {
             // (what I took back can't be put in: it is no change of its own)
             let text = put(&hand.text, &aside.puts).filter(|_| !aside.puts.is_empty());
             let says = match text {
-                Some(_) => format!("{why}. Enter puts yours there."),
+                Some(_) => match aside.puts.iter().filter(|s| s.old != s.new).count() {
+                    1 => format!("{why}. Enter puts yours there."),
+                    n => format!("{why}. Enter puts all {n} of yours there."),
+                },
                 None if by.is_empty() => why + ".",
                 None => " has changed this since.".into(),
             };
