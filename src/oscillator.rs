@@ -215,6 +215,9 @@ fn round_corners<const N: usize>(mut y: f32, t: f32, dt: f32, places: [f32; N], 
     y
 }
 
+/// How far apart, in cycles, the output is compared to tell its slope.
+const NEXT: f32 = 1.0 / 1024.0;
+
 /// Where the second diode pair of the 901-B's sine converter starts to
 /// conduct, on a unit without skew.
 const DIODE_KNEE: f32 = 0.72;
@@ -242,6 +245,8 @@ struct Settled {
     sounds: [bool; 4],
     /// Where a pulse that sounds alone stands, down and up.
     levels: Option<[f32; 2]>,
+    /// The output where a cycle starts, and `NEXT` of a cycle later.
+    start: [f32; 2],
     /// `jump` where the ramp wraps.
     wrap: f32,
     /// `turn` of the triangle where the ramp wraps, and at a half with the
@@ -484,6 +489,7 @@ impl Oscillator {
         self.fall = (f32::NAN, 0.0);
         let (end, start) = ((1.0, false), (0.0, true));
         self.settled.wrap = self.jump(end, start);
+        self.settled.start = [0.0, NEXT].map(|t| self.convert(t, true));
         let [saw, pulse, triangle, sine] = sounds;
         if pulse && !(saw || triangle || sine) {
             self.settled.levels = Some([false, true].map(|high| self.convert(0.0, high)));
@@ -556,7 +562,6 @@ impl Oscillator {
     /// one state to another. Behind the output stage, like `jump`.
     #[inline(never)]
     fn turn(&self, from: (f32, bool), to: (f32, bool)) -> f32 {
-        const NEXT: f32 = 1.0 / 1024.0;
         let before = self.convert(from.0, from.1) - self.convert(from.0 - NEXT, from.1);
         let after = self.convert(to.0 + NEXT, to.1) - self.convert(to.0, to.1);
         (after - before) / NEXT
@@ -568,6 +573,21 @@ impl Oscillator {
     #[inline(never)]
     fn jump(&self, from: (f32, bool), to: (f32, bool)) -> f32 {
         self.convert(to.0, to.1) - self.convert(from.0, from.1)
+    }
+
+    /// `jump` and, for waves that turn there, `turn` where hard sync takes the
+    /// ramp from `t` down to 0. Where it arrives is always the same.
+    #[inline(never)]
+    fn reset(&self, t: f32, high: bool) -> (f32, f32) {
+        let ([start, next], stood) = (self.settled.start, self.convert(t, high));
+        let [.., triangle, sine] = self.settled.sounds;
+        let turn = if triangle || sine {
+            let before = stood - self.convert(t - NEXT, high);
+            ((next - start) - before) / NEXT
+        } else {
+            0.0
+        };
+        (start - stood, turn)
     }
 
     /// Where the pulse's comparator flips, this unit's duty error included.
@@ -641,9 +661,8 @@ impl Oscillator {
         let mut reset = sync.filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0) as f64);
         let (from, to) = (last.duty as f64, self.duty as f64);
         let past_duty = |phase: f64, left: f64| phase - (to + (from - to) * left);
-        let [_, pulse, triangle, sine] = self.settled.sounds;
-        let tip: &[f32] = if triangle { &[0.5] } else { &[] };
-        let knees: &[f32] = if sine && self.model == CircuitModel::Moog { &self.knees } else { &[] };
+        let Settled { sounds: [_, pulse, triangle, sine], tips: [_, tip_down, tip_up], knees, .. } = self.settled;
+        let bent = sine && self.model == CircuitModel::Moog;
         let high = loop {
             let wrap = left - (1.0 - self.phase) / dt;
             let stop = reset.unwrap_or(0.0);
@@ -657,11 +676,20 @@ impl Oscillator {
                 let t = (self.phase + (left - x) * dt) as f32;
                 Held::edge(self.jump((t, was), (t, high)), x as f32, &mut round);
             }
-            for &at in tip.iter().chain(knees) {
+            // (`turns` with the pulse down and up)
+            let mut pass = |at: f32, turns: [f32; 2]| {
                 let far = at as f64 - self.phase;
                 if far > 0.0 && at as f64 <= phase {
-                    let here = (at, at < self.duty);
-                    Held::corner(self.turn(here, here) * dt as f32, (left - far / dt) as f32, &mut round);
+                    let turn = turns[(at < self.duty) as usize];
+                    Held::corner(turn * dt as f32, (left - far / dt) as f32, &mut round);
+                }
+            };
+            if triangle {
+                pass(0.5, [tip_down, tip_up]);
+            }
+            if bent {
+                for (n, at) in self.knees.into_iter().enumerate() {
+                    pass(at, [knees[0][n], knees[1][n]]);
                 }
             }
             if wrap < stop && reset.take().is_none() {
@@ -670,10 +698,10 @@ impl Oscillator {
             }
             // Down to 0 from wherever the ramp stood; the pulse goes up,
             // unless it was
-            let (before, after) = ((phase as f32, high), (0.0, true));
-            Held::edge(self.jump(before, after), end as f32, &mut round);
+            let (jump, turn) = self.reset(phase as f32, high);
+            Held::edge(jump, end as f32, &mut round);
             if triangle || sine {
-                Held::corner(self.turn(before, after) * dt as f32, end as f32, &mut round);
+                Held::corner(turn * dt as f32, end as f32, &mut round);
             }
             self.phase = 0.0;
             left = end;
@@ -1145,6 +1173,10 @@ mod tests {
             assert_eq!(kept, osc.settled, "{name}");
             for (t, high) in [(0.0, true), (0.2, true), (0.6, false), (1.0, false)] {
                 assert_eq!(osc.output(t, high), osc.convert(t, high), "{name}: {t} of a cycle");
+                let (from, to) = ((t, high), (0.0, true));
+                let [.., triangle, sine] = osc.settled.sounds;
+                let turn = if triangle || sine { osc.turn(from, to) } else { 0.0 };
+                assert_eq!(osc.reset(t, high), (osc.jump(from, to), turn), "{name}: a reset at {t} of a cycle");
             }
         }
     }
