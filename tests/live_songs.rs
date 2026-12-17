@@ -1,0 +1,870 @@
+//! One song, many hands. Three participants change every song in songs/ and
+//! films/ at random, with delays, breaks, lines that come twice and reunions,
+//! and all have to end with the same text and the same edits set aside. The
+//! small cases before that say what fits and what doesn't.
+//!
+//! An ordinary run plays one short session a song. Longer ones, and more:
+//! `LIVE_STEPS=2000 LIVE_SEEDS=10 cargo test --release --test live_songs`
+
+use patina::hand::{put, Splice};
+use patina::live::{new_name, Refused, Song, LONGEST_LINE};
+use patina::rng::{seed, Rng};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::PathBuf;
+
+const BASS: &str = "bpm 120\ntrack bass\nC4:1 D4\n";
+
+fn splice(at: usize, old: &str, new: &str) -> Splice {
+    Splice { at, old: old.to_string(), new: new.to_string() }
+}
+
+/// `old`, which is there once, becomes `new`.
+fn swap(text: &str, old: &str, new: &str) -> Splice {
+    assert_eq!(text.matches(old).count(), 1, "{old:?} in {text:?}");
+    splice(text.find(old).unwrap(), old, new)
+}
+
+fn change(song: &mut Song, old: &str, new: &str) -> usize {
+    let s = swap(song.text(), old, new);
+    song.edit(song.version(), &[s]).unwrap().unwrap()
+}
+
+fn open(name: &str, text: &str) -> Song {
+    Song::open(name, text).unwrap()
+}
+
+/// What was set aside, as everyone should see it.
+fn aside(song: &Song) -> Vec<(String, std::ops::Range<usize>, String, String, String)> {
+    song.aside().into_iter().map(|a| (a.who, a.at, a.wanted, a.by, a.why)).collect()
+}
+
+/// A way between two of them.
+struct Wire {
+    ends: [usize; 2],
+    links: Option<[usize; 2]>,
+    /// What is on its way from the first end, and from the second.
+    way: [VecDeque<String>; 2],
+}
+
+/// What an edit takes away and what it brings, as the line about it says. Of
+/// all the words only the marks count: one like `w000042q` is made up once.
+#[derive(Clone, Default)]
+struct Said {
+    took: BTreeSet<usize>,
+    brought: BTreeSet<usize>,
+    /// The edit a `back` names, and the one that it all began with.
+    of: String,
+    root: String,
+}
+
+struct Room {
+    songs: Vec<Song>,
+    wires: Vec<Wire>,
+    said: BTreeMap<String, Said>,
+    rng: Rng,
+}
+
+impl Room {
+    /// Everybody can reach everybody, but nobody has yet.
+    fn new(songs: Vec<Song>, n: u32) -> Self {
+        let pairs = (0..songs.len()).flat_map(|b| (0..b).map(move |a| [a, b]));
+        let wires = pairs.map(|ends| Wire { ends, links: None, way: Default::default() }).collect();
+        Self { songs, wires, said: BTreeMap::new(), rng: Rng::new(seed(n)) }
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.rng.next_u32() >> 8) as usize % n
+    }
+
+    fn connect(&mut self, w: usize) {
+        let ends = self.wires[w].ends;
+        if self.wires[w].links.is_none() {
+            self.wires[w].links = Some(ends.map(|end| self.songs[end].connect()));
+        }
+    }
+
+    /// What was on its way is lost.
+    fn cut(&mut self, w: usize) {
+        let wire = &mut self.wires[w];
+        wire.way.iter_mut().for_each(VecDeque::clear);
+        for (end, link) in wire.ends.into_iter().zip(wire.links.take().into_iter().flatten()) {
+            self.songs[end].leave(link);
+        }
+    }
+
+    /// Up to so many lines arrive at one end. Now and then one comes twice.
+    fn carry(&mut self, w: usize, from: usize, most: usize) -> bool {
+        let Some(links) = self.wires[w].links else { return false };
+        let ends = self.wires[w].ends;
+        let lines = self.songs[ends[from]].lines(links[from]);
+        lines.iter().for_each(|line| self.note(line));
+        let way = &mut self.wires[w].way[from];
+        way.extend(lines);
+        let n = most.min(way.len());
+        let mut lines: Vec<String> = way.drain(..n).collect();
+        if n > 0 && self.below(6) == 0 {
+            let (i, later) = (self.below(n), self.below(n));
+            lines.insert(i.max(later) + 1, lines[i].clone());
+        }
+        let heard = self.songs[ends[1 - from]].hear(links[1 - from], &lines.join("\n"));
+        assert_eq!(heard, Ok(()), "{lines:#?}");
+        n > 0
+    }
+
+    /// Keep what a line says, read as a person would.
+    fn note(&mut self, line: &str) {
+        let words: Vec<&str> = line.split(' ').take(3).collect();
+        let [kind @ ("edit" | "back"), _, name] = words[..] else { return };
+        if self.said.contains_key(name) {
+            return;
+        }
+        let said = if kind == "back" {
+            let of = line.rsplit(' ').next().unwrap();
+            let Said { took, brought, root, .. } = self.said[of].clone();
+            Said { took: brought, brought: took, of: of.to_string(), root }
+        } else {
+            let mut said = Said { of: name.to_string(), root: name.to_string(), ..Said::default() };
+            let mut rest = line;
+            while let Some(start) = rest.find('"') {
+                let side = if rest[..start].ends_with("=> ") { &mut said.brought } else { &mut said.took };
+                rest = &rest[start + 1..];
+                let mut escaped = false;
+                let closes = |c: char| {
+                    let closes = c == '"' && !escaped;
+                    escaped = c == '\\' && !escaped;
+                    closes
+                };
+                let end = rest.find(closes).unwrap();
+                side.extend(marks(&rest[..end]));
+                rest = &rest[end + 1..];
+            }
+            said
+        };
+        self.said.insert(name.to_string(), said);
+    }
+
+    /// Everybody is there, and hears everything.
+    fn meet(&mut self) {
+        (0..self.wires.len()).for_each(|w| self.connect(w));
+        while (0..2 * self.wires.len()).fold(false, |any, i| self.carry(i / 2, i % 2, usize::MAX) || any) {}
+        let (first, others) = self.songs.split_first().unwrap();
+        for other in others {
+            assert_eq!(first.text(), other.text());
+            assert_eq!(aside(first), aside(other));
+        }
+    }
+
+    fn text(&self) -> &str {
+        self.songs[0].text()
+    }
+}
+
+/// `a` and `b` each make an edit alone, and then they meet.
+fn meet(text: &str, a: &[Splice], b: &[Splice]) -> Room {
+    let mut room = Room::new(vec![open("a.1", text), open("b.1", text)], 1);
+    for (song, splices) in room.songs.iter_mut().zip([a, b]) {
+        song.edit(1, splices).unwrap().unwrap();
+        assert_eq!(song.text(), put(text, splices).unwrap());
+    }
+    room.meet();
+    room
+}
+
+/// Which of two edits on one text stand in the end.
+#[test]
+fn what_fits_and_what_does_not() {
+    let both = |text: &str, a: Splice, b: Splice, end: &str| {
+        let room = meet(text, &[a], &[b]);
+        assert_eq!(room.text(), end);
+        assert!(room.songs[0].aside().is_empty(), "{:?}", room.songs[0].aside());
+    };
+    let first = |text: &str, a: Splice, b: Splice| {
+        let end = put(text, &[a.clone()]).unwrap();
+        let room = meet(text, &[a], &[b]);
+        assert_eq!(room.text(), end);
+        let aside = room.songs[1].aside();
+        assert_eq!(aside.len(), 1);
+        assert_eq!((aside[0].who.as_str(), aside[0].by.as_str()), ("b.1", "a.1"));
+    };
+    let two = "C4:1 D4:1\nE4 F4\n";
+    // Pitch and length of a note, a note and its neighbour
+    both(two, swap(two, "C4", "G4"), splice(3, "1", "2"), "G4:2 D4:1\nE4 F4\n");
+    both(two, swap(two, "C4", "G4"), swap(two, "D4", "A4"), "G4:1 A4:1\nE4 F4\n");
+    both(two, swap(two, "E4", "E4:2"), swap(two, "E4", "G4"), "C4:1 D4:1\nG4:2 F4\n");
+    // Two pitches, and two lengths where there was none
+    first(two, swap(two, "C4", "G4"), swap(two, "C4", "A4"));
+    first(two, splice(12, "", ":2"), splice(12, "", ":3"));
+    // 1 becomes 12, and 2: not 22
+    first(two, splice(4, "", "2"), splice(3, "1", "2"));
+    // 1.5 becomes 1.25, and 2.5: not 2.25, also if only the digits are named
+    first("C4:1.5 D4\n", splice(3, "1.5", "1.25"), splice(3, "1.5", "2.5"));
+    first("C4:1.5 D4\n", splice(5, "", "2"), splice(3, "1", "2"));
+    // A shorter note, its rest, and what is behind it
+    both(two, splice(3, "1", "0.75 R:0.25"), swap(two, "D4", "A4"), "C4:0.75 R:0.25 A4:1\nE4 F4\n");
+    // A line goes, and a note in it changes; the other way round as well
+    first(two, swap(two, "E4 F4\n", ""), swap(two, "F4", "G4"));
+    first(two, swap(two, "F4", "G4"), swap(two, "E4 F4\n", ""));
+    // Two new tracks at the end, with and without a last line break
+    let end = format!("{BASS}track b\nG4\ntrack a\nE4\n");
+    both(BASS, splice(27, "", "track a\nE4\n"), splice(27, "", "track b\nG4\n"), &end);
+    let open_end = BASS.trim_end();
+    let (at, end) = (open_end.len(), format!("{open_end}\ntrack b\ntrack a"));
+    both(open_end, splice(at, "", "\ntrack a"), splice(at, "", "\ntrack b"), &end);
+    // A line gets longer while another comes below it
+    both(two, splice(9, "", " R:2"), splice(10, "", "G4 G4\n"), "C4:1 D4:1 R:2\nG4 G4\nE4 F4\n");
+    // Steps of a drum row, but not how many there are
+    let row = "BD=x...x...\n";
+    both(row, splice(5, ".", "x"), splice(9, ".", "5"), "BD=x.x.x.5.\n");
+    first(row, splice(5, ".", "x"), splice(5, ".", "9"));
+    first(row, splice(5, ".", "x"), splice(11, "", "x..."));
+}
+
+/// A wish is a line in the song. Who answers it changes the notes and takes
+/// the line away, in one edit.
+#[test]
+fn a_wish_is_answered_once_and_an_answer_can_be_thrown_back() {
+    const NOTES: &str = "track bass\nC4 D4 E4 F4\ntrack lead\nC5:4\n";
+    const WISH: &str = "#? 1-2 less busy\n";
+    let mut room = Room::new(vec![open("a.1", NOTES), open("b.1", NOTES), open("person.1", NOTES)], 1);
+    room.meet();
+    room.songs[2].edit(1, &[splice(11, "", WISH)]).unwrap().unwrap();
+    room.meet();
+    let wished = room.text().to_string();
+    // Two agents answer, and neither has seen the other
+    for (a, notes) in ["C4:2 E4:2", "C4:4"].into_iter().enumerate() {
+        let answer = [swap(&wished, WISH, ""), swap(&wished, "C4 D4 E4 F4", notes)];
+        let song = &mut room.songs[a];
+        song.edit(song.version(), &answer).unwrap().unwrap();
+    }
+    room.meet();
+    let answered = NOTES.replace("C4 D4 E4 F4", "C4:2 E4:2");
+    assert_eq!(room.text(), answered);
+    let aside = room.songs[1].aside().remove(0);
+    assert_eq!((aside.who.as_str(), aside.why.as_str()), ("b.1", "a was there first"));
+    // The person throws the answer back: the notes and the wish return
+    let person = &mut room.songs[2];
+    let answer = person.writers(11..20)[0].1;
+    assert_eq!(person.who(answer), "a.1");
+    let back = person.take_back(answer).unwrap();
+    room.meet();
+    assert_eq!(room.text(), wished);
+    assert_eq!(room.songs[2].take_back(answer), Err(Refused::Nothing), "it is out already");
+    // Better after all, and then not
+    room.songs[2].take_back(back).unwrap();
+    room.meet();
+    assert_eq!(room.text(), answered);
+    room.songs[2].take_back(answer).unwrap();
+    assert_eq!(room.songs[2].text(), wished);
+    // Throwing it back was my own last change, and before that comes the wish
+    room.songs[2].undo().unwrap();
+    assert_eq!(room.songs[2].text(), answered);
+    assert_eq!(room.songs[2].undo(), Err(Refused::Changed("a.1".to_string())));
+    room.meet();
+    // Once somebody has gone on with it, it stays
+    change(&mut room.songs[0], "C4:2", "C4:3");
+    room.meet();
+    assert_eq!(room.songs[2].take_back(answer), Err(Refused::Changed("a.1".to_string())));
+    // a takes back both, and b's answer from before can have its turn
+    room.songs[0].undo().unwrap();
+    room.songs[0].undo().unwrap();
+    room.meet();
+    assert_eq!(room.text(), wished);
+    room.songs[1].again(aside.edit).unwrap().unwrap();
+    room.meet();
+    assert_eq!(room.text(), NOTES.replace("C4 D4 E4 F4", "C4:4"));
+}
+
+/// Input that ends looks the same either way, so goodbye is a line.
+#[test]
+fn a_goodbye_is_no_break() {
+    let mut room = Room::new(vec![open("a.1", BASS), open("b.1", BASS)], 1);
+    room.meet();
+    let [a, b] = room.wires[0].links.unwrap();
+    change(&mut room.songs[0], "C4", "E4");
+    room.songs[0].goodbye();
+    let last = room.songs[0].lines(a);
+    assert_eq!(last.last().unwrap(), "bye");
+    room.songs[1].hear(b, &last.join("\n")).unwrap();
+    assert_eq!(room.songs[1].text(), room.songs[0].text());
+    assert_eq!(room.songs[1].leave(b), None, "they said goodbye");
+    assert_eq!(room.songs[0].leave(a), Some("b.1".to_string()), "b may come back");
+    // Now nobody hears b: the edit waits until somebody does
+    change(&mut room.songs[1], "D4", "F4");
+    room.wires[0].links = None;
+    room.meet();
+    assert_eq!(room.text(), "bpm 120\ntrack bass\nE4:1 F4\n");
+}
+
+#[test]
+fn an_edit_set_aside_shows_its_place_and_can_be_made_again() {
+    let mut room = meet(BASS, &[swap(BASS, "C4", "D#4")], &[swap(BASS, "C4", "E4")]);
+    let aside = room.songs[1].aside().remove(0);
+    let b = &mut room.songs[1];
+    assert_eq!((aside.wanted.as_str(), &b.text()[aside.at.clone()], aside.by.as_str()), ("E4", "D#4", "a.1"));
+    b.again(aside.edit).unwrap().unwrap();
+    room.meet();
+    assert_eq!(room.text(), "bpm 120\ntrack bass\nE4:1 D4\n");
+    // The window colours what others wrote
+    let wrote = room.songs[0].writers(19..27);
+    assert_eq!(wrote.iter().map(|(at, e)| (at.clone(), room.songs[0].who(*e))).collect::<Vec<_>>(), [(19..21, "b.1")]);
+}
+
+/// Whoever was away comes last, whatever their name is.
+#[test]
+fn who_was_away_pushes_nobody_aside() {
+    let mut room = Room::new(vec![open("a.1", BASS), open("b.1", BASS), open("c.1", BASS)], 1);
+    // The way from b to c
+    room.connect(2);
+    while room.carry(2, 0, 9) | room.carry(2, 1, 9) {}
+    change(&mut room.songs[0], "C4", "A4");
+    change(&mut room.songs[1], "C4", "E4");
+    while room.carry(2, 0, 9) | room.carry(2, 1, 9) {}
+    assert_eq!(room.songs[2].text(), "bpm 120\ntrack bass\nE4:1 D4\n");
+    room.meet();
+    assert_eq!(room.text(), "bpm 120\ntrack bass\nE4:1 D4\n");
+    assert_eq!(room.songs[2].aside()[0].who, "a.1");
+}
+
+#[test]
+fn undo_takes_back_my_own_and_nothing_else() {
+    let mut room = Room::new(vec![open("a.1", BASS), open("b.1", BASS)], 1);
+    change(&mut room.songs[0], "D4", "F4");
+    change(&mut room.songs[0], "C4", "E4");
+    room.meet();
+    change(&mut room.songs[1], "E4", "G4");
+    room.meet();
+    // b has changed my last one: that stays, and is said once
+    assert_eq!(room.songs[0].undo(), Err(Refused::Changed("b.1".to_string())));
+    assert_eq!(room.text(), "bpm 120\ntrack bass\nG4:1 F4\n");
+    room.songs[0].undo().unwrap();
+    assert_eq!(room.text(), "bpm 120\ntrack bass\nG4:1 D4\n");
+    room.songs[1].undo().unwrap();
+    room.meet();
+    assert_eq!(room.text(), "bpm 120\ntrack bass\nE4:1 D4\n");
+    room.songs[0].undo().unwrap();
+    room.meet();
+    assert_eq!(room.text(), BASS);
+    assert_eq!(room.songs[0].undo(), Err(Refused::Nothing));
+    assert_eq!(room.songs[1].undo(), Err(Refused::Nothing));
+}
+
+/// The file on disk is changed by an editor, or by git.
+#[test]
+fn a_file_saved_from_outside_is_an_edit() {
+    let mut room = Room::new(vec![open("a.1", BASS), open("b.1", BASS)], 1);
+    room.meet();
+    let a = |room: &mut Room, file: &str| {
+        room.songs[0].outside(file).unwrap();
+        room.meet();
+        room.songs[0].save().map(str::to_string)
+    };
+    assert_eq!(room.songs[0].outside(BASS), Ok(None));
+    // The editor still has the old text while b changes a note
+    change(&mut room.songs[1], "C4", "E4");
+    room.meet();
+    let saved = a(&mut room, &BASS.replace("D4", "F4")).unwrap();
+    assert_eq!(saved, "bpm 120\ntrack bass\nE4:1 F4\n");
+    // Now it loads what is there, and adds a line
+    assert_eq!(a(&mut room, &format!("{saved}G4:2\n")), None);
+    assert_eq!(room.text(), format!("{saved}G4:2\n"));
+    // Not that one, another: the first doesn't come back
+    assert_eq!(a(&mut room, &format!("# a note\n{saved}")), None);
+    assert_eq!(room.text(), format!("# a note\n{saved}"));
+}
+
+/// The editor hasn't noticed what others did, and somebody presses save.
+#[test]
+fn an_old_copy_saved_again_changes_nothing() {
+    let mut room = Room::new(vec![open("a.1", BASS), open("b.1", BASS)], 1);
+    room.meet();
+    for new in ["E4", "G4"] {
+        let old = room.songs[1].text()[19..21].to_string();
+        change(&mut room.songs[1], &old, new);
+        room.meet();
+        assert!(room.songs[0].save().is_some());
+    }
+    let live = BASS.replace("C4", "G4");
+    for old in [BASS.to_string(), BASS.replace("C4", "E4"), BASS.to_string()] {
+        assert_eq!(room.songs[0].outside(&old), Ok(None));
+        assert_eq!(room.songs[0].save(), Some(live.as_str()), "the file gets the song again");
+    }
+}
+
+/// Undo in the editor, or git: what was saved from there goes, and what
+/// others did since stays.
+#[test]
+fn a_file_put_back_takes_back_only_what_was_saved_from_there() {
+    let mut room = Room::new(vec![open("a.1", BASS), open("b.1", BASS)], 1);
+    room.meet();
+    room.songs[0].outside(&format!("{BASS}R:2 G4\n")).unwrap().unwrap();
+    room.meet();
+    change(&mut room.songs[1], "C4", "E4");
+    room.meet();
+    room.songs[0].outside(BASS).unwrap().unwrap();
+    room.meet();
+    assert_eq!(room.text(), BASS.replace("C4", "E4"));
+}
+
+/// Four edits on one note, in every order they can arrive in, and with every
+/// order of their makers' names.
+#[test]
+fn four_edits_on_one_note_in_every_order() {
+    let edits = [swap(BASS, "C4", "E4"), swap(BASS, "C4", "G4"), splice(22, "1", "2"), swap(BASS, "C4:1 ", "")];
+    let orders: Vec<Vec<usize>> = (0..256)
+        .map(|n| (0..4).map(|i| n >> (2 * i) & 3).collect())
+        .filter(|o: &Vec<usize>| o.iter().collect::<BTreeSet<_>>().len() == 4)
+        .collect();
+    assert_eq!(orders.len(), 24);
+    for names in &orders {
+        // edits[names[0]] is a's, and so the first
+        let (mut pitch, mut length, mut there) = ("C4", "1", true);
+        let mut away = Vec::new();
+        for (name, edit) in ["a.1", "b.1", "c.1", "d.1"].iter().zip(names) {
+            let untouched = (pitch, length) == ("C4", "1");
+            let fits = there && [pitch == "C4", pitch == "C4", length == "1", untouched][*edit];
+            match edit {
+                _ if !fits => away.push(name.to_string()),
+                2 => length = "2",
+                3 => there = false,
+                _ => pitch = ["E4", "G4"][*edit],
+            }
+        }
+        let note = if there { format!("{pitch}:{length} ") } else { String::new() };
+        let expected = format!("bpm 120\ntrack bass\n{note}D4\n");
+        // Each says its line to somebody, who writes it down
+        let said = |(name, edit): (&&str, &usize)| {
+            let (mut song, mut other) = (open(name, BASS), open("z.1", BASS));
+            song.edit(1, &[edits[*edit].clone()]).unwrap();
+            let (to, from) = (song.connect(), other.connect());
+            let hello = song.lines(to).join("\n");
+            other.hear(from, &hello).unwrap();
+            song.hear(to, &other.lines(from).join("\n")).unwrap();
+            (hello, song.lines(to).pop().unwrap())
+        };
+        let said: Vec<(String, String)> = ["a.1", "b.1", "c.1", "d.1"].iter().zip(names).map(said).collect();
+        for order in &orders {
+            let mut song = open("y.1", BASS);
+            for i in order {
+                let link = song.connect();
+                song.hear(link, &said[*i].0).unwrap();
+                song.hear(link, &said[*i].1).unwrap();
+            }
+            assert_eq!(song.text(), expected, "{names:?} {order:?}");
+            assert_eq!(song.aside().into_iter().map(|a| a.who).collect::<Vec<_>>(), away, "{names:?} {order:?}");
+        }
+    }
+}
+
+/// The lines, as they are written at the top of src/live.rs.
+#[test]
+fn a_person_can_read_the_lines() {
+    let (mut otter, mut lark) = (open("otter.k3x9", BASS), Song::join("lark.9q2a"));
+    otter.edit(1, &[swap(BASS, "C4", "E4"), splice(27, "", "R:2\n")]).unwrap();
+    let (to, from) = (otter.connect(), lark.connect());
+    let hello = lark.lines(from);
+    assert_eq!(hello, ["patina 1 lark.9q2a has nothing"]);
+    assert!(otter.lines(to)[0].starts_with("patina 1 otter.k3x9 has 27 "));
+    otter.hear(to, &hello[0]).unwrap();
+    assert_eq!(otter.lines(to), [r#"song "bpm 120\ntrack bass\nC4:1 D4\n""#, "ready"]);
+    otter.hear(to, "ready").unwrap();
+    let edit = r#"edit 1 otter.k3x9/1 | start@19 "C4" => "E4" | after start@26 "\n" before end => "R:2\n""#;
+    assert_eq!(otter.lines(to), [edit]);
+    otter.undo().unwrap();
+    assert_eq!(otter.lines(to), ["back 2 otter.k3x9/2 of otter.k3x9/1"]);
+    let names: BTreeSet<String> = (0..50).map(|_| new_name("the otter/@1")).collect();
+    assert!(names.len() == 50 && names.iter().all(|n| n.starts_with("theotter1.")), "{names:?}");
+}
+
+/// Whatever comes, nothing panics, and what isn't so is refused.
+#[test]
+fn broken_and_lying_lines_are_refused() {
+    let mut other = open("b.1", BASS);
+    let hello = {
+        let link = other.connect();
+        other.lines(link).remove(0)
+    };
+    let mut song = open("a.1", BASS);
+    let mut say = |line: &str| {
+        let link = song.connect();
+        song.hear(link, &hello).unwrap();
+        let heard = song.hear(link, line);
+        assert_eq!(song.lines(link).is_empty(), heard.is_err(), "whoever is refused hears nothing more");
+        (heard, song.text().to_string())
+    };
+    assert_eq!(say(r#"edit 1 b.1/1 | start@19 "C4" => "E4""#).0, Ok(()));
+    let text = BASS.replace("C4", "E4");
+    let (max, long) = (u64::MAX, format!("song \"{}\"", "a".repeat(LONGEST_LINE)));
+    use Refused::*;
+    for (line, why) in [
+        ("\n", Unclear),
+        ("hello", Unclear),
+        ("edit", Unclear),
+        ("edit 2 b.1/2", Unclear),
+        ("edit 2 b.1/2 |", Unclear),
+        (r#"edit 2 b.1/2 | start@22 "1""#, Unclear),
+        (r#"edit 2 b.1/2 | start@22 "1" => "2"#, Unclear),
+        (r#"edit 2 b.1/2 | start@22 "1" => "2" and more"#, Unclear),
+        (r#"edit 2 b.1/2 | start@22 "" => "2""#, Unclear),
+        (r#"edit 2 b.1/2 | start@22 "\u{110000}" => "2""#, Unclear),
+        (r#"edit 2 b.1/0 | start@22 "1" => "2""#, Unclear),
+        (r#"edit 2 b 1/2 | start@22 "1" => "2""#, Unclear),
+        (r#"edit 2 b.1/2 | after start@26 "\n" before end => """#, Unclear),
+        (r#"edit 2 b.1/2 | after start@25 "4\n" before end => "x\n""#, Unclear),
+        (r#"edit 2 b.1/2 | after top before end => "x\n" | start@22 "1" => "2""#, Unclear),
+        (r#"edit 2 b.1/2 | start@22 "1" => "2" | after top before end => "x\n""#, Unclear),
+        (format!(r#"edit {max} b.1/2 | start@22 "1" => "2""#).as_str(), Unclear),
+        ("back 2 b.1/2 of start", Unclear),
+        // It says 1 stands where 1 doesn't, or uses what isn't there
+        (r#"edit 2 b.1/2 | start@21 "1" => "2""#, Untrue),
+        (r#"edit 2 b.1/2 | start@27 "1" => "2""#, Untrue),
+        (format!(r#"edit 2 b.1/2 | start@{} "1" => "2""#, usize::MAX).as_str(), Untrue),
+        (r#"edit 2 b.1/2 | c.1/1@0 "1" => "2""#, Missing),
+        ("back 2 b.1/2 of b.1/9", Missing),
+        ("back 2 b.1/2 of /1", Missing),
+        ("back 2 b.1/2 of b.1/2", Missing),
+        // An edit before it is missing, or its count can't be
+        (r#"edit 2 b.1/3 | start@22 "1" => "2""#, Missing),
+        (r#"edit 1 b.1/2 | start@22 "1" => "2""#, Untrue),
+        (r#"edit 3 b.1/2 | start@22 "1" => "2""#, Untrue),
+        (r#"edit 1 c.1/1 | b.1/1@0 "E4" => "2""#, Untrue),
+        // Another edit by the same name, and one by mine
+        (r#"edit 1 b.1/1 | start@19 "C4" => "F4""#, Twice),
+        (r#"edit 2 a.1/1 | start@22 "1" => "2""#, SameName),
+        (r#"song "bpm 90\n""#, OtherSong),
+        (long.as_str(), TooLong),
+    ] {
+        assert_eq!(say(line), (Err(why), text.clone()), "{}", &line[..line.len().min(99)]);
+    }
+    for (line, why) in [
+        ("patina 2 c.1 has nothing", OtherVersion),
+        ("patina 1 a.1 has nothing", SameName),
+        ("patina 1 c/1 has nothing", Unclear),
+        ("patina 1 c.1", Unclear),
+        ("patina 1 c.1 has 27 0", OtherSong),
+        (r#"edit 2 b.1/2 | start@22 "1" => "2""#, Unclear),
+    ] {
+        let link = song.connect();
+        assert_eq!(song.hear(link, line), Err(why), "{line}");
+    }
+    // Pieces in the wrong order fit nowhere, and that isn't anybody's end
+    let link = song.connect();
+    song.hear(link, &hello).unwrap();
+    song.hear(link, r#"edit 2 b.1/2 | start@24 "D4" => "x" | start@22 "1" => "2""#).unwrap();
+    song.hear(link, r#"edit 3 b.1/3 | after start@22 "1" before start@23 " " => "\nx\n""#).unwrap();
+    assert_eq!((song.text(), song.aside().len()), (text.as_str(), 2));
+    song.hear(link, "back 4 b.1/4 of b.1/3").unwrap();
+    assert_eq!((song.text(), song.aside().len()), (text.as_str(), 3));
+}
+
+/// Real lines with something broken in them. What still gets in has to be
+/// the same for everyone.
+#[test]
+fn lines_broken_at_random_do_no_harm() {
+    let text = std::fs::read_to_string("songs/milkteeth.song").unwrap();
+    let mut session = Session::new(&text, 7);
+    (0..300).for_each(|_| session.step());
+    session.end();
+    let writer = &mut session.room.songs[0];
+    let link = writer.connect();
+    writer.hear(link, "patina 1 x.1 has nothing").unwrap();
+    let lines = writer.lines(link);
+    assert!(lines.len() > 50);
+    let mut rng = Rng::new(seed(3));
+    let mut refused = 0;
+    for _ in 0..1000 {
+        let mut below = |n: usize| (rng.next_u32() >> 8) as usize % n;
+        // The greeting and the song come first, `ready` last
+        let line = 2 + below(lines.len() - 3);
+        let mut words: Vec<String> = lines[line].split(' ').map(str::to_string).collect();
+        let (i, j) = (below(words.len()), below(words.len()));
+        let part: Vec<char> = words[i].chars().collect();
+        let k = below(part.len().max(1));
+        match below(8) {
+            0 => words.swap(i, j),
+            1 => drop(words.remove(i)),
+            2 => words.insert(j, words[i].clone()),
+            3 => words.truncate(i),
+            4 => words[i] = part[k..].iter().collect(),
+            5 => words[i] = words[j].clone(),
+            6 => words[i].push(['0', '9', '"', '\\', '/', '@', '|', 'é'][k % 8]),
+            _ => words[i] = ["0", "1", "18446744073709551615", "\"\"", "+", "=>", "end", "start@0"][k % 8].to_string(),
+        }
+        let mut song = Song::join("y.1");
+        let link = song.connect();
+        song.hear(link, "patina 1 x.1 has nothing").unwrap();
+        song.hear(link, &lines[1..line].join("\n")).unwrap();
+        let before = song.text().to_string();
+        if song.hear(link, &words.join(" ")).is_err() {
+            refused += 1;
+            assert_eq!(song.text(), before);
+        } else {
+            Room::new(vec![song, Song::join("z.1")], 5).meet();
+        }
+    }
+    assert!((250..1000).contains(&refused), "{refused} of 1000 refused");
+}
+
+/// Any text can become any other.
+#[test]
+fn a_file_can_change_into_any_other() {
+    let texts: Vec<String> = songs().iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
+    for (n, pair) in texts.windows(2).enumerate() {
+        let mut song = open("a.1", &pair[0]);
+        song.outside(&pair[1]).unwrap();
+        assert!(song.text() == pair[1], "{n}: another song");
+        // Lines and words out, in, twice and elsewhere
+        let mut rng = Rng::new(seed(n as u32));
+        for round in 0..4 {
+            let mut below = |n: usize| (rng.next_u32() >> 8) as usize % n;
+            let mut lines: Vec<String> = pair[0].split_inclusive('\n').map(str::to_string).collect();
+            for _ in 0..1 + below(9) {
+                let (i, j) = (below(lines.len()), below(lines.len()));
+                match below(4) {
+                    0 if lines.len() > 1 => drop(lines.remove(i)),
+                    1 => lines.insert(j, lines[i].clone()),
+                    2 => lines.swap(i, j),
+                    _ => {
+                        let mut words: Vec<&str> = lines[i].split(' ').collect();
+                        let (to, from) = (below(words.len()), below(words.len()));
+                        words[to] = words[from];
+                        words.truncate(words.len() - below(2));
+                        lines[i] = words.join(" ");
+                    }
+                }
+            }
+            let (mut song, new) = (open("a.1", &pair[0]), lines.concat());
+            song.outside(&new).unwrap();
+            assert!(song.text() == new, "{n}, {round}");
+        }
+    }
+}
+
+fn songs() -> Vec<PathBuf> {
+    let inside = |dir: &str| -> Vec<PathBuf> {
+        std::fs::read_dir(dir).map_or(Vec::new(), |d| d.filter_map(|e| Some(e.ok()?.path())).collect())
+    };
+    let mut paths = inside("songs");
+    paths.extend(inside("films").iter().flat_map(|film| inside(&film.to_string_lossy())));
+    paths.retain(|p| p.extension().is_some_and(|e| e == "song"));
+    paths.sort();
+    paths
+}
+
+/// An edit somebody made.
+struct Made {
+    who: usize,
+    edit: usize,
+    name: String,
+    /// The marks it was meant to bring.
+    asked: BTreeSet<usize>,
+    /// For an undo: what went from the text just then, and what came back.
+    undid: Option<[BTreeSet<usize>; 2]>,
+}
+
+const NAMES: [&str; 3] = ["lark.2", "otter.1", "wren.3"];
+
+fn marks(text: &str) -> BTreeSet<usize> {
+    let mark = |i: usize| text.get(i + 1..i + 7)?.parse().ok().filter(|_| text[i + 7..].starts_with('q'));
+    text.match_indices('w').filter_map(|(i, _)| mark(i)).collect()
+}
+
+struct Session {
+    room: Room,
+    made: Vec<Made>,
+    marks: usize,
+    /// An older version that each still has before them.
+    old: Vec<(usize, String)>,
+}
+
+impl Session {
+    /// The third has nothing yet, and gets the song from the others.
+    fn new(text: &str, n: u32) -> Self {
+        let songs = vec![open(NAMES[0], text), open(NAMES[1], text), Song::join(NAMES[2])];
+        let old = songs.iter().map(|s| (s.version(), s.text().to_string())).collect();
+        Self { room: Room::new(songs, n), made: Vec::new(), marks: 0, old }
+    }
+
+    fn mark(&mut self) -> String {
+        self.marks += 1;
+        format!("w{:06}q", self.marks)
+    }
+
+    /// Mostly in the same few bars, so that they get in each other's way.
+    fn place(&mut self, text: &str) -> usize {
+        let near = (text.len() / 3 + self.room.below(60)).min(text.len());
+        let at = if self.room.below(4) > 0 { near } else { self.room.below(text.len() + 1) };
+        (at..=text.len()).find(|i| text.is_char_boundary(*i)).unwrap()
+    }
+
+    /// A word becomes a mark, one is added, or a line comes or goes.
+    fn invent(&mut self, text: &str) -> Vec<Splice> {
+        let at = self.place(text);
+        let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let new = self.mark();
+        let word = |from: usize| {
+            let start = from + text[from..].find(|c: char| c.is_ascii_alphanumeric())?;
+            let rest = &text[start..];
+            Some((start, &rest[..rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len())]))
+        };
+        match self.room.below(8) {
+            0 => vec![splice(line, "", &format!("# {new}\n"))],
+            1 => vec![splice(line, text[line..].split_inclusive('\n').next().unwrap_or(""), "")],
+            2 => vec![splice(at + text[at..].find(' ').unwrap_or(text.len() - at), "", &format!(" {new}"))],
+            // Two words at once
+            3 => {
+                let Some((a, first)) = word(at) else { return Vec::new() };
+                let mut both = vec![splice(a, first, &new)];
+                if let Some((b, second)) = word(a + first.len()) {
+                    both.push(splice(b, second, &self.mark()));
+                }
+                both
+            }
+            _ => word(at).map_or(Vec::new(), |(a, old)| vec![splice(a, old, &new)]),
+        }
+    }
+
+    fn step(&mut self) {
+        let wires = self.room.wires.len();
+        match self.room.below(20) {
+            0 => {
+                let w = self.room.below(wires);
+                self.room.cut(w);
+            }
+            1 | 2 => {
+                let w = self.room.below(wires);
+                self.room.connect(w);
+            }
+            3..=10 => {
+                let (w, from, most) = (self.room.below(wires), self.room.below(2), 1 + self.room.below(9));
+                self.room.carry(w, from, most);
+            }
+            _ => self.act(),
+        }
+    }
+
+    /// Somebody does something.
+    fn act(&mut self) {
+        let who = self.room.below(3);
+        let before = self.room.songs[who].text().to_string();
+        let version = self.room.songs[who].version();
+        if version == 0 {
+            return;
+        }
+        let act = self.room.below(12);
+        let any = self.room.below(version);
+        let (then, old) = self.old[who].clone();
+        let stale = matches!(act, 0 | 1) && then > 0;
+        let base = if stale { &old } else { &before };
+        let splices = self.invent(base);
+        let song = &mut self.room.songs[who];
+        let made = match act {
+            0 if stale => song.edit(then, &splices),
+            1 if stale => song.outside(&put(&old, &splices).unwrap()),
+            2 | 3 => song.undo().map(Some),
+            4 => song.take_back(any).map(Some),
+            5 => match song.aside().first().map(|a| a.edit) {
+                Some(edit) => song.again(edit),
+                None => Ok(None),
+            },
+            6 => {
+                self.old[who] = (version, before);
+                return;
+            }
+            _ => {
+                let made = song.edit(version, &splices);
+                assert!(put(&before, &splices).as_deref() == Some(song.text()), "{splices:?}");
+                made
+            }
+        };
+        let edit = match made {
+            Ok(Some(edit)) => edit,
+            // (Only two words of one edit made again can end up in one place)
+            Err(Refused::NotThere) if act != 5 => panic!("{act}: the old text isn't there"),
+            Ok(None) | Err(Refused::Changed(_) | Refused::Nothing | Refused::NotThere) => {
+                assert!(song.text() == before, "something changed though nothing was done");
+                return;
+            }
+            Err(why) => panic!("{why}"),
+        };
+        let n = 1 + self.made.iter().filter(|m| m.who == who).count();
+        let mut made = Made { who, edit, name: format!("{}/{n}", NAMES[who]), asked: BTreeSet::new(), undid: None };
+        match act {
+            2 | 3 => {
+                let (had, has) = (marks(&before), marks(song.text()));
+                made.undid = Some([&had - &has, &has - &had]);
+            }
+            4 | 5 => {}
+            _ => made.asked = &marks(&put(base, &splices).unwrap()) - &marks(base),
+        }
+        self.made.push(made);
+    }
+
+    /// Everybody has the same song. An undo took back something of one's own
+    /// and only that. And no edit was lost: what it brought is there, or an
+    /// edit that stands says it took it away, or everyone sees it set aside.
+    fn end(&mut self) {
+        self.room.meet();
+        for made in &self.made {
+            let said = &self.room.said[&made.name];
+            assert!(made.asked.is_subset(&said.brought), "{} doesn't bring {:?}", made.name, made.asked);
+            let Some([took, brought]) = &made.undid else { continue };
+            let own = |name: &str| name.split('/').next() == Some(NAMES[made.who]);
+            assert!(own(&said.of) || own(&said.root), "{} undoes {}, by somebody else", made.name, said.of);
+            let only = took.is_subset(&said.took) && brought.is_subset(&said.brought);
+            assert!(only, "{} took {took:?} and brought {brought:?}", made.name);
+        }
+        let there = marks(self.room.text());
+        let aside: Vec<BTreeSet<usize>> =
+            self.room.songs.iter().map(|s| s.aside().iter().map(|a| a.edit).collect()).collect();
+        let stand = self.made.iter().filter(|m| !aside[m.who].contains(&m.edit));
+        let stand: Vec<&Said> = stand.map(|m| &self.room.said[&m.name]).collect();
+        for mark in 1..=self.marks {
+            let word = format!("w{mark:06}q");
+            let brought = stand.iter().any(|said| said.brought.contains(&mark));
+            if there.contains(&mark) {
+                assert!(brought, "{word} is there, but was set aside");
+                for (at, _) in self.room.text().match_indices(&word) {
+                    let wrote = self.room.songs[0].writers(at..at + word.len());
+                    assert!(wrote.len() == 1 && wrote[0].0 == (at..at + word.len()), "{word}: {wrote:?}");
+                }
+            } else {
+                let taken = stand.iter().any(|said| said.took.contains(&mark));
+                assert!(taken || !brought, "{word} is lost: no edit says it took it away");
+            }
+        }
+    }
+}
+
+#[test]
+fn three_at_random_end_with_one_song() {
+    let number = |name: &str, or: usize| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(or);
+    let (steps, seeds) = (number("LIVE_STEPS", 400), number("LIVE_SEEDS", 1));
+    let songs = songs();
+    assert!(songs.len() > 50);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    let totals: Vec<[usize; 3]> = std::thread::scope(|scope| {
+        let work = || {
+            let mut total = [0; 3];
+            loop {
+                let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(path) = songs.get(n / seeds) else { return total };
+                let mut session = Session::new(&std::fs::read_to_string(path).unwrap(), n as u32);
+                println!("{} from {n}", path.display());
+                for _ in 0..4 {
+                    (0..steps / 4).for_each(|_| session.step());
+                    session.end();
+                }
+                total[0] += session.made.len();
+                total[1] += session.room.songs[0].aside().len();
+                total[2] += session.room.songs[0].version() - 1;
+            }
+        };
+        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let sum = |i: usize| totals.iter().map(|t| t[i]).sum::<usize>();
+    println!("{} songs, {} edits, {} of them set aside", songs.len(), sum(0), sum(1));
+    assert_eq!(sum(0), sum(2), "every edit made is known to everyone");
+    assert!(sum(1) * 50 > sum(0), "too few met: {} of {}", sum(1), sum(0));
+}
