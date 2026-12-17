@@ -103,12 +103,15 @@ impl Bars {
     /// The beat to play from so that what comes on `beat` has a bar before it: the
     /// start of the bar before its own, or of the song.
     pub fn bar_before(&self, beat: f64) -> f64 {
-        let start = |at: f64| {
-            let m = self.meters.iter().rfind(|m| m.beat <= at).unwrap_or(&self.meters[0]);
-            m.beat + ((at - m.beat) / m.length).floor() * m.length
-        };
-        let own = start((beat + NEAR).max(0.0));
-        if own > 0.0 { start(own - NEAR) } else { 0.0 }
+        let own = self.line_before(beat);
+        if own > 0.0 { self.line_before(own - 2.0 * NEAR) } else { 0.0 }
+    }
+
+    /// The beat of the last bar line at or before `beat`.
+    pub fn line_before(&self, beat: f64) -> f64 {
+        let at = (beat + NEAR).max(0.0);
+        let m = self.meters.iter().rfind(|m| m.beat <= at).unwrap_or(&self.meters[0]);
+        m.beat + ((at - m.beat) / m.length).floor() * m.length
     }
 
     /// What is wrong with a `|` on this beat, if the song has a meter line.
@@ -153,6 +156,9 @@ mod tests {
             assert!((odd.bar_before(beat) - from).abs() < 1e-9, "beat {beat}: {}", odd.bar_before(beat));
         }
         assert_eq!(bars("track a\nC4\n").bar_before(9.0), 4.0);
+        for (beat, line) in [(-1.0, 0.0), (3.4, 0.0), (3.5, 3.5), (13.9, 10.5), (14.0, 14.0), (19.0, 18.0)] {
+            assert!((odd.line_before(beat) - line).abs() < 1e-9, "beat {beat}: {}", odd.line_before(beat));
+        }
     }
 
     /// Without a meter line a song plays as it always has: a `|` may stand

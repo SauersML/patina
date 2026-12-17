@@ -4,7 +4,7 @@
 
 use egui::{Color32, ColorImage};
 
-type Rgb = [f32; 3];
+pub(crate) type Rgb = [f32; 3];
 
 /// The plate: bare, and where the green has grown thin or thick.
 const PLATE: [u32; 3] = [0x33504a, 0x40625a, 0x2c453f];
@@ -15,20 +15,20 @@ const BRASS: [u32; 3] = [0x6b4a1c, 0xc8983f, 0xfff0c4];
 /// The lamp's direction, as the angle of a round thing's lit side.
 const LAMP: f32 = -2.27;
 
-fn rgb(hex: u32) -> Rgb {
+pub(crate) fn rgb(hex: u32) -> Rgb {
     [16, 8, 0].map(|shift| ((hex >> shift) & 0xff) as f32 / 255.0)
 }
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
+pub(crate) fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+pub(crate) fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     std::array::from_fn(|c| lerp(a[c], b[c], t))
 }
 
 /// A fixed random number, 0..1, for every whole place.
-fn speck(x: i32, y: i32) -> f32 {
+pub(crate) fn speck(x: i32, y: i32) -> f32 {
     let mut h = (x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263);
     h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
     ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
@@ -36,7 +36,7 @@ fn speck(x: i32, y: i32) -> f32 {
 
 /// Smooth noise around 0.5: `octaves` layers, each twice as fine and half as
 /// strong as the one before.
-fn clouds(mut x: f32, mut y: f32, octaves: usize) -> f32 {
+pub(crate) fn clouds(mut x: f32, mut y: f32, octaves: usize) -> f32 {
     let (mut sum, mut weight, mut total) = (0.0, 1.0, 0.0);
     for _ in 0..octaves {
         let (ix, iy) = (x.floor(), y.floor());

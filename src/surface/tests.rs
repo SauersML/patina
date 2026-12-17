@@ -1,0 +1,488 @@
+use super::*;
+use crate::tune::booth;
+use eframe::egui::{Event, FullOutput, MouseWheelUnit, PointerButton, RawInput, Vec2};
+
+const SCREEN: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(1200.0, 700.0) };
+
+/// Four bars of keys written once and played four times, a note after them, and
+/// drums.
+const SONG: &str = "bpm 120\nsection A 0..16\nsection B 16..20\n\
+                    track keys\n(C4:1 [E4 G4]:1@0.5 R:2)x4 R:2 A4:1 R:1\n\
+                    track beat kit=909\n(BD SD:0.5 CH:0.5)x8\n";
+
+/// A song file in a folder of its own that goes with it.
+pub(crate) struct File(PathBuf);
+
+impl File {
+    pub(crate) fn new(name: &str, text: &str) -> File {
+        let dir = std::env::temp_dir().join(format!("patina-surface-{}-{}", name, std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = File(dir);
+        file.write(text);
+        file
+    }
+    fn path(&self) -> PathBuf {
+        self.0.join("a.song")
+    }
+    pub(crate) fn text(&self) -> String {
+        std::fs::read_to_string(self.path()).unwrap()
+    }
+    fn write(&self, text: &str) {
+        // (a file system's clock may be so coarse)
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(self.path(), text).unwrap();
+    }
+    /// The surface for it, beside a song that nobody plays.
+    pub(crate) fn page(&self) -> Page {
+        let (booth, speaker) = booth::open(24000.0, Arc::default());
+        std::mem::forget(speaker);
+        Page::open(self.path().to_str().unwrap(), booth, Some(Line::idle(false))).unwrap()
+    }
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Somebody at the surface, in a window that is never drawn.
+struct Player {
+    ctx: egui::Context,
+    page: Page,
+    time: f64,
+    keys: Modifiers,
+}
+
+impl Player {
+    fn new(page: Page) -> Player {
+        let mut player = Player { ctx: egui::Context::default(), page, time: 0.0, keys: Modifiers::NONE };
+        player.frame(vec![]);
+        player
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+        self.time += 0.02;
+        let input = RawInput {
+            screen_rect: Some(SCREEN),
+            time: Some(self.time),
+            modifiers: self.keys,
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let page = &mut self.page;
+        self.ctx.run(input, |ctx| {
+            page.keep_up();
+            let bare = egui::CentralPanel::default().frame(egui::Frame::NONE);
+            bare.show(ctx, |ui| page.show(ui, None));
+        })
+    }
+
+    fn view(&self) -> View {
+        self.page.view(SCREEN, 1.0)
+    }
+
+    /// Go close to where the note stands that begins on `beat` with this key.
+    fn note(&mut self, beat: f64, key: f64) -> Rect {
+        let is_it = |b: &Body| (b.beat - beat).abs() < 1e-6 && b.key.is_some_and(|k| (k - key).abs() < 1e-3);
+        let bands = &self.page.score.bands;
+        let found = bands.iter().enumerate().find_map(|(lane, band)| Some((lane, band.bodies.iter().find(|b| is_it(b))?.clone())));
+        let (lane, body) = found.unwrap_or_else(|| panic!("no {key} on beat {beat}"));
+        self.page.closer = paint::closest(SCREEN, self.page.score.end) - 1.4;
+        let near = View::new(SCREEN, &self.page.score, self.page.closer, 1.0);
+        (self.page.from, self.page.top) = (beat - 3.0, 350.0 - lane as f32 * near.lane);
+        self.view().around(&self.page.score.bands[lane], lane, &body)
+    }
+
+    fn button(&mut self, pos: Pos2, pressed: bool) {
+        let (button, modifiers) = (PointerButton::Primary, self.keys);
+        self.frame(vec![Event::PointerButton { pos, button, pressed, modifiers }]);
+    }
+
+    /// Take what is at `from` along.
+    fn take(&mut self, from: Pos2, by: Vec2) {
+        self.frame(vec![Event::PointerMoved(from)]);
+        self.button(from, true);
+        for i in 1..=10 {
+            self.frame(vec![Event::PointerMoved(from + by * (i as f32 / 10.0))]);
+        }
+    }
+
+    /// And let go there.
+    fn drag(&mut self, from: Pos2, by: Vec2) {
+        self.take(from, by);
+        self.button(from + by, false);
+    }
+
+    fn press(&mut self, modifiers: Modifiers, key: Key) {
+        let old = std::mem::replace(&mut self.keys, modifiers);
+        for pressed in [true, false] {
+            self.frame(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+        }
+        self.keys = old;
+    }
+
+    /// Where a text with these words stands on the surface.
+    fn find(&mut self, words: &str) -> Option<Pos2> {
+        let output = self.frame(vec![]);
+        output.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text().contains(words) => Some(t.pos),
+            _ => None,
+        })
+    }
+
+    fn line(&self) -> &Line {
+        self.page.line.as_ref().unwrap()
+    }
+
+    /// So late that the surface looks at its file again.
+    fn look(&mut self) {
+        std::thread::sleep(LOOK_EVERY + Duration::from_millis(20));
+        self.frame(vec![]);
+    }
+
+    /// Up by so many semitones, for the keys.
+    fn up(&self, semitones: f32) -> Vec2 {
+        vec2(0.0, -semitones * self.view().semi_of(&self.page.score.bands[1]))
+    }
+}
+
+/// From afar all of the song is there, with the names of its parts and tracks; a
+/// wheel goes closer to where the pointer is, and there the notes have names.
+#[test]
+fn a_wheel_goes_from_the_whole_song_to_one_note() {
+    let file = File::new("closer", SONG);
+    let mut player = Player::new(file.page());
+    for name in ["A", "B", "keys", "beat"] {
+        assert!(player.find(name).is_some(), "{name} is not there");
+    }
+    assert_eq!(player.find("A4"), None);
+    let whole = player.view();
+    assert!(whole.x(0.0) >= 0.0 && whole.x(20.0) <= SCREEN.right());
+
+    // The one A4 is under the pointer, and stays there
+    let lane = 1;
+    let band = &player.page.score.bands[lane];
+    let body = band.bodies.iter().find(|b| b.key == Some(69.0)).unwrap().clone();
+    let at = whole.around(band, lane, &body).center();
+    player.frame(vec![Event::PointerMoved(at)]);
+    let notch = || Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, 3.0), modifiers: Modifiers::NONE };
+    for _ in 0..6 {
+        player.frame(vec![notch()]);
+        for _ in 0..30 {
+            player.frame(vec![]);
+        }
+    }
+    let near = player.view();
+    assert!(near.zoom > 100.0 && near.z == 1.0, "{near:?}");
+    assert!((near.beat(at.x) - whole.beat(at.x)).abs() < 1e-3);
+    // (the song's edges push the lane aside on the way, and it comes back)
+    let now = near.around(&player.page.score.bands[lane], lane, &body);
+    assert!(now.contains(at), "{at:?} is not in {now:?}");
+    assert!(player.find("A4").is_some());
+
+    // two fingers along: later
+    player.frame(vec![Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(50.0, 0.0), modifiers: Modifiers::NONE }]);
+    assert!((player.view().from - (near.from - 50.0 / near.zoom)).abs() < 1e-3);
+    // and all the way back
+    for _ in 0..12 {
+        player.frame(vec![Event::Zoom(0.5)]);
+    }
+    let back = player.view();
+    assert!(back.zoom == whole.zoom && (back.from - whole.from).abs() < 1e-6 && back.top == whole.top, "{back:?}");
+}
+
+/// A note that is pulled takes its copies along at once; let go, it is in the file,
+/// and the song that plays gets the text.
+#[test]
+fn a_note_pulled_up_moves_everywhere_and_is_heard() {
+    let file = File::new("up", SONG);
+    let mut player = Player::new(file.page());
+    let at = player.note(4.0, 60.0).center();
+    let up = player.up(2.0);
+    player.take(at, up);
+    let now = player.page.drag.as_ref().unwrap().now.as_ref().unwrap();
+    let there: Vec<f64> = now.bodies.iter().filter(|b| b.key == Some(62.0)).map(|b| b.beat).collect();
+    assert_eq!(there, [0.0, 4.0, 8.0, 12.0]);
+    assert_eq!(player.page.finger().map(|f| f.1), Some(62));
+    assert!(player.find("D4").is_some());
+    assert_eq!(file.text(), SONG, "written before it was let go");
+    assert!(player.line().said().is_none());
+
+    player.button(at + up, false);
+    let text = SONG.replace("(C4:1", "(D4:1");
+    assert_eq!(file.text(), text);
+    assert_eq!(player.line().said(), Some((text.clone(), None)));
+    assert!(player.page.finger().is_none());
+    assert_eq!(player.page.glow.len(), 4);
+    // the same copy is the one that was held
+    assert_eq!(player.page.hand.steps[player.page.held.unwrap().0].beat, 4.0);
+
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file.text(), SONG);
+    assert_eq!(player.line().said(), Some((SONG.to_string(), None)));
+    player.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    assert_eq!(file.text(), text);
+}
+
+#[test]
+fn sideways_by_its_end_by_its_edge_and_shut() {
+    for (name, then) in [
+        ("later", "R:2.5 A4:1 R:0.5"),
+        ("longer", "R:2 A4:1.5 R:0.5"),
+        ("harder", "R:2 A4:1@1 R:1"),
+        ("shut", "R:4"),
+    ] {
+        let file = File::new(name, SONG);
+        let mut player = Player::new(file.page());
+        let r = player.note(18.0, 69.0);
+        let beat = player.view().zoom as f32;
+        let end = pos2(r.right() - 2.0, r.center().y);
+        match name {
+            "later" => player.drag(r.center(), vec2(0.5 * beat, 0.0)),
+            "longer" => player.drag(end, vec2(0.5 * beat, 0.0)),
+            "shut" => player.drag(end, vec2(-1.4 * beat, 0.0)),
+            _ => {
+                // (0.8 is how hard a note is struck that doesn't say)
+                let was = player.page.score.bands[1].bodies.iter().find(|b| b.key == Some(69.0)).unwrap().vel;
+                let edge = pos2(r.center().x, r.top() + 2.0);
+                player.drag(edge, vec2(0.0, -0.5 * (1.0 - was) * player.view().note));
+            }
+        }
+        let text = file.text();
+        let line = text.lines().nth(4).unwrap();
+        let line = line.trim_end();
+        assert!(line.ends_with(then) || (name == "shut" && !line.contains("A4")), "{name}: {line}");
+    }
+}
+
+/// In a rest one pulls up a new note, as long as one pulls, and its copies with it.
+#[test]
+fn a_rest_gives_a_new_note() {
+    let file = File::new("new", SONG);
+    let mut player = Player::new(file.page());
+    let r = player.note(4.0, 60.0);
+    let (beat, up) = (player.view().zoom as f32, player.up(4.0));
+    // (the rest begins two beats later)
+    let at = pos2(r.left() + 2.1 * beat, r.center().y) + up;
+    player.take(at, vec2(0.9 * beat, 0.0));
+    let drag = player.page.drag.as_ref().unwrap();
+    let now = drag.now.as_ref().unwrap();
+    let new: Vec<_> = now.bodies.iter().filter(|b| b.key == Some(64.0) && b.beat % 4.0 == 2.0).collect();
+    assert_eq!(new.len(), 4);
+    assert_eq!(now.bodies[drag.body.unwrap()].beat, 6.0);
+    assert_eq!(player.page.finger().map(|f| f.1), Some(64));
+    player.button(at + vec2(0.9 * beat, 0.0), false);
+    assert_eq!(file.text(), SONG.replace("@0.5 R:2)", "@0.5 E4:1 R:1)"));
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file.text(), SONG);
+    // a click is not a note
+    player.drag(at, Vec2::ZERO);
+    assert_eq!(file.text(), SONG);
+}
+
+/// A band pulled up by its edge is a louder track, on its line in the text.
+#[test]
+fn a_bands_edge_is_its_level() {
+    let file = File::new("level", SONG);
+    let mut player = Player::new(file.page());
+    player.note(4.0, 60.0);
+    let (view, x) = (player.view(), player.view().x(4.6));
+    let (middle, half) = view.band(&player.page.score.bands[1], 1, 4.6);
+    player.drag(pos2(x, middle - half), vec2(0.0, -0.5 * half));
+    assert_eq!(file.text(), SONG.replace("track keys\n", "track keys gain=1.5\n"));
+    let (_, now) = player.view().band(&player.page.score.bands[1], 1, 4.6);
+    assert!((now / half - 1.5).abs() < 0.02, "{now} {half}");
+}
+
+/// A track whose beginning is out of sight keeps its name, a note has one only where
+/// there is room, and the upper edge belongs to the parts.
+#[test]
+fn names_have_their_places() {
+    let file = File::new("names", &SONG.replace("A4:1", "[A4 A#4]:1"));
+    let mut player = Player::new(file.page());
+    let r = player.note(4.0, 60.0);
+    assert!(player.find("C4").is_some());
+    let at = player.find("keys").expect("the track has lost its name");
+    assert!((0.0..40.0).contains(&at.x) && at.y < r.top(), "{at:?}, and C4 is at {r:?}");
+    let r = player.note(18.0, 69.0);
+    assert!(r.height() >= NAMED && player.find("A4").is_none() && player.find("A#4").is_none());
+    // (under the pointer a note lies in front)
+    player.frame(vec![Event::PointerMoved(r.center() + vec2(0.0, 0.3 * r.height()))]);
+    assert!(player.find("A4").is_some() && player.find("A#4").is_none());
+
+    // a snare that has gone under the names of the parts can't be taken there
+    player.note(4.0, 60.0);
+    player.page.top = 30.0;
+    let (view, band) = (player.view(), &player.page.score.bands[0]);
+    let snare = band.bodies.iter().find(|b| b.beat == 3.0).unwrap();
+    let at = view.around(band, 0, snare).center();
+    assert!((5.0..60.0).contains(&at.y), "{at:?}");
+    player.take(at, vec2(0.0, -20.0));
+    assert!(player.page.drag.is_none());
+}
+
+/// What can't be moved says why, beside the note, and nothing is written.
+#[test]
+fn what_cannot_be_moved_says_why_beside_it() {
+    let text = SONG.replace("(C4:1", "(440hz:1");
+    let file = File::new("why", &text);
+    let mut player = Player::new(file.page());
+    let r = player.note(0.0, 69.0);
+    let up = player.up(1.0);
+    player.drag(r.center(), up);
+    let why = player.find("This note is written in hertz").expect("it doesn't say why");
+    assert!((why.x - r.left()).abs() < 40.0 && (why.y - r.bottom()).abs() < 80.0, "{why:?} beside {r:?}");
+    assert_eq!(file.text(), text);
+    assert!(player.line().said().is_none());
+
+    // a drum lies as high as it does to be told from the others
+    let r = player.note(0.0, 36.0);
+    player.drag(r.center(), vec2(0.0, -30.0));
+    assert!(player.find("A drum hit or a slice has no pitch to move").is_some());
+    assert_eq!(file.text(), text);
+}
+
+/// Somebody else has written in the file while the hand was on a note: both are
+/// in the file, theirs glows, and the pull can still be taken back.
+#[test]
+fn two_can_write_in_one_song() {
+    let file = File::new("two", SONG);
+    let mut player = Player::new(file.page());
+    let at = player.note(18.0, 69.0).center();
+    let down = player.up(-2.0);
+    player.take(at, down);
+    let theirs = format!("# theirs\n{}", SONG.replace("(C4:1", "(C5:1"));
+    file.write(&theirs);
+    player.button(at + down, false);
+    let both = theirs.replace("A4:1 R:1", "G4:1 R:1");
+    assert_eq!(file.text(), both);
+    assert_eq!(player.line().said(), Some((both.clone(), None)));
+    let count = |player: &Player, yours: bool| player.page.glow.values().filter(|g| g.yours == yours).count();
+    assert_eq!((count(&player, false), count(&player, true)), (4, 1), "the four C5, and the G4");
+
+    // they write once more, in front of my note
+    let more = both.replace("(C5:1", "(B4:1");
+    file.write(&more);
+    player.look();
+    assert_eq!(player.page.hand.text, more);
+    assert_eq!(player.line().said(), Some((more.clone(), None)));
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file.text(), more.replace("G4:1 R:1", "A4:1 R:1"));
+
+    // a text that can't be read is neither shown nor written over
+    file.write("track keys\nH4");
+    player.look();
+    assert!(player.find("The file can't be read right now").is_some());
+    let at = player.note(18.0, 69.0).center();
+    let down = player.up(-1.0);
+    player.drag(at, down);
+    assert_eq!(file.text(), "track keys\nH4");
+}
+
+#[test]
+fn an_edit_is_carried_over_what_somebody_else_writes() {
+    let splice = |at: usize, old: &str, new: &str| Splice { at, old: old.into(), new: new.into() };
+    let old = "aa bb cc dd ee";
+    // made one after the other: cc to c, ee to eee; the text is then `old`
+    let edits = || vec![vec![splice(6, "cc", "c")], vec![splice(12, "ee", "eee")]];
+    for (new, kept) in [
+        ("aaaa bb cc dd ee", vec![vec![splice(8, "cc", "c")], vec![splice(14, "ee", "eee")]]),
+        ("aa bb cc dd ee ff", edits()),
+        ("aa bb cc d ee", vec![vec![splice(6, "cc", "c")], vec![splice(11, "ee", "eee")]]),
+        ("aa bb x dd ee", vec![vec![splice(11, "ee", "eee")]]),
+        ("aa bb cc dd ff", vec![]),
+    ] {
+        let mut edits = edits();
+        Gap::between(old, new).carry(&mut edits);
+        assert_eq!(edits, kept, "{new}");
+    }
+}
+
+/// Space plays from the bar the pointer is in, close up from the beat, with the
+/// text as it is, and stops it.
+#[test]
+fn space_plays_from_where_the_pointer_is_and_stops() {
+    let file = File::new("space", SONG);
+    let mut player = Player::new(file.page());
+    let from = |player: &Player, second: f64| {
+        let (text, from) = player.line().said().expect("nothing was said");
+        assert!((from.unwrap() - (second - BEFORE_BAR_S)).abs() < 1e-6, "{from:?}, not {second}");
+        text
+    };
+    // (the beat 13.4 is in the bar that begins on 12, at 120 bpm)
+    let whole = player.view();
+    assert!(whole.zoom < BEAT_SEEN, "{whole:?}");
+    player.frame(vec![Event::PointerMoved(pos2(whole.x(13.4), 300.0))]);
+    player.press(Modifiers::NONE, Key::Space);
+    assert_eq!(from(&player, 6.0), SONG);
+
+    // a note let go before that is heard goes there too
+    let at = player.note(18.0, 69.0).center();
+    let down = player.up(-2.0);
+    player.drag(at, down);
+    let text = SONG.replace("A4:1", "G4:1");
+    assert_eq!(from(&player, 6.0), text);
+    player.line().say_became(Ok(()));
+    player.page.booth.song_is_at(6.6);
+    player.frame(vec![]);
+
+    player.press(Modifiers::NONE, Key::Space);
+    assert_eq!(player.line().wished().map(|(_, from)| from), Some(None));
+    player.line().say_became(Ok(()));
+    player.frame(vec![]);
+    // stopped, a pull doesn't start it
+    let at = player.note(18.0, 67.0).center();
+    let up = player.up(2.0);
+    player.drag(at, up);
+    assert_eq!(file.text(), SONG);
+    assert_eq!(player.line().said(), None);
+
+    // close up, from the beat under the pointer
+    let at = pos2(player.view().x(17.3), 300.0);
+    player.frame(vec![Event::PointerMoved(at)]);
+    player.press(Modifiers::NONE, Key::Space);
+    from(&player, 8.5);
+}
+
+/// One note is a surface too, and beside it there is nothing to take.
+#[test]
+fn a_song_of_one_note_can_be_looked_at() {
+    let text = "track a\nC4\n";
+    let file = File::new("one", text);
+    let mut player = Player::new(file.page());
+    player.drag(pos2(300.0, 200.0), vec2(40.0, 40.0));
+    player.press(Modifiers::NONE, Key::Space);
+    assert_eq!(file.text(), text);
+    let r = player.note(0.0, 60.0);
+    let up = vec2(0.0, -player.view().semi_of(&player.page.score.bands[0]));
+    player.drag(r.center(), up);
+    assert_eq!(file.text(), "track a\nC#4\n");
+}
+
+/// Close up any note of any band can be brought to the middle, and from afar the
+/// song lies there itself.
+#[test]
+fn what_one_points_at_stays_under_the_pointer() {
+    let tracks: String = (0..7).map(|i| format!("track t{i} patch=init\n(C{i}:1 G{i}:1 R:2)x4\n")).collect();
+    let file = File::new("stays", &tracks);
+    let mut player = Player::new(file.page());
+    let whole = player.view();
+    for lane in 0..7 {
+        let band = &player.page.score.bands[lane];
+        let body = band.bodies[4].clone();
+        let at = whole.around(band, lane, &body).center();
+        player.frame(vec![Event::PointerMoved(at)]);
+        for _ in 0..8 {
+            player.frame(vec![Event::Zoom(1.5)]);
+        }
+        let near = player.view();
+        let now = near.around(&player.page.score.bands[lane], lane, &body);
+        assert!(near.z == 1.0 && now.contains(at), "lane {lane}: {at:?} is not in {now:?}");
+        for _ in 0..12 {
+            player.frame(vec![Event::Zoom(0.5)]);
+        }
+        assert_eq!(player.view().top, whole.top);
+    }
+}
