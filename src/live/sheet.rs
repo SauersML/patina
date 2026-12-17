@@ -112,11 +112,6 @@ fn texts(what: &str) -> Option<(u64, u64, u64)> {
     Some((number.parse().ok()?, text(stood)?, text(new)?))
 }
 
-/// The time in milliseconds.
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
-}
-
 /// What a file is called once it has given its place. (The number is the time, or one more
 /// than the last one's.)
 fn was(path: &Path, last: u64, stood: u64, new: u64) -> (u64, PathBuf) {
@@ -223,6 +218,11 @@ fn put_away(from: &Path, path: &Path) -> Result<PathBuf, String> {
             Err(e) => return Err(format!("{}: {e}", from.display())),
         }
     }
+}
+
+/// In milliseconds.
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
 
 /// Ask for a file, and again if that fails for an instant only (`BLINK`).
@@ -731,8 +731,8 @@ fn come(new: &Path, path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{change_places, clear_up, give_way, hash, now, patiently, place, put_away, take_place, Sheet};
-    use super::{BLINK, STAYS};
+    use super::{change_places, clear_up, give_way, hash, make_way, now, patiently, place, put_away};
+    use super::{take_place, Sheet, BLINK, STAYS};
     use crate::hand::Splice;
     use crate::live::house::House;
     use std::path::{Path, PathBuf};
@@ -1064,6 +1064,30 @@ mod tests {
             [&to, left].map(|file| std::fs::remove_file(file).unwrap());
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file of somebody's own gives way just as an editor puts a new one there. What that
+    /// one says is there afterwards, under one name or the other.
+    #[test]
+    fn what_comes_where_a_file_gives_way_stays() {
+        let dir = std::env::temp_dir().join(format!("patina-away-{}", std::process::id()));
+        for round in 0..300 {
+            std::fs::create_dir_all(&dir).unwrap();
+            let [path, new] = ["x.lark.song", "new"].map(|name| dir.join(name));
+            (std::fs::write(&path, "old").unwrap(), std::fs::write(&new, "new").unwrap());
+            let at_once = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    at_once.wait();
+                    patiently(|| std::fs::rename(&new, &path)).unwrap();
+                });
+                at_once.wait();
+                make_way(&path, "", |_| true).unwrap();
+            });
+            let left: Vec<_> = names(&dir).iter().map(|name| std::fs::read_to_string(dir.join(name)).unwrap()).collect();
+            assert!(left.iter().any(|text| text == "new"), "round {round}: {:?} {left:?}", names(&dir));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

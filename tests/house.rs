@@ -766,7 +766,7 @@ fn what_was_to_come_is_kept_if_somebody_was_quicker() {
             wait("word of it", || house.news(0).left.is_some_and(|said| said.ends_with("x.before.song")));
             assert_eq!(std::fs::read_to_string(file.0.join("x.before.song")).unwrap(), new);
         }
-        wait("the end of the old ones", || std::fs::read_dir(&file.0).unwrap().count() == 1 + usize::from(is_kept));
+        file.has_only(if is_kept { &["x.before.song", "x.song"] } else { &["x.song"] });
         assert_eq!((house.news(0).text.as_str(), file.text().as_str()), (song.as_str(), song.as_str()));
     }
 }
