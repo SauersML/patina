@@ -272,16 +272,11 @@ impl Song {
         if version == 0 || version > self.version() {
             return Err(Refused::NotThere);
         }
-        self.edit_in(version, &[], splices)
-    }
-
-    /// The same, by somebody who also knew these later edits.
-    fn edit_in(&mut self, version: usize, also: &[usize], splices: &[Splice]) -> Result<Option<usize>, Refused> {
         let then;
         let page = if version == self.version() {
             &self.page.1
         } else {
-            then = self.page_in(version, also);
+            then = self.page_in(version, &[]);
             &then
         };
         let text = page.text(&self.edits);
@@ -289,23 +284,8 @@ impl Song {
         if changes.is_empty() {
             return Ok(None);
         }
-        let mut brings = String::new();
-        let mut pieces = Vec::new();
-        for (range, new) in changes {
-            let part = |range: Range<usize>| page.standing(range).into_iter().map(|(_, chars)| chars);
-            let old = if range.is_empty() {
-                let left = text[..range.start].chars().next_back().map_or(0, char::len_utf8);
-                let right = text[range.start..].chars().next().map_or(0, char::len_utf8);
-                let at = range.start;
-                Old::Between(part(at - left..at).next(), part(at..at + right).next())
-            } else {
-                Old::These(part(range).collect())
-            };
-            let from = brings.len();
-            brings.push_str(&new);
-            pieces.push(Piece { old, new: from..brings.len() });
-        }
-        self.make(What::Pieces(pieces), brings).map(Some)
+        let (what, brings) = page.edit(&text, changes);
+        self.make(what, brings).map(Some)
     }
 
     /// Take back my own last change that still stands: an edit, or that I
@@ -404,6 +384,8 @@ impl Song {
                 at = if left.is_some() { at.end..at.end } else { at.start..at.start };
             }
             let new = brings[piece.new.clone()].to_string();
+            // (what is there already stays, and doesn't come twice)
+            at = self.says(&piece.old, &new).unwrap_or(at);
             splices.push(Splice { at: at.start, old: self.text[at].to_string(), new });
         }
         splices
@@ -436,8 +418,8 @@ impl Song {
     /// way, and with what it was changed to: an older copy doesn't take back
     /// what others have done meanwhile, and saved again as it was it changes
     /// nothing (None, though `unsaved` then has something to write). If it was set
-    /// aside, though, it is made `again`. Another song altogether replaces what is
-    /// there now.
+    /// aside, though, it is made `again`, and with something else in it, it is one new
+    /// change. Another song altogether replaces what is there now.
     pub fn outside(&mut self, file: &str) -> Result<Option<usize>, Refused> {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
@@ -470,12 +452,16 @@ impl Song {
         }
         let now = || ((self.version(), Vec::new()), self.text.clone());
         let ((version, mut also), old) = self.past.closest(file).unwrap_or_else(now);
-        let made = self.edit_in(version, &also, &[Splice { at: 0, old, new: file.to_string() }])?;
-        let made = match (made, also.last()) {
-            (None, Some(last)) if matches!(self.page.1.fate.get(*last), Some(Some(Fate::Aside(..)))) => {
-                self.again(*last).unwrap_or(None)
+        let is_aside = |edit: &usize| matches!(self.page.1.fate.get(*edit), Some(Some(Fate::Aside(..))));
+        let made = match also.last().copied().filter(is_aside) {
+            Some(aside) if old == file => self.again(aside).unwrap_or(None),
+            aside => {
+                // (nobody has that, so nothing can build on it)
+                if aside.is_some() {
+                    also.pop();
+                }
+                self.make_it_say(file, version, &also)?
             }
-            (made, _) => made,
         };
         if let Some(made) = made {
             also.push(made);
@@ -483,6 +469,37 @@ impl Song {
             self.past.add((version, also), file);
         }
         Ok(made)
+    }
+
+    /// All that this text changes in the page I had with these edits. What the song
+    /// says there already is no change: whoever wants it has it.
+    fn make_it_say(&mut self, file: &str, version: usize, also: &[usize]) -> Result<Option<usize>, Refused> {
+        let page = self.page_in(version, also);
+        let text = page.text(&self.edits);
+        let all = Splice { at: 0, old: text.clone(), new: file.to_string() };
+        let mut changes = words::changes(&text, &[all]).ok_or(Refused::NotThere)?;
+        changes.retain(|(range, new)| self.says(&page.old(&text, range.clone()), new).is_none());
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let (what, brings) = page.edit(&text, changes);
+        self.make(what, brings).map(Some)
+    }
+
+    /// Where the song says already what somebody wants instead of this, or in between.
+    fn says(&self, old: &Old, new: &str) -> Option<Range<usize>> {
+        let place = |chars: &[Chars]| self.page.1.place(chars);
+        let (left, right) = match old {
+            Old::These(chars) => return place(chars).filter(|at| self.text[at.clone()] == *new),
+            Old::Between(left, right) => (left, right),
+        };
+        let from = left.map_or(Some(0), |c| place(&[c]).map(|at| at.end))?;
+        let to = right.map_or(Some(self.text.len()), |c| place(&[c]).map(|at| at.start))?;
+        let there = self.text.get(from..to)?;
+        // (beside others a new line is only the same if it is a whole one)
+        let whole = |i: usize| new.ends_with('\n') && (i == 0 || there.as_bytes()[i - 1] == b'\n');
+        let (i, _) = there.match_indices(new).find(|(i, _)| there == new || whole(*i))?;
+        Some(from + i..from + i + new.len())
     }
 
     /// The versions that are quick to go back to.
