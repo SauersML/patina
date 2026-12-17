@@ -278,8 +278,8 @@ pub struct Page {
 }
 
 impl Page {
-    /// The surface for the song at `path`, which stands still (`Relay::stand`), with a
-    /// line to it.
+    /// The surface for the song at `path`, which was opened at rest (`watch::at_rest`),
+    /// with a line to it.
     pub fn open(path: &str, booth: Arc<Booth>, line: Line) -> Result<Page, String> {
         let path = PathBuf::from(path);
         if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("song")) {
