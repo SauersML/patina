@@ -625,6 +625,9 @@ struct Kept {
     told: bool,
 }
 
+/// How long a song that goes round does so after the last change to it.
+pub const GOES_ROUND_S: f64 = 3600.0;
+
 struct Watcher {
     path: String,
     patch: Option<String>,
@@ -851,7 +854,7 @@ impl Watcher {
             return Err(SOMETHING_ELSE.into()); // (the song may have been read for seconds)
         }
         if let Some(from) = from {
-            song.go_round(from);
+            song.go_round(from, from + GOES_ROUND_S);
         }
         let ends = end_seconds(&song);
         if from.is_some_and(|from| from >= ends) {
