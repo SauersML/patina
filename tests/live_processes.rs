@@ -22,6 +22,11 @@ use std::time::{Duration, Instant};
 
 const BASS: &str = "bpm 120\ntrack bass\nC4:1 D4\n";
 
+fn now() -> u128 {
+    let since = std::time::SystemTime::now().duration_since(std::time::SystemTime::UNIX_EPOCH);
+    since.unwrap().as_micros() / 100 % 100_000_000
+}
+
 fn number(variable: &str, or: usize) -> usize {
     std::env::var(variable).map_or(or, |n| n.parse().unwrap())
 }
@@ -144,6 +149,7 @@ struct Save {
     gone: Option<String>,
     new: Option<String>,
     at: Instant,
+    ms: u128,
     /// Its program was killed right after: perhaps nobody has heard it.
     late: bool,
 }
@@ -224,7 +230,7 @@ impl Table {
         let marks: Vec<usize> = (0..lines.len()).filter(|i| lines[*i].starts_with("# w")).collect();
         let new = format!("# w{:05}", self.saves.len());
         let who = self.people[i].name;
-        let mut save = Save { who, gone: None, new: Some(new.clone()), at: Instant::now(), late: false };
+        let mut save = Save { who, gone: None, new: Some(new.clone()), at: Instant::now(), ms: now(), late: false };
         if marks.len() > 6 && self.below(3) > 0 {
             let at = marks[self.below(marks.len())];
             save.gone = Some(lines[at].to_string());
@@ -288,6 +294,21 @@ impl Table {
             if !kept && !(save.late && left.contains(new)) {
                 let heard: Vec<_> = self.watcher.edits.values().filter(|line| line.contains(word)).collect();
                 lost.push(format!("{save:?}: {heard:#?}"));
+                if heard.is_empty() {
+                    let file = &self.people.iter().find(|p| p.name == save.who).map_or("x.first.song".into(), |p| {
+                        p.file.file_name().unwrap().to_string_lossy().to_string()
+                    });
+                    let all: Vec<String> =
+                        self.people.iter().filter_map(|p| Some(p.program.as_ref()?.said.lock().unwrap().clone())).collect();
+                    let near = |line: &&str| {
+                        let mut words = line.split(' ').skip(1);
+                        let ms: i128 = words.next().unwrap().parse().unwrap();
+                        words.next() == Some(file) && (-1500..3000).contains(&(ms - save.ms as i128))
+                    };
+                    let mut lines: Vec<&str> = all.iter().flat_map(|s| s.lines()).filter(|l| l.starts_with("~ ")).filter(near).collect();
+                    lines.sort();
+                    lost.push(format!("NEVER HEARD {} at {}\n{}", new, save.ms, lines.join("\n")));
+                }
             }
         }
         assert!(lost.is_empty(), "{} of {} saves are lost: {}", lost.len(), self.saves.len(), lost.join("\n"));

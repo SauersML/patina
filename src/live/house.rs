@@ -625,6 +625,7 @@ impl Host {
             self.tried = Instant::now();
             self.doubt = (is_text && text.is_err()).then(|| self.doubt.unwrap_or(self.tried));
             if self.is_in_doubt() {
+                super::sheet::trace(&self.song, &format!("DOUBT {before} {text:?}"), "");
                 // (what it names may be missing for an instant only)
                 if let Paper::Open(sheet) = &mut self.paper {
                     sheet.unread();
@@ -638,6 +639,7 @@ impl Host {
                 Err(why) => Some(why),
             };
             let is_told = was.is_some() && was == room.broken;
+            super::sheet::trace(&self.song, &format!("taken, before {before}, broken {:?}, stale {}, version {}", room.broken, room.stale, room.song.version()), room.song.text());
             self.inner.send(&mut room);
             drop(room);
             if !is_told {
