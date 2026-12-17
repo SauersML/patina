@@ -1,0 +1,60 @@
+name: band rehearsal
+
+# Made-up players rehearse band/PLAYERS.md: many bands in no time, then one in real
+# time through four `patina join`, and the takes as sound.
+on:
+  push:
+    branches: ["band/**"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rehearse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Many bands in no time
+        run: |
+          mkdir -p out/many && cd out/many
+          python3 ../../band/band.py rehearse 40 | tee ../many.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: false
+      - run: cargo build --release --bin patina
+      - name: One band in real time
+        run: |
+          P="$PWD/target/release/patina" B="$PWD/band/band.py"
+          mkdir -p out/live && cd out/live
+          python3 "$B" new
+          for n in keys bow wood low; do "$P" join band.song --as $n > join-$n.txt 2>&1 & done
+          sleep 3
+          for n in keys bow wood low; do python3 "$B" pretend $n 5 > said-$n.txt 2>&1 & players+=($!); done
+          for p in "${players[@]}"; do wait "$p"; done
+          python3 "$B" account band.song | tee -a "$GITHUB_STEP_SUMMARY"
+          cat band.song
+          kill -INT $(jobs -p) || true
+      - name: How it sounds, in numbers and as sound
+        run: |
+          P=target/release/patina
+          cp out/many/take0.song out/many/take1.song out/
+          cp out/live/band.song out/live.song
+          cp band/example.song out/
+          for s in example live take0 take1; do
+            echo "== $s" | tee -a out/listen.txt
+            $P listen out/$s.song 2>&1 | tee -a out/listen.txt
+            $P --play out/$s.song --render out/$s.wav --lufs -16 2>&1 | tee -a out/render.txt
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: band
+          path: out/

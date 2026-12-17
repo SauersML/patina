@@ -1,0 +1,532 @@
+#!/usr/bin/env python3
+"""A band: four players, three minutes, one song file (PLAYERS.md).
+
+    band.py new                     an empty band.song in this folder
+    band.py listen NAME             wait until it's your turn, then say what is heard
+    band.py play NAME "D3:1 C3"     play, then listen again
+    band.py play NAME ""            leave it to somebody else
+    band.py pretend NAME [SEED]     a made-up player, in real time
+    band.py rehearse [HOW MANY]     whole bands of made-up players, in no time
+
+Nothing is ever written into a bar that has begun, so the file at the end is the
+take. The clock starts with the first sentence. A player who has `patina join
+band.song --as NAME` running writes in band.NAME.song, and else in band.song.
+"""
+import fcntl, json, os, random, re, sys, time
+from types import SimpleNamespace as Thing
+
+BPM, BARS, ROUND, TIMES = 64, 48, 4, 4
+BEAT = 60 / BPM
+THINK, MARGIN = 30, 1.0             # seconds
+BACK, LAST = 45, 48                 # the first sentence comes back, and all finish it
+LAST_ASK = 37                       # no sentence begins later
+PLAYERS = {
+    "keys": ("a small felt piano", "strike it again in every bar, softly"),
+    "bow": ("a cello", "one long bow"),
+    "wood": ("tuned wooden bars", "quiet eighths under everybody else"),
+    "low": ("a deep bass", "one long note"),
+}
+HEAD = """\
+bpm 64
+meter 4/4
+tail 6
+set reverb_wet=0
+
+track keys piano=felt vel=0.5 reverb_send=0.25
+
+track bow cello vel=0.6 reverb_send=0.25
+
+track wood modal=bar vel=0.35 reverb_send=0.2
+
+track low patch=sunbass vel=0.7
+"""
+PITCH = r"[A-G][#b]?-?\d"
+TOKEN = re.compile(rf"(\[[^\]]*\]|{PITCH}(?:>{PITCH})?|R|\.)(?::(\d+\.?\d*|\.\d+))?(.*)$")
+
+
+# ---- the song as text
+
+def beat(bar):
+    return (bar - 1) * 4
+
+
+def bar_at(b):
+    return int(b // 4) + 1
+
+
+def events(body, at):
+    """[start, beats, note, the rest] of each note, and where they end."""
+    while "(" in body:
+        new = re.sub(r"\(([^()]*)\)x(\d+)", lambda m: " ".join([m[1]] * int(m[2])), body)
+        if new == body:
+            raise ValueError("a bracket is open")
+        body = new
+    out = []
+    for word in re.findall(r"\[[^\]]*\]\S*|\S+", body):
+        if word == "|":
+            continue
+        m = TOKEN.match(word)
+        if not m:
+            raise ValueError(f"{word} is no note. One looks like this: E5:0.5@0.4")
+        beats = float(m[2] or 1)
+        if m[1] not in ("R", "."):
+            out.append([at, beats, m[1], m[3]])
+        at += beats
+    return out, at
+
+
+def written(evs, at):
+    out = []
+    for start, beats, note, rest in evs:
+        if start > at:
+            out.append(f"R:{start - at:g}")
+        out.append(f"{note}:{beats:g}{rest}")
+        at = start + beats
+    return " ".join(out)
+
+
+def read(text):
+    """The lines of notes, each with its track, bar and what it's for."""
+    lines, track = [], None
+    for n, raw in enumerate(text.splitlines()):
+        if raw.startswith("track "):
+            track = raw.split()[1]
+        m = re.match(r">m(\d+)\s+([^#]*(?:#(?=\d)[^#]*)*?)\s+# (asks|again|last|for (\w+))\s*$", raw)
+        if m and track:
+            bar = int(m[1])
+            lines.append(Thing(n=n, who=track, bar=bar, body=m[2], tag=m[3], whom=m[4],
+                               events=events(m[2], beat(bar))[0]))
+    return sorted(lines, key=lambda l: (l.bar, l.n))
+
+
+def sentences(lines):
+    found = []
+    for l in (l for l in lines if l.tag == "asks"):
+        own = [s for s in found if s.who == l.who]
+        if own and own[-1].body == l.body and own[-1].rounds[-1] + ROUND == l.bar:
+            own[-1].rounds.append(l.bar)
+        else:
+            found.append(Thing(who=l.who, body=l.body, rounds=[l.bar], events=l.events, answer=None))
+    for l in (l for l in lines if l.whom):
+        for s in found:
+            if s.who == l.whom and s.rounds[0] < l.bar == s.rounds[-1] + 3:
+                s.answer = l
+    return found
+
+
+# ---- whose turn
+
+def gap_for(s, now, wait):
+    """The first empty bar of a sentence after so many seconds, not its very first."""
+    gaps = [r + 3 for r in s.rounds[1:]]
+    return next((g for g in gaps if beat(g) >= now + wait / BEAT), None)
+
+
+def start_for(now, wait):
+    bar = 1
+    while beat(bar) < now + wait / BEAT:
+        bar += ROUND
+    return bar
+
+
+def turn(name, lines, now, claims, passed):
+    """What this player is to do, or None. `claims`: what others are thinking about."""
+    if now is None:
+        return ["first"] if name == "keys" else None
+    said = sentences(lines)
+    going = [s for s in said if not s.answer and gap_for(s, now, MARGIN)]
+    last = {p: i - 9 for i, p in enumerate(["bow", "wood", "low", "keys"])}
+    for s in said:
+        last[s.who] = max(last[s.who], s.rounds[0])
+    for l in lines:
+        if l.whom:
+            last[l.who] = max(last[l.who], l.bar)
+    for p, bar in passed.items():
+        last[p] = max(last[p], bar)
+    line = sorted((p for p in PLAYERS if p not in claims), key=last.get)
+    taken = list(claims.values())
+    jobs = [["finish", s.who, s.rounds[0]] for s in going if gap_for(s, now, THINK)]
+    jobs = [j for j in jobs if j not in taken]
+    if len(going) + taken.count(["ask"]) < 2 and start_for(now, THINK) <= LAST_ASK:
+        jobs.append(["ask"])
+    asking = {s.who for s in going}
+    for j in jobs:
+        for p in line:
+            if p != j[1] if j[0] == "finish" else p not in asking:
+                if p == name:
+                    return j
+                line.remove(p)
+                break
+    done = any(l.who == name and l.tag == "last" for l in lines)
+    late = now >= beat(LAST_ASK) - THINK / BEAT
+    return ["last"] if late and not done and name in line and now < beat(LAST) - 2 else None
+
+
+def begin_on(name, lines):
+    """The note somebody gave this player, and who: or where the last sentence stops."""
+    said = sentences(lines)
+    own = [s for s in said if s.who == name and s.answer]
+    if own:
+        return own[-1].answer.events[-1][2], own[-1].answer.who, True
+    return (said[-1].events[-1][2], said[-1].who, False) if said else ("D4", None, False)
+
+
+# ---- playing
+
+def held(name, start, note, rest, until):
+    """A last note, held in this instrument's way."""
+    step = {"keys": 4, "wood": 0.5}.get(name)
+    if not step:
+        return [[start, until - start, note, rest]]
+    soft = {"keys": "@0.3", "wood": "@0.2"}[name]
+    first = min(4 - start % 4 if name == "keys" else step, until - start)
+    out, at = [[start, first, note, rest]], start + first
+    while at < until:
+        out.append([at, min(step, until - at), note, soft])
+        at += step
+    return out
+
+
+def holds_from(line):
+    """Where the last note of an ending begins, however often it is struck again."""
+    *before, (at, _, note, _) = line.events
+    for start, beats, other, _ in reversed(before):
+        if other != note or start + beats != at:
+            break
+        at = start
+    return at
+
+
+def cut(evs, at):
+    return [[s, min(b, at - s), *more] for s, b, *more in evs if s < at]
+
+
+def play(name, body, job, text, now):
+    """The new text, and what was done. ValueError: why not."""
+    rows, lines, said = text.splitlines(), read(text), sentences(read(text))
+    new, kind = [], job[0]
+    if kind == "finish":
+        s = next((s for s in said if [s.who, s.rounds[0]] == job[1:]), None)
+        gap = s and not s.answer and gap_for(s, now, MARGIN)
+        if not gap:
+            raise ValueError("too late, that sentence has gone")
+        at = beat(gap)
+        evs, end = events(body, at)
+        if not 1 <= len(evs) <= 4:
+            raise ValueError("an ending has one to three notes")
+        *way, (start, _, note, rest) = evs
+        if start >= at + 4:
+            raise ValueError("the last note has to begin inside the empty bar")
+        # (two endings in one bar are both held, until the next one)
+        later = [holds_from(l) for l in lines if l.whom and l.bar > gap]
+        until = min([start + 4 * ROUND * TIMES, beat(BACK)] + later)
+        for l in lines:
+            if l.who == s.who and l.tag == "asks" and l.bar > gap - 3 and l.body == s.body:
+                rows[l.n] = None
+            if l.whom and l.bar < gap and l.events[-1][0] + l.events[-1][1] > start:
+                rows[l.n] = f">m{l.bar} {written(cut(l.events, start), beat(l.bar))}  # {l.tag}"
+        new.append(f">m{gap} {written(way + held(name, start, note, rest, until), at)}  # for {s.who}")
+        did = f"heard in bar {gap}"
+    elif kind in ("ask", "first"):
+        bar = 1 if kind == "first" else start_for(now, MARGIN)
+        evs, end = events(body, 0)
+        if not evs or end > 12 or evs[-1][0] < 8:
+            raise ValueError("a sentence is three bars with notes, twelve beats, and the fourth stays empty")
+        if bar > LAST_ASK:
+            raise ValueError("too late for a new sentence")
+        body = " ".join(body.split())
+        new += [f">m{b} {body}  # asks" for b in range(bar, bar + ROUND * TIMES, ROUND) if b < BACK]
+        if kind == "first":
+            new.append(f">m{BACK} {body}  # again")
+        did = f"heard from bar {bar} on"
+    else:
+        evs, _ = events(body, beat(LAST))
+        if len(evs) != 1 or evs[0][0] != beat(LAST):
+            raise ValueError("one note, or one chord, on the first beat")
+        if now + MARGIN / BEAT > beat(LAST):
+            raise ValueError("too late")
+        new.append(f">m{LAST} {evs[0][2]}:4{evs[0][3]}  # last")
+        did = f"heard in bar {LAST}"
+    own = next(i for i, row in enumerate(rows) if row and row.split()[:2] == ["track", name])
+    while own + 1 < len(rows) and (rows[own + 1] is None or rows[own + 1].startswith(">m")):
+        own += 1
+    rows[own + 1:own + 1] = new
+    return "\n".join(row for row in rows if row is not None) + "\n", new, did
+
+
+# ---- what is heard
+
+def tell(name, job, lines, now):
+    """A page of words and notes: the last eight bars, and what is asked of you."""
+    me = lambda who: "you" if who == name else who
+    out = []
+    if now is None:
+        out.append("Nobody has played yet. The clock starts with your sentence.")
+    else:
+        sec = max(0, now * BEAT)
+        out.append(f"{int(sec // 60)}:{int(sec % 60):02}, bar {max(1, bar_at(now))} of {BARS}. You are {name}. You hear:")
+        for s in sentences(lines):
+            empty = sum(beat(r + 3) <= now for r in s.rounds)
+            if s.rounds[-1] + 3 < bar_at(now) - 8:
+                continue
+            what = "asks" if s.answer is None else "asked"
+            out.append(f"  {me(s.who)} {what} (bar {s.rounds[0]}, heard empty {empty} times):  {s.body}")
+            if s.answer:
+                a = s.answer
+                note = a.events[-1][2]
+                way = written([e for e in a.events if e[0] < beat(a.bar + 1)][:3], beat(a.bar))
+                still = a.events[-1][0] + a.events[-1][1] > now >= a.events[0][0]
+                out.append(f"    {me(a.who)} finished it in bar {a.bar}:  {way}" + (f"  and holds {note}" if still else ""))
+        b = re.search(r"B(b?)-?\d", " ".join(l.body for l in lines if l.tag != "again"))
+        out.append("B is still open." if not b else f"B is decided: {'B flat' if b[1] else 'B'}.")
+        ends = [f"{me(l.who)} {l.body}" for l in lines if l.tag == "last"]
+        if ends:
+            out.append("The last chord so far: " + ", ".join(ends))
+    if job[0] == "finish":
+        out.append(f"YOUR TURN: finish {job[1]}'s sentence, one to three notes. The last one stays.")
+    elif job[0] == "ask":
+        note, who, given = begin_on(name, lines)
+        why = f"{me(who)} gave it to you" if given else f"{me(who)} stops there"
+        out.append(f"YOUR TURN: ask. Three bars, begin on {re.sub(r'-?[0-9]', '', note)} ({why}).")
+    elif job[0] == "first":
+        out.append("YOUR TURN: the first sentence. Three bars. It comes back at the end, and all four finish it.")
+    else:
+        out.append("YOUR TURN: your one note for the last chord, bar 48. It finishes the very first sentence:  "
+                   + next(l.body for l in lines if l.tag == "again"))
+    return "\n".join(out)
+
+
+# ---- in real time
+
+class Folder:
+    """The song, the clock, and what each is thinking about."""
+
+    def __enter__(self):
+        self.lock = open("band.lock", "w")
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        try:
+            with open("band.json") as f:
+                self.all = json.load(f)
+        except FileNotFoundError:
+            self.all = {"start": None, "claims": {}, "passed": {}}
+        return self
+
+    def __exit__(self, *_):
+        with open("band.new", "w") as f:
+            json.dump(self.all, f)
+        os.replace("band.new", "band.json")
+        self.lock.close()
+
+    def now(self):
+        return self.all["start"] and (time.time() - self.all["start"]) / BEAT
+
+    @staticmethod
+    def path(name):
+        own = f"band.{name}.song"
+        return own if os.path.exists(own) else "band.song"
+
+
+def text_of(path):
+    with open(path) as f:
+        return f.read()
+
+
+def listen(name, wait=100):
+    """Until it's this player's turn: (job, what to say). (None, why) if not."""
+    since = time.time()
+    while time.time() - since < wait:
+        with Folder() as f:
+            now, claims = f.now(), f.all["claims"]
+            if now and now > beat(BARS + 1):
+                return None, "It's over. Thank you."
+            lines = read(text_of("band.song"))
+            job = claims.get(name) or turn(name, lines, now, claims, f.all["passed"])
+            if job:
+                claims[name] = job
+                return job, tell(name, job, lines, now)
+        time.sleep(1)
+    return None, "Not your turn yet. Listen again."
+
+
+def save(name, body):
+    """Play it, and see that everybody has it."""
+    with Folder() as f:
+        job = f.all["claims"].pop(name, None)
+        if not job:
+            return "It isn't your turn."
+        if not body.strip():
+            f.all["passed"][name] = bar_at(f.now() or 0)
+            return "You left it."
+        for _ in range(3):
+            path = f.path(name)
+            try:
+                text, new, did = play(name, body, job, text_of(path), f.now())
+            except ValueError as why:
+                if not str(why).startswith("too late"):
+                    f.all["claims"][name] = job
+                return f"Not played: {why}."
+            with open(f"band.{name}.new", "w") as out:
+                out.write(text)
+            os.replace(f"band.{name}.new", path)
+            if job[0] == "first":
+                f.all["start"] = time.time() + 3
+            since = time.time()
+            while time.time() - since < 2:
+                if all(line in text_of("band.song") for line in new):
+                    return f"Played, {did}."
+                time.sleep(0.1)
+        return "Not played: it never arrived in band.song. Is `patina join` running?"
+
+
+# ---- made-up players
+
+SCALE = ["D", "E", "F", "G", "A", "C"]
+STEP = dict(zip("CDEFGAB", (0, 2, 4, 5, 7, 9, 11)))
+REACH = {"keys": (60, 81), "bow": (41, 65), "wood": (69, 86), "low": (29, 48)}
+
+
+def midi(note):
+    m = re.search(r"([A-G])([#b]?)(-?\d)", note)
+    return 12 * (int(m[3]) + 1) + STEP[m[1]] + {"#": 1, "b": -1, "": 0}[m[2]]
+
+
+def steps(name):
+    """All notes of the scale that this player reaches, from low to high."""
+    low, high = REACH[name]
+    every = [f"{n}{o}" for o in range(0, 8) for n in "CDEFGA" if n in SCALE]
+    return [n for n in every if low <= midi(n) <= high]
+
+
+def into(name, note):
+    """The same note in this player's range, near its middle."""
+    mine = [n for n in steps(name) if midi(n) % 12 == midi(note) % 12]
+    middle = sum(REACH[name]) / 2
+    return min(mine or steps(name), key=lambda n: abs(midi(n) - middle))
+
+
+def make_up(name, job, lines, rng):
+    """Something to play: one start, three times, that reaches elsewhere each time."""
+    mine = steps(name)
+    if job[0] == "finish":
+        s = next(s for s in sentences(lines) if [s.who, s.rounds[0]] == job[1:])
+        first = [e for e in s.events if e[0] < s.events[0][0] // 4 * 4 + 4]
+        way = first[:-1][:2]
+        at = first[0][0] % 4
+        i = mine.index(into(name, (way or first)[0][2]))
+        goal = mine[max(0, min(len(mine) - 1, i + rng.choice([-1, -1, 1, 2, -2, -3])))]
+        return (f"R:{at:g} " if at else "") + " ".join([f"{mine[i]}:{e[1]:g}" for e in way] + [goal])
+    if job[0] == "last":
+        return into(name, {"low": "D2", "bow": "A3", "keys": "F4", "wood": "D5"}[name])
+    i = mine.index(into(name, begin_on(name, lines)[0]))
+    late, way = rng.choice([(0, [1]), (0, [1.5, 0.5]), (2, [0.5, 0.5]), (1, [1]), (0, [0.5, 0.5])])
+    out = []
+    for reach in rng.choice([(2, 3, 4), (1, 3, 2), (3, 2, 4), (-1, 1, 2), (2, -1, 3), (-1, -2, -3)]):
+        goal = mine[max(0, min(len(mine) - 1, i + reach))]
+        bar = [f"R:{late}"] * bool(late) + [f"{mine[i]}:{b:g}" for b in way] + [f"{goal}:{4 - late - sum(way):g}"]
+        out.append(" ".join(bar))
+    return " | ".join(out)
+
+
+def pretend(name, seed):
+    rng = random.Random(f"{seed} {name}")
+    while True:
+        job, said = listen(name)
+        print(said, flush=True)
+        if job:
+            time.sleep(0 if job[0] == "first" else rng.uniform(15, 40))
+            body = make_up(name, job, read(text_of("band.song")), rng)
+            print(f"> {body}\n{save(name, body)}", flush=True)
+        elif "over" in said:
+            return
+
+
+def rehearse(seed, slow=(15, 40)):
+    """A whole band without waiting. The text, and what went wrong."""
+    rng, text, now = random.Random(seed), HEAD, None
+    claims, passed, busy, late = {}, {}, {}, 0
+    while now is None or now < beat(BARS + 1):
+        for name in PLAYERS:
+            if name in claims and (now is None or now >= busy[name]):
+                job = claims.pop(name)
+                try:
+                    text, _, _ = play(name, make_up(name, job, read(text), rng), job, text, now)
+                except ValueError as why:
+                    if not str(why).startswith("too late"):
+                        raise
+                    late += 1
+                if job[0] == "first":
+                    now = -3 / BEAT
+            elif name not in claims:
+                job = turn(name, read(text), now, claims, passed)
+                if job:
+                    claims[name] = job
+                    tell(name, job, read(text), now)
+                    busy[name] = (now or 0) + rng.uniform(*slow) / BEAT
+        now = now if now is None else now + 0.25
+    return text, late
+
+
+def account(text):
+    """What can be counted in a take."""
+    lines = read(text)
+    said = sentences(lines)
+    done = [s for s in said if s.answer]
+    begins, given = 0, 0
+    for name in PLAYERS:
+        own = [s for s in said if s.who == name]
+        for a, b in zip(own, own[1:]):
+            if a.answer:
+                given += 1
+                begins += midi(a.answer.events[-1][2]) % 12 == midi(b.events[0][2]) % 12
+    full = {bar_at(b / 4) for l in lines for e in l.events for b in range(int(4 * e[0]), int(4 * (e[0] + e[1])))}
+    quiet = longest = 0
+    for bar in range(1, BARS + 1):
+        quiet = 0 if bar in full else quiet + 1
+        longest = max(longest, quiet)
+    changes = sorted([s.rounds[0] for s in said] + [s.answer.bar for s in done])
+    still = max(b - a for a, b in zip([1] + changes, changes + [BACK]))
+    rounds = sum(len(s.rounds) for s in done) / max(1, len(done))
+    return Thing(sentences=len(said), finished=len(done), rounds=rounds, begins=begins, given=given,
+                 silent=longest, still=still, last=sum(l.tag == "last" for l in lines),
+                 floors=len({s.answer.who for s in done}))
+
+
+def main():
+    what, *rest = sys.argv[1:] or [""]
+    if what == "new":
+        with open("band.song", "x") as f:
+            f.write(HEAD)
+    elif what == "listen" and rest:
+        print(listen(rest[0])[1])
+    elif what == "play" and len(rest) == 2:
+        done = save(*rest)
+        print(done)
+        if done.startswith(("Played", "You left")):
+            print(listen(rest[0])[1])
+    elif what == "pretend" and rest:
+        pretend(rest[0], rest[1] if len(rest) > 1 else "1")
+    elif what == "account" and rest:
+        print(vars(account(text_of(rest[0]))))
+    elif what == "rehearse":
+        many = int(rest[0]) if rest else 1
+        for how, slow in (("15 to 40 s", (15, 40)), ("8 to 20 s", (8, 20)), ("30 to 60 s", (30, 60))):
+            all_, late = [], 0
+            for seed in range(many):
+                text, missed = rehearse(seed, slow)
+                late += missed
+                all_.append(account(text))
+                if how.startswith("15"):
+                    with open(f"take{seed}.song", "w") as f:
+                        f.write(text)
+            mean = lambda key: sum(getattr(a, key) for a in all_) / many
+            print(f"thinking {how}: sentences {mean('sentences'):.1f}, finished {mean('finished'):.1f}, "
+                  f"after {mean('rounds'):.1f} times, begun on the given note {sum(a.begins for a in all_)} of "
+                  f"{sum(a.given for a in all_)}, who holds the floor {mean('floors'):.1f}, longest without anything "
+                  f"new {max(a.still for a in all_)} bars, longest silence {max(a.silent for a in all_)} bars, "
+                  f"last chord {mean('last'):.1f}, too late {late}")
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

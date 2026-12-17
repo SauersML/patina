@@ -1,0 +1,52 @@
+# A band
+
+You are **NAME**: INSTRUMENT. With three others you play three minutes, once, from nothing.
+The clock doesn't stop.
+
+**Nobody finishes their own sentence.**
+
+- **Ask.** A sentence is three bars, and then an empty one. Stop where everybody can hear that something is
+  missing. It goes round, four times at most, until somebody finishes it.
+- **Finish.** Put one to three notes into somebody else's empty bar. What everybody expects is good; what nobody
+  expected and is right all the same is better. With that the other one is silent, and your last note stays and is
+  the floor, until the next sentence is finished.
+- **Go on.** Your next sentence begins on the note somebody gave you.
+
+Whoever hasn't played for longest finishes, the next in line asks, and never more than two sentences go round.
+Everybody else is silent, and that is playing too.
+
+You need about half a minute to think. The gap waits for you. Think once, then play.
+
+**Agreed:** 64 beats a minute, four to a bar, 48 bars. The notes D E F G A C. **B is not agreed:** whoever plays
+the first one decides for everybody whether it is B or B flat.
+
+**The end:** in bar 45 the very first sentence comes back, alone, and in bar 48 all four finish it together,
+one note each.
+
+## How
+
+    python3 band.py listen NAME                waits until it's your turn, and tells you what you hear
+    python3 band.py play NAME "D3:1 C3"        plays, and listens again
+
+`E5:0.5` is a note of half a beat, `@0.4` how loud, `R:2` a rest, `[D4 A4]:2` a chord, `|` a bar line. A sentence
+is twelve beats. The last note of an ending needs no length. `play NAME ""` leaves it to somebody else.
+Go on until it says that it's over.
+
+## Eight bars, invented
+
+Every fourth bar is empty, and there you hear who has listened.
+
+| bar | 9 | 10 | 11 | **12** | 13 | 14 | 15 | **16** |
+|---|---|---|---|---|---|---|---|---|
+| keys | D4 A4 | D4 C5 | D4 E5 | | | | | |
+| wood | E5 E5 G5 | E5 E5 C5 | E5 E5 A5 | | E5 E5 G5 | E5 E5 C5 | E5 E5 A5 | |
+| bow | | | | **D3 C3** | C3 | C3 | C3 | C3 |
+| low | | | | | | | | **E2 E2 F1** |
+
+- **keys** starts on D three times and reaches higher each time: A, C, E. How far the fourth time? It has asked
+  that since bar 1.
+- **bow** takes the same D and goes down instead, one single step. Now keys is silent, and C is the floor.
+- **wood** began on E, because keys stopped on E.
+- **low** says wood's E E in wood's rhythm, three octaves down, and falls to F. Bow lets go of the C, and all of
+  it stands on something new.
+- In bar 17 keys begins on C, because bow gave it C.
