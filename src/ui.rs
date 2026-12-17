@@ -4,7 +4,6 @@ use eframe::egui::{
     Sense, Shape, Stroke, Vec2,
 };
 use parking_lot::Mutex;
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -1134,47 +1133,47 @@ impl SynthUI {
         }
     }
 
-    /// Every patch for the shelf: its name, its text and its family. The
-    /// factory's, the player's own, and what somebody changed and left.
-    fn patches(&self) -> Vec<(Cow<'_, str>, &str, &'static str)> {
-        let factory = crate::patch::FACTORY.iter();
-        let factory = factory.chain(crate::patch::blocks());
-        let factory = factory.map(|&(name, text)| (Cow::Borrowed(name), text, "sounds"));
+    /// Every sound for the shelf, with its text. The built-in ones, the
+    /// player's own, and what somebody changed and left.
+    fn patches(&self) -> Vec<(shelf::Sound<'_>, &str)> {
+        let sound = |name, family, about| shelf::Sound {
+            name,
+            family,
+            about,
+        };
+        let built_in = crate::patches::menu().iter();
+        let built_in = built_in.map(|entry| {
+            let sound = sound((&entry.name).into(), entry.family, &entry.says);
+            (sound, entry.text)
+        });
         let saved = self.saved.iter();
-        let saved = saved.map(|(name, text)| (Cow::Borrowed(&name[..]), &text[..], "yours"));
-        let mut all: Vec<(Cow<str>, &str, &'static str)> = factory.chain(saved).collect();
+        let saved = saved.map(|(name, text)| (sound(name.into(), "yours", ""), &text[..]));
+        let mut all: Vec<_> = built_in.chain(saved).collect();
         for (began, text) in &self.kept {
-            let at = all.iter().rposition(|(name, ..)| name == began);
-            let family = at.map_or("yours", |at| all[at].2);
+            let at = all.iter().rposition(|(sound, _)| sound.name == *began);
+            let family = at.map_or("yours", |at| all[at].0.family);
             let place = at.map_or(all.len(), |at| at + 1);
-            all.insert(place, (shelf::yours(began).into(), &text[..], family));
+            let left = sound(shelf::yours(began).into(), family, "As you left it.");
+            all.insert(place, (left, &text[..]));
         }
         all
     }
 
     fn draw_patches(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let all = self.patches();
-        let about = "";
-        let sounds: Vec<shelf::Sound> = all
+        let (sounds, texts): (Vec<_>, Vec<_>) = self.patches().into_iter().unzip();
+        let chosen = sounds
             .iter()
-            .map(|(name, _, family)| shelf::Sound {
-                name,
-                family,
-                about,
-            })
-            .collect();
-        let chosen = all
-            .iter()
-            .position(|(name, text, _)| match &self.coming {
-                Some(c) => c.name == *name && c.text == *text,
-                None => self.is_chosen(name, text),
+            .zip(&texts)
+            .position(|(sound, text)| match &self.coming {
+                Some(c) => c.name == sound.name && c.text == *text,
+                None => self.is_chosen(&sound.name, text),
             });
         let coming = self.coming.as_ref().map(|c| &c.name[..]);
         let name = coming.or(self.patch.as_ref().map(|patch| &patch.name[..]));
         let changed = coming.is_none() && name.is_some() && !self.patch_untouched();
         let touched = shelf::row(ui, rect, &sounds, chosen, name, changed);
-        let pick = touched.picked.map(|i| &all[i]);
-        let pick = pick.map(|(name, text, _)| (name.to_string(), text.to_string()));
+        let pick = touched.picked;
+        let pick = pick.map(|i| (sounds[i].name.to_string(), texts[i].to_string()));
         if touched.used {
             self.saved = crate::patch::saved_patches(&crate::patch::dir());
         }
@@ -2516,8 +2515,9 @@ mod tests {
         ui.select_patch(next, next_text);
 
         let all = ui.patches();
-        let at = all.iter().position(|(name, ..)| *name == next).unwrap();
-        let (before, its_text) = (all[at - 1].0.to_string(), all[at - 1].1.to_string());
+        let at = all.iter().position(|(sound, _)| sound.name == next);
+        let (before, its_text) = &all[at.unwrap() - 1];
+        let (before, its_text) = (before.name.to_string(), its_text.to_string());
         assert_eq!(before, format!("your {name}"));
         ui.select_patch(&before, &its_text);
         assert_eq!(vm.lock().params.cutoff, 432.0);
@@ -2525,6 +2525,41 @@ mod tests {
         // Left as it is, it stays, and there is only one of it
         ui.select_patch(next, next_text);
         assert_eq!(ui.patches().len(), crate::patch::FACTORY.len() + crate::patch::blocks().count() + 1);
+    }
+
+    /// The sheet in the smallest window: the built-in sounds by family, and the
+    /// sentence about each has room.
+    #[test]
+    fn the_shelf_says_what_a_sound_is() {
+        // Where the sheet says it, and on how many lines. The sheet is painted
+        // over the rest of the window: the last one is its own.
+        let on_sheet = |shapes: &[egui::epaint::ClippedShape], words: &str| {
+            shapes.iter().rev().find_map(|s| match &s.shape {
+                Shape::Text(text) if text.galley.text() == words => {
+                    let at = s.shape.visual_bounding_rect().center();
+                    Some((at, text.galley.rows.len()))
+                }
+                _ => None,
+            })
+        };
+        let mut hand = Hand::new();
+        let playing = hand.ui.patch.as_ref().map(|patch| patch.name.clone());
+        hand.click_on(&playing.expect("a sound that plays"));
+        hand.frame(vec![]);
+        let sheet = hand.frame(vec![]).shapes;
+        for family in ["Bass", "Lead", "Pad", "Drum", "Morph"] {
+            assert!(on_sheet(&sheet, family).is_some(), "no `{family}`");
+        }
+        for sound in crate::patches::menu() {
+            let (name, says) = (&sound.name, &sound.says);
+            assert_eq!(sound.family.is_empty(), name == "Init", "{name}");
+            let place = on_sheet(&sheet, name);
+            let (at, _) = place.unwrap_or_else(|| panic!("no `{name}`"));
+            hand.frame(vec![egui::Event::PointerMoved(at)]);
+            let shapes = hand.frame(vec![]).shapes;
+            let lines = on_sheet(&shapes, says).map(|(_, lines)| lines);
+            assert!(matches!(lines, Some(1 | 2)), "{name}: `{says}`, lines: {lines:?}");
+        }
     }
 
     #[test]

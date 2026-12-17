@@ -13,9 +13,10 @@
 // The engine reads none of this. `play` is written in the song language and
 // is all it takes to make a song: `patina patches tin-bell --song` prints it.
 
-use crate::patch::{before_the_block, BUILT_IN, FACTORY};
+use crate::patch::{before_the_block, blocks, BUILT_IN, FACTORY};
 use crate::render::{render_with, RenderOptions};
 use crate::song::{note_from_text, params_from_patch, parse_song_text, patch_lines, Param, PARAM_DEFS};
+use std::sync::OnceLock;
 
 pub const USAGE: &str = "\
 patina patches                          every patch, by family
@@ -77,9 +78,9 @@ pub fn card<'a>(name: &'a str, text: &'a str) -> Option<Card<'a>> {
     Some(card)
 }
 
-/// The families, in the order the list and the page show them.
+/// The families, in the order the list, the page and the shelf show them.
 /// A "morph" is one sound that turns into another: the synth blocks.
-const FAMILIES: [&str; 12] =
+pub const FAMILIES: [&str; 12] =
     ["bass", "lead", "pluck", "bell", "pad", "strings", "keys", "brass", "drum", "riser", "texture", "morph"];
 
 /// The library: every patch with a phrase, by family. Within one it keeps the
@@ -90,6 +91,38 @@ pub fn library() -> impl Iterator<Item = (Card<'static>, &'static str)> {
     all.retain(|(c, _)| c.play.is_some());
     all.sort_by_key(|(c, _)| FAMILIES.iter().position(|f| *f == c.tags[0]));
     all.into_iter()
+}
+
+/// A built-in sound as the shelf shows it.
+pub struct Entry {
+    /// With a capital. (A song writes a synth block small: `synth=hull`.)
+    pub name: String,
+    /// Init has none and stands alone.
+    pub family: &'static str,
+    /// A sentence.
+    pub says: String,
+    pub text: &'static str,
+}
+
+/// The built-in sounds for the shelf: the bank, place by place, and the synth
+/// blocks. Read once.
+pub fn menu() -> &'static [Entry] {
+    static MENU: OnceLock<Vec<Entry>> = OnceLock::new();
+    MENU.get_or_init(|| {
+        let entry = |&(name, text): &(&'static str, &'static str)| {
+            let card = card(name, text).unwrap_or_default();
+            let family = card.tags.first().copied().filter(|&family| family != "start");
+            let says = capital(opening(&card.about)) + ".";
+            Entry { name: capital(name), family: family.unwrap_or(""), says, text }
+        };
+        FACTORY.iter().chain(blocks()).map(entry).collect()
+    })
+}
+
+fn capital(words: &str) -> String {
+    let mut words = words.chars();
+    let first = words.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(words).collect()
 }
 
 /// A patch's text by the name songs use.
