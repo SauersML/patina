@@ -290,6 +290,17 @@ mod tests {
         assert!(play(SONG, Some(SONG), 5.0).0 == plain, "the same text");
     }
 
+    /// Two people may have called their tracks the same: neither is struck again when
+    /// something else changes.
+    #[test]
+    fn two_tracks_of_one_name_go_on() {
+        let old = SONG.replace("track line", "track pad gain=0.3\nG3:16\ntrack line");
+        let new = old.replace("(A4:1)x16", "(A4:1)x8 (E5:1)x8");
+        let (plain, turned) = (play(&old, None, 5.0).0, play(&old, Some(&new), 5.0).0);
+        let changed = plain.iter().zip(&turned).position(|(a, b)| a != b).expect("the new notes are heard");
+        assert!((4.0..4.01).contains(&(changed as f64 / RATE)), "at {} s", changed as f64 / RATE);
+    }
+
     /// A held note that is gone ends, a new one begins, and one that only lasts
     /// longer is not struck again.
     #[test]

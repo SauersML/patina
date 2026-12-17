@@ -78,9 +78,10 @@ pub(super) fn settle(old: &Song, new: &mut Song) -> Option<Numbers> {
     }
     let mut of = HashMap::new();
     for (name, channel) in &new.tracks {
-        let was = old.tracks.iter().find(|t| t.0 == *name).map(|t| t.1);
-        if let Some(was) = was.filter(|&was| kind(was) == kind(*channel) && !of.values().any(|c| *c == was)) {
-            of.entry(*channel).or_insert(was);
+        // (two tracks may have the same name)
+        let free = |was: u16| kind(was) == kind(*channel) && !of.values().any(|c| *c == was);
+        if let Some(was) = old.tracks.iter().find(|t| t.0 == *name && free(t.1)) {
+            of.entry(*channel).or_insert(was.1);
         }
     }
     let (before, after) = (About::of(old), About::of(new));
