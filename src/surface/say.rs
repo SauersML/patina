@@ -9,7 +9,8 @@
 //                        holds the part, or lets go
 //   a click on a flag    to say it in other words. With none left it is gone
 //   Backspace            on a flag takes it away. Where somebody has done a wish it
-//                        throws that back: the old notes return, and so does the wish
+//                        throws that back: the old notes return, and so does the wish. On
+//                        the words that something stays it brings what was there before
 //
 // While words are being typed every key is theirs, Space and Enter too, and the rest
 // of the surface doesn't hear of it. They never begin with those two, so without words
@@ -406,10 +407,12 @@ impl Page {
         }
     }
 
-    /// Backspace: a flag goes, or what was done for one.
+    /// Backspace: a flag goes, or what was done for one, or what a save didn't know.
     fn throw_back_there(&mut self, view: &View) {
         let Some(at) = self.pointed else { return };
-        if let Some(k) = self.saying.at(at) {
+        if let Some(edits) = self.others.stays_at(at) {
+            self.errand(Errand::PutBack(edits), None);
+        } else if let Some(k) = self.saying.at(at) {
             if let Some(splice) = wish::unsay(&self.hand.text, &self.saying.flags[k].wish) {
                 self.change(vec![splice]);
             }
@@ -428,6 +431,9 @@ impl Page {
             let on_it = its.is_none() || band.map(|band| &band.name) == its.as_ref();
             answer.stands && on_it && span.0 <= beat && beat < span.1
         };
+        if self.others.stays_at(at).is_some() {
+            return None;
+        }
         let k = self.saying.answers.iter().rposition(here)?;
         // (one sign at a time, and a key does only what is written there)
         let flag = &self.saying.answers[k].flag;

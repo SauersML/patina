@@ -7,7 +7,7 @@
 use super::band::Score;
 use super::{notes_of, same_tracks, sign, Glow, Sign};
 use crate::hand::{Edit, Hand, Splice};
-use crate::live::{Aside, Change, Kept};
+use crate::live::{Aside, Change, Kept, Stays};
 use crate::song::places::Step;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
@@ -34,6 +34,8 @@ pub(super) enum Errand {
     /// Take back what somebody did, and once more what was set aside.
     TakeBack(usize),
     Again(usize),
+    /// Bring back what was there before these, if nobody has changed it since.
+    PutBack(Vec<usize>),
 }
 
 /// What came of an errand.
@@ -46,6 +48,9 @@ pub(super) struct Came {
     /// What was done, and where that is in the text.
     pub changes: Vec<Change>,
     pub aside: Vec<Aside>,
+    /// What stands though the last save in the file still had what was there before. None:
+    /// that can't be said for this version. And whether that save is a new one.
+    pub missed: Option<(bool, Vec<Stays>)>,
     pub here: Vec<String>,
     /// Why there is a later version that can't be read, or what else is wrong with the
     /// song; and if two changes don't go together, the last of them.
@@ -71,6 +76,7 @@ impl Came {
             fresh: Vec::new(),
             changes: Vec::new(),
             aside: Vec::new(),
+            missed: None,
             here: Vec::new(),
             broken: None,
             torn: None,

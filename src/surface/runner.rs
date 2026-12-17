@@ -10,7 +10,7 @@ use super::errand::{fresh, Came, Errand, Version};
 use super::others::named;
 use super::sentence;
 use crate::hand::{put, Also, Edit, Hand, Moved, Splice};
-use crate::live::house::House;
+use crate::live::house::{House, Save};
 use crate::live::{Aside, Refused};
 use eframe::egui;
 use parking_lot::Mutex;
@@ -68,7 +68,8 @@ impl Runner {
             }
         });
         let (me, looked) = (house.name(), now.number);
-        let mut legs = Legs { house: house.clone(), now, aside: Vec::new(), undone: Vec::new(), holds: Arc::clone(&holds) };
+        let (_, save, _) = house.stays();
+        let mut legs = Legs { house: house.clone(), now, save, aside: Vec::new(), undone: Vec::new(), holds: Arc::clone(&holds) };
         let bell = Arc::clone(&window);
         let thread = std::thread::spawn(move || {
             // (until the page is gone)
@@ -158,6 +159,8 @@ impl Drop for Runner {
 struct Legs {
     house: House,
     now: Version,
+    /// The last save that was heard of.
+    save: Save,
     /// What was set aside in that version.
     aside: Vec<Aside>,
     /// What `Undo` has done, to be taken back by `Redo`.
@@ -192,6 +195,15 @@ impl Legs {
             }),
             Errand::TakeBack(edit) => Some(self.house.take_back(edit).map(|_| None).map_err(why)),
             Errand::Again(edit) => Some(self.house.again(edit).map(|_| None).map_err(why)),
+            Errand::PutBack(edits) => Some(match self.house.put_back(&edits) {
+                Ok(_) => {
+                    self.undone.clear();
+                    Ok(None)
+                }
+                // (somebody was faster, and what is newer stays)
+                Err(Refused::Nothing) => Ok(None),
+                Err(refused) => Err(why(refused)),
+            }),
         };
         Came { said, landed, stays, ..self.look(read) }
     }
@@ -254,6 +266,12 @@ impl Legs {
                     self.now.hand = hand;
                 }
                 self.aside = news.aside;
+                let (version, save, missed) = self.house.stays();
+                // (if something has come in between, it is looked at again)
+                if version == news.version {
+                    came.missed = Some((save != self.save, missed));
+                    self.save = save;
+                }
                 (came.now, came.changes) = (self.now.clone(), news.changes);
             }
             // Each of two changes fits, but nobody can read them together. What was there
