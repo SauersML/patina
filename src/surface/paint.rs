@@ -249,33 +249,34 @@ impl View {
         let body = |run: f32| last + (r - last) * (1.0 - (run / wide).clamp(0.0, 1.0)).powf(1.6);
         let round = last.min(0.5 * wide);
         let slow = self.x(score.time.beat(struck + band.envelope.attack)) - x;
-        let front = if slow < r {
+        let (front, high) = if slow < r {
             let front = r.min(0.5 * wide);
             for i in 0..=fine {
                 let (sin, cos) = (FRAC_PI_2 * i as f32 / fine as f32).sin_cos();
                 let run = front * (1.0 - cos);
                 add(run, sin * body(run), 1.0);
             }
-            front
+            (front, body(front))
         } else {
-            let front = slow.min(wide - round);
+            let (front, mut high) = (slow.min(wide - round), 0.0);
             for i in 0..=8 {
                 let run = front * i as f32 / 8.0;
                 let secs = band.envelope.attack * (run / slow) as f64;
                 let level = band.envelope.level(secs, f64::INFINITY) as f32;
-                add(run, level * body(run), level.powf(1.3));
+                high = level * body(run);
+                add(run, high, level.powf(1.3));
             }
-            front
+            (front, high)
         };
-        // (between its ends a row every four points is enough, and in a short note one end
-        // begins where the other stops)
+        // (between its ends a row every four points is enough. In a short note one end begins
+        // where the other stops, and with a step if that has another height)
         let room = wide - round - front;
         let between = if r - last > 0.5 { (room / 4.0).ceil().clamp(0.0, 3.0) as usize } else { 0 };
         for i in 1..=between {
             let run = lerp(front, wide - round, i as f32 / (between + 1) as f32);
             add(run, body(run), 1.0);
         }
-        for i in usize::from(room < 0.1)..=fine {
+        for i in usize::from(room < 0.1 && (high - last).abs() < 0.1)..=fine {
             let (sin, cos) = (FRAC_PI_2 * i as f32 / fine as f32).sin_cos();
             add(wide - round * (1.0 - sin), last * cos, 1.0);
         }

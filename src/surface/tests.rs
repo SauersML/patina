@@ -1148,7 +1148,8 @@ fn a_picture_that_stays_is_as_if_painted_anew() {
 }
 
 /// A note has no two rows in one place, however short it is and from however far: the light
-/// around it had a spike there, and the card got corners for nothing.
+/// around it had a spike there, and the card got corners for nothing. Only where one that ends
+/// on its way up has a step, there are the two ends of that.
 #[test]
 fn no_two_rows_of_a_note_lie_in_one_place() {
     let file = File::new("rows", "bpm 120\ntrack keys\nC4:0.125 D4:0.25 E4:0.5 F4:1 G4:2 A4:4 B4:8\n");
@@ -1161,7 +1162,9 @@ fn no_two_rows_of_a_note_lie_in_one_place() {
         let view = View::new(SCREEN, extent, closer, 1.0);
         for b in &band.bodies {
             let rows = view.form(band, 0, b, score).rows;
-            assert!(rows.windows(2).all(|two| two[1][0] - two[0][0] > 0.01), "{part}: {rows:?}");
+            let apart = |a: &[f32; 3], b: &[f32; 3]| b[0] - a[0] > 0.01;
+            assert!(rows.windows(2).all(|two| apart(&two[0], &two[1]) || (two[1][1] - two[0][1]).abs() > 0.09), "{part}: {rows:?}");
+            assert!(rows.windows(3).all(|three| apart(&three[0], &three[2])), "{part}: {rows:?}");
         }
     }
 }
