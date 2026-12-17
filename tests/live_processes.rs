@@ -79,7 +79,7 @@ impl Program {
             .spawn()
             .unwrap();
         let said = Arc::new(Mutex::new(String::new()));
-        let mut keep = |from: Box<dyn Read + Send>| {
+        let keep = |from: Box<dyn Read + Send>| {
             let said = Arc::clone(&said);
             std::thread::spawn(move || {
                 for line in BufReader::new(from).lines().map_while(Result::ok) {
