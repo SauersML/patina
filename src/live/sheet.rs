@@ -127,13 +127,12 @@ fn was(path: &Path, last: u64, stood: u64, new: u64) -> (u64, PathBuf) {
 /// One's own file is there already, so whoever had it was killed, and may not have come to
 /// all that was saved there. It gives its place to one with this text, and `look` reads it
 /// then like any other. What had been read there is a text that the song `remembers`, or
-/// else the one that came there last. If it had been quiet nothing says which that was, but
-/// perhaps the song knows what they had `read`. If nobody can tell, it's set aside.
+/// else the one that came there last. If it had been quiet nothing says which that was, and
+/// the song has to find out (`read_by`).
 pub(super) fn make_way(
     path: &Path,
     text: &str,
     remembers: impl Fn(u64) -> bool,
-    read: impl Fn(&str) -> Option<u64>,
 ) -> io::Result<()> {
     let says = patiently(|| std::fs::read(path))?;
     let is = hash(&says);
@@ -150,7 +149,7 @@ pub(super) fn make_way(
         // name. So this was made from the one that stood here)
         Some((stood, new, was)) if was == new || waiting(path).iter().any(|text| hash(text) == new) => stood,
         Some((_, new, _)) => new,
-        None => std::str::from_utf8(&says).ok().and_then(read).unwrap_or(0),
+        None => 0,
     };
     patiently(|| std::fs::rename(path, was(path, number, stood, hash(text.as_bytes())).1))
 }
@@ -1002,7 +1001,7 @@ mod tests {
         assert_eq!(names(&dir), left);
         assert!(clear().is_empty());
         let moth = dir.join("x.moth.song");
-        make_way(&moth, "bpm 121\n", remembers, |_| None).unwrap();
+        make_way(&moth, "bpm 121\n", remembers).unwrap();
         let last = super::were(&moth).pop().unwrap();
         assert_eq!((last.1, last.2, std::fs::read_to_string(last.3).unwrap()), (had, new, "bpm 55\n".to_string()));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1360,7 +1359,7 @@ mod tests {
                     patiently(|| std::fs::rename(&new, &path)).unwrap();
                 });
                 at_once.wait();
-                make_way(&path, "", |_| true, |_| None).unwrap();
+                make_way(&path, "", |_| true).unwrap();
             });
             let left: Vec<_> = names(&dir).iter().map(|name| std::fs::read_to_string(dir.join(name)).unwrap()).collect();
             assert!(left.iter().any(|text| text == "new"), "round {round}: {:?} {left:?}", names(&dir));

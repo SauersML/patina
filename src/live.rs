@@ -56,7 +56,7 @@ pub use lines::hash;
 
 use crate::hand::Splice;
 use page::{said, Chars, Edit, Fate, Old, Page, Piece, What, Why};
-use past::{Knew, Past};
+use past::{knows, without, Knew, Past};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
@@ -628,20 +628,86 @@ impl Song {
         Ok(Some(made))
     }
 
-    /// Somebody called this has written `file` from a text that nobody knows any more. They
-    /// had read all that was there when they last changed something, so it's the closest of
-    /// those that came since, and the oldest if several are as close: from one that is too old
-    /// they only seem to bring what the song has already, but from one that is too new they
-    /// would take something back. This gives its hash. None: they have changed nothing lately.
-    pub fn read_by(&self, name: &str, file: &str) -> Option<u64> {
-        let lately = self.lately();
-        let first = lately.clone().rev().find(|version| called(self.who(version - 1)) == name)?;
-        let mut past = Past::default();
-        // (of those that are as close it takes the last)
-        for version in (first..=*lately.end()).rev() {
-            past.add((version, Vec::new()), &self.page_in(version, &[]).text(&self.edits));
+    /// Somebody called this has written `file`, and nobody knows any more from which text, for
+    /// their program was killed. It may be one that the song never said: an edit can come to
+    /// somebody later than others that are behind it in everyone's order. So this looks for
+    /// how many edits of each maker the file shows, and gives the `hash` of the text with just
+    /// these, for `outside_before`.
+    ///
+    /// What the file shows as well without an edit counts as unread: from a text that is too
+    /// old they only seem to bring what the song has already, but from one that is too new
+    /// they would take something back. (Whoever took out somebody else's line just before the
+    /// end has to do it again.) But they had read what they have changed themselves, and what
+    /// that rests on.
+    ///
+    /// None: nobody can tell. They have changed nothing lately and the file says something
+    /// new, or it may be older than what this goes back to.
+    pub fn read_by(&mut self, name: &str, file: &str) -> Option<u64> {
+        if self.edits.is_empty() {
+            return None;
         }
-        past.closest(file).map(|(_, text)| hash(text.as_bytes()))
+        let (early, lately) = self.order.split_at(self.order.len().saturating_sub(4 * LATELY).max(1));
+        let mut begin = Page::default();
+        early.iter().for_each(|i| begin.apply(*i, &self.edits));
+        let text = |knew: &Knew| {
+            let mut page = begin.clone();
+            lately.iter().filter(|i| knows(knew, **i)).for_each(|i| page.apply(*i, &self.edits));
+            page.text(&self.edits)
+        };
+        let mut read = vec![false; self.edits.len()];
+        for (i, edit) in self.edits.iter().enumerate().rev() {
+            // (what I have made of another file of theirs may be newer than this one)
+            read[i] |= called(&edit.who) == name && edit.who != self.me;
+            if read[i] {
+                let before = self.makers[&edit.who][..edit.n - 1].last().copied();
+                before.into_iter().chain(edit.rests_on()).for_each(|before| read[before] = true);
+            }
+        }
+        // Each time all of somebody's edits up to one, until it gets no closer
+        let mut knew: Knew = (self.edits.len(), Vec::new());
+        loop {
+            let before = knew.clone();
+            for own in self.makers.values() {
+                let unsure = own.iter().rev().take_while(|i| !read[**i] && !early.contains(*i));
+                let unsure: Vec<usize> = unsure.copied().filter(|i| knows(&knew, *i)).collect();
+                if unsure.is_empty() {
+                    continue;
+                }
+                let mut says = text(&knew);
+                let mut past = Past::default();
+                past.add(knew.clone(), &says);
+                for i in unsure {
+                    knew = without(&knew, i);
+                    let less = text(&knew);
+                    // (one that does nothing there can't be missed)
+                    if less != says {
+                        past.add(knew.clone(), &less);
+                        says = less;
+                    }
+                }
+                // (of those that are as close it takes the last)
+                knew = past.closest(file)?.0;
+            }
+            if knew == before {
+                break;
+            }
+        }
+        let says = text(&knew);
+        let has_changed = lately.iter().any(|i| called(&self.edits[*i].who) == name);
+        // (does it lack all that this has tried of somebody's, and perhaps more?)
+        let is_older = |own: &Vec<usize>| {
+            let first = own.iter().position(|i| !knows(&knew, *i));
+            let before = first.and_then(|n| own[..n].last());
+            before.is_some_and(|i| !read[*i] && early.contains(i))
+        };
+        if says != file && (!has_changed || self.makers.values().any(is_older)) {
+            return None;
+        }
+        let stood = hash(says.as_bytes());
+        let mut past = Past::default();
+        past.add(knew, &says);
+        self.late = Some((stood, past));
+        Some(stood)
     }
 
     fn found(&mut self, file: &str) -> Result<Option<usize>, Refused> {

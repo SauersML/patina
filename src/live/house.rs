@@ -14,7 +14,7 @@
 
 use super::door::{Door, Knock};
 use super::sheet::{bring_back, can_come_back, clear_up, make_way, patiently, set_aside_before, Sheet, BLINK, GONE};
-use super::{called, fence, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
+use super::{called, fence, hash, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
@@ -653,17 +653,26 @@ impl Host {
             sheet.unread();
         }
         let late = self.late.take().map(|(text, stood)| (Ok(text), Some(stood)));
-        if let Some((text, stood)) = late.or_else(|| sheet.look()) {
-            if let (Ok(text), Some(stood)) = (&text, stood) {
-                let room = self.inner.room.lock();
+        if let Some((text, mut stood)) = late.or_else(|| sheet.look()) {
+            if let (Ok(text), Some(stood)) = (&text, stood.as_mut()) {
+                let mut room = self.inner.room.lock();
                 // (it never got into the file, but the song has it from who made it)
                 if sheet.is_own() && room.song.has_said(text) {
                     return;
                 }
-                let is_known = room.song.remembers(stood);
-                drop(room);
-                if !is_known {
-                    return self.set_aside();
+                // (whoever had the file before us was killed, and only they knew that text)
+                if !room.song.remembers(*stood) {
+                    let name = called(room.song.me()).to_string();
+                    let Some(read) = room.song.read_by(&name, text) else {
+                        drop(room);
+                        return self.set_aside();
+                    };
+                    if read == hash(text.as_bytes()) {
+                        // (nothing new, but an editor that has it open goes on from there)
+                        let _ = room.song.outside_before(text, read);
+                        return;
+                    }
+                    *stood = read;
                 }
             }
             if text.is_err() && stood.is_some() {
@@ -859,9 +868,7 @@ impl Host {
             }
             Paper::Own(path) => {
                 if path.exists() {
-                    let song = &room.song;
-                    let read = |text: &str| song.read_by(called(song.me()), text);
-                    make_way(path, song.text(), |text| song.remembers(text), read)
+                    make_way(path, room.song.text(), |text| room.song.remembers(text))
                         .map_err(|e| format!("{}: {e}", path.display()))?;
                 }
                 let sheet = Sheet::new(path, room.song.text())?;
@@ -1004,8 +1011,8 @@ impl Host {
 
 /// Take what somebody has written in the file. An older text may be an old copy, so
 /// it does nothing. But whoever saves it in their own file twice wants it back. (Not where
-/// the file stood before: two that say the same there are two files, not two saves.) One
-/// that `asks` is set aside first.
+/// the file stood before: what lies there is no save in the file, neither the first nor the
+/// second.) One that `asks` is set aside first.
 fn take(
     room: &mut Room,
     old: &mut Option<String>,
@@ -1027,7 +1034,9 @@ fn take(
     };
     let is_old = room.own && made.is_none() && text != song.text();
     room.stale += usize::from(is_old);
-    *old = is_old.then_some(text);
+    if stood.is_none() {
+        *old = is_old.then_some(text);
+    }
     Ok(())
 }
 

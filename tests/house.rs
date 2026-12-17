@@ -824,6 +824,62 @@ fn what_lies_there_twice_after_a_kill_was_not_saved_twice() {
     assert_eq!((window.news(0).text, says(&own), file.text()), (now.clone(), now.clone(), now));
 }
 
+/// An old text lies beside Newt's file after a kill, and an editor that still has it open
+/// saves it. That is the first time, not the second, so the song stays. Saved once more it's
+/// meant.
+#[test]
+fn what_lies_there_after_a_kill_was_not_saved_once() {
+    let file = File::new("lies-once", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    change(&window, "120", "100");
+    let read = BASS.replace("120", "100");
+    change(&window, "C4", "E4");
+    let (newt, _) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    change(&newt, "D4", "F4");
+    let now = read.replace("C4", "E4").replace("D4", "F4");
+    wait("Newt's F4", || window.news(0).text == now && file.text() == now);
+    drop(newt);
+    file.has_only(&["x.song"]);
+
+    let old = read.replace("D4", "F4");
+    leave_of("x.newt.song", &file, 1000, &read, &old, &old);
+    let (_newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    file.has_only(&["x.newt.song", "x.song"]);
+    std::fs::write(&own, &old).unwrap();
+    wait("the song in Newt's file again", || says(&own) == now);
+    assert_eq!((window.news(0).text, file.text()), (now.clone(), now));
+    std::fs::write(&own, &old).unwrap();
+    wait("the old one, for it's meant", || window.news(0).text == old && file.text() == old);
+}
+
+/// Ada's note was still on its way to Newt when Lark's lines had come already, and then
+/// Newt's program was killed. So Newt's file says what the song never said. The next Newt
+/// doesn't take the note back, and what Newt has saved at the end comes in.
+#[test]
+fn what_was_on_its_way_to_somebody_who_was_killed_stays() {
+    let file = File::new("on-its-way", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    let (lark, _) = House::join(&file.path(), Some("lark"), SOON).unwrap();
+    let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    change(&newt, "D4\n", "D4\n# newt\n");
+    wait("Newt's line", || window.news(0).text.contains("# newt"));
+    drop(newt);
+    change(&window, "C4", "E4");
+    wait("Ada's note", || lark.news(0).text.contains("E4") && lark.news(0).text.contains("# newt"));
+    for n in 1..=4 {
+        change(&lark, "# newt\n", &format!("# newt\n# lark {n}\n"));
+    }
+    wait("Lark's lines", || window.news(0).text.contains("# lark 4"));
+    let now = window.news(0).text;
+    std::fs::write(&own, now.replace("E4", "C4").replace("D4", "F4")).unwrap();
+
+    let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    let all = now.replace("D4", "F4");
+    wait("what Newt saved", || window.news(0).text == all && says(&own) == all && file.text() == all);
+    file.has_only(&["x.lark.song", "x.newt.song", "x.song"]);
+    assert!(newt.news(0).left.is_none() && window.news(0).text == all, "{}", window.news(0).text);
+}
+
 /// Newt's old file says something, and nobody can tell what Newt had read by then. So it
 /// changes nothing. It gets a name that everybody sees, and Newt is told.
 #[test]

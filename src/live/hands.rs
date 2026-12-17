@@ -157,6 +157,174 @@ fn what_only_somebody_else_has_heard_from_the_file_is_not_new_there() {
     all_there(&next, &["# lark\n", "# editor\n"]);
 }
 
+/// Three who have the song open, and whoever has the file.
+struct Three {
+    file: Song,
+    songs: [Song; 3],
+    ways: Vec<Way>,
+}
+
+const CROW: usize = 0;
+const LARK: usize = 1;
+const WREN: usize = 2;
+
+impl Three {
+    fn new() -> Self {
+        let mut file = Song::open("file.aaaaa", SONG).unwrap();
+        let mut songs = ["crow.aaaaa", "lark.aaaaa", "wren.aaaaa"].map(Song::join);
+        let ways = songs.iter_mut().map(|song| Way::between(&mut file, song)).collect();
+        let mut three = Self { file, songs, ways };
+        three.meet(&[CROW, LARK, WREN]);
+        three
+    }
+
+    /// These hear everything that has come to the file, and the file hears them.
+    fn meet(&mut self, who: &[usize]) {
+        for i in [who, who].concat() {
+            self.ways[i].arrive(&mut self.file, &mut self.songs[i]);
+        }
+    }
+
+    /// All of them have met, and somebody has come who has heard everything from the file. A
+    /// new file of theirs says the song.
+    fn next(mut self, name: &str) -> Song {
+        self.meet(&[CROW, LARK, WREN]);
+        let mut next = Song::join(name);
+        Way::between(&mut self.file, &mut next).arrive(&mut self.file, &mut next);
+        assert_eq!(next.text(), self.file.text());
+        next.save_anew();
+        next
+    }
+}
+
+/// 1. crow writes a line, and everybody hears it.
+/// 2. wren changes a note and writes a line. In everyone's order that comes before most of
+///    lark's, but it's long on its way.
+/// 3. lark writes five lines, and crow hears them.
+/// 4. crow's program is killed, and only then wren's edit arrives.
+///
+/// So crow's file says what the song did in no version. Gives back the next one that is
+/// called crow, and what that file says.
+fn killed_before_it_heard_of_one() -> (Song, String) {
+    let mut three = Three::new();
+    says(&mut three.songs[CROW], "# one\n", "# crow\n");
+    three.meet(&[CROW, LARK, WREN]);
+    let wren = &mut three.songs[WREN];
+    let text = wren.text().to_string();
+    let new = with(&text, "# two\n", "# wren\n").replace("C4", "E4");
+    let splice = crate::hand::Splice { at: 0, old: text, new };
+    wren.edit(wren.version(), &[splice]).unwrap().unwrap();
+    for n in 1..=5 {
+        says(&mut three.songs[LARK], "# three\n", &format!("# lark {n}\n"));
+    }
+    three.meet(&[LARK, CROW]);
+    let left = three.songs[CROW].text().to_string();
+    let next = three.next("crow.bbbbb");
+    assert!(left.contains("# lark 5\n") && !left.contains("# wren\n") && next.text().contains("# wren\n"));
+    assert!(!next.has_said(&left), "the song has said that");
+    (next, left)
+}
+
+const ALL: [&str; 8] =
+    ["E4:1 D4\n", "# crow\n", "# wren\n", "# lark 1\n", "# lark 2\n", "# lark 3\n", "# lark 4\n", "# lark 5\n"];
+
+/// What crow's file says is nothing new, so the next one changes nothing. An editor that has
+/// it open since before the kill saves it with one line more: only that comes in.
+#[test]
+fn who_was_killed_before_it_heard_of_an_edit_does_not_take_it_back() {
+    let (mut next, left) = killed_before_it_heard_of_one();
+    let now = next.text().to_string();
+    let read = next.read_by("crow", &left).unwrap();
+    assert_eq!(read, hash(left.as_bytes()));
+    assert_eq!(next.outside_before(&left, read), Ok(None));
+    assert_eq!(next.text(), now);
+    next.outside(&with(&left, "# one\n", "# more\n")).unwrap().unwrap();
+    all_there(&next, &ALL);
+    all_there(&next, &["# more\n"]);
+}
+
+/// crow has saved something just before the kill, and nobody has heard of it. It comes in,
+/// and nothing else changes. If it's the note that wren has changed too, wren was first.
+#[test]
+fn what_was_saved_just_before_a_kill_comes_in_and_takes_nothing_back() {
+    let (_, left) = killed_before_it_heard_of_one();
+    let line = with(&left, "# one\n", "# more\n");
+    for (saved, more, aside) in [(line, &["# more\n"][..], 0), (left.replace("C4", "G4"), &[][..], 1)] {
+        let (mut next, _) = killed_before_it_heard_of_one();
+        let read = next.read_by("crow", &saved).unwrap();
+        assert_eq!(read, hash(left.as_bytes()));
+        next.outside_before(&saved, read).unwrap().unwrap();
+        all_there(&next, &ALL);
+        all_there(&next, more);
+        assert_eq!(next.aside().len(), aside, "{:?}", next.aside());
+    }
+}
+
+/// All of them write at once, wren's is the last in everyone's order, and wren's program is
+/// killed before it has heard of the others. Having written the last one says nothing about
+/// what wren had read.
+#[test]
+fn who_was_killed_after_the_last_edit_had_not_read_the_others() {
+    let mut three = Three::new();
+    says(&mut three.songs[CROW], "# one\n", "# crow\n");
+    says(&mut three.songs[LARK], "# two\n", "# lark\n");
+    says(&mut three.songs[WREN], "# three\n", "# wren\n");
+    let left = three.songs[WREN].text().to_string();
+    let mut next = three.next("wren.bbbbb");
+    let read = next.read_by("wren", &left).unwrap();
+    assert_eq!(next.outside_before(&left, read), Ok(None));
+    all_there(&next, &["# crow\n", "# lark\n", "# wren\n"]);
+}
+
+/// crow has changed wren's line, so crow had read it. Then crow takes it out and is killed.
+/// It goes, but lark's stays, for crow hadn't heard of that one.
+#[test]
+fn what_somebody_had_changed_they_can_take_out_before_a_kill() {
+    let mut three = Three::new();
+    says(&mut three.songs[WREN], "# two\n", "# wren\n");
+    three.meet(&[CROW, LARK, WREN]);
+    says(&mut three.songs[CROW], "# wren", " and crow");
+    three.meet(&[CROW, WREN]);
+    let left = three.songs[CROW].text().to_string();
+    says(&mut three.songs[LARK], "# three\n", "# lark\n");
+    let mut next = three.next("crow.bbbbb");
+    let saved = with(&left.replace("# wren and crow\n", ""), "# one\n", "# more\n");
+    let read = next.read_by("crow", &saved).unwrap();
+    assert_eq!(read, hash(left.as_bytes()));
+    next.outside_before(&saved, read).unwrap().unwrap();
+    assert_eq!(next.text(), with(&saved, "# three\n", "# lark\n"));
+}
+
+/// moth has never changed anything. If its old file says nothing new there is nothing to
+/// find out, and otherwise nobody can tell what moth had read.
+#[test]
+fn who_has_changed_nothing_is_only_known_by_what_the_song_has() {
+    let (mut next, left) = killed_before_it_heard_of_one();
+    assert_eq!(next.read_by("moth", &left), Some(hash(left.as_bytes())));
+    assert_eq!(next.read_by("moth", &with(&left, "# one\n", "# moth\n")), None);
+}
+
+/// crow has worked alone, and lark has written 140 lines meanwhile. They meet, and crow's
+/// program is killed before anything of that is in crow's file. It lacks more than anybody
+/// goes back to, so nobody can tell. (It's set aside then, and nothing of lark's goes.)
+#[test]
+fn what_is_older_than_anybody_goes_back_to_is_not_guessed() {
+    let mut three = Three::new();
+    for n in 1..=140 {
+        says(&mut three.songs[LARK], "# three\n", &format!("# lark {n}\n"));
+    }
+    let mut alone = Song::open("crow.ccccc", SONG).unwrap();
+    says(&mut alone, "# one\n", "# crow\n");
+    let left = alone.text().to_string();
+    three.meet(&[LARK]);
+    Way::between(&mut three.file, &mut alone).arrive(&mut three.file, &mut alone);
+    let mut next = three.next("crow.bbbbb");
+    all_there(&next, &["# crow\n", "# lark 1\n", "# lark 140\n"]);
+    for saved in [with(&left, "# two\n", "# more\n"), left] {
+        assert_eq!(next.read_by("crow", &saved), None);
+    }
+}
+
 /// Somebody's own file has gone with them. They come back, a new one is there, and an
 /// editor saves what it had read in the old one.
 #[test]

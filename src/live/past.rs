@@ -15,6 +15,16 @@ const MOST: usize = 1 << 24;
 /// The edits a text knew: the first so many, and these.
 pub(super) type Knew = (usize, Vec<usize>);
 
+pub(super) fn knows((version, also): &Knew, edit: usize) -> bool {
+    edit < *version || also.binary_search(&edit).is_ok()
+}
+
+/// The same edits but this one.
+pub(super) fn without((version, also): &Knew, edit: usize) -> Knew {
+    let first = edit.min(*version);
+    (first, (first..*version).chain(also.iter().copied()).filter(|i| *i != edit).collect())
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Past {
     lines: Vec<String>,
