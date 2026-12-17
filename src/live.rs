@@ -46,10 +46,11 @@ mod lines;
 mod page;
 mod past;
 mod sheet;
+pub mod wish;
 mod words;
 
 use crate::hand::Splice;
-use page::{Edit, Fate, Old, Page, Piece, What, Why};
+use page::{Chars, Edit, Fate, Old, Page, Piece, What, Why};
 use past::Past;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -85,8 +86,8 @@ pub enum Refused {
     Untrue,
     NotThere,
     Nothing,
-    /// Somebody has changed it since.
-    Changed(String),
+    /// Somebody has changed it since, and this is where it was.
+    Changed(String, Range<usize>),
 }
 
 impl fmt::Display for Refused {
@@ -104,7 +105,7 @@ impl fmt::Display for Refused {
             Refused::Untrue => "it says something about the song that isn't so",
             Refused::NotThere => "the song says something else there",
             Refused::Nothing => "there is nothing to take back",
-            Refused::Changed(by) => return write!(f, "{} has changed it since", called(by)),
+            Refused::Changed(by, _) => return write!(f, "{} has changed it since", called(by)),
         };
         f.write_str(why)
     }
@@ -119,6 +120,9 @@ pub struct Aside {
     /// Where in the text it would have been, and so what stands there.
     pub at: Range<usize>,
     pub wanted: String,
+    /// What `again` would change in the text as it is. Nothing, if that was
+    /// to take an edit back.
+    pub puts: Vec<Splice>,
     /// Whose edit is in the way.
     pub by: String,
     pub why: String,
@@ -132,6 +136,8 @@ pub struct Change {
     pub yours: bool,
     /// The places in the text now. One is empty where something went.
     pub at: Vec<Range<usize>>,
+    /// What stood there before, piece by piece. Empty where something is new.
+    pub gone: Vec<String>,
 }
 
 /// Somebody at the other end.
@@ -202,6 +208,16 @@ impl Song {
         Ok(song)
     }
 
+    /// Nobody has a song yet, so it is this one, from a file.
+    pub fn start(&mut self, text: &str) -> Result<(), Refused> {
+        self.begin(text)?;
+        self.tell(&format!("song {text:?}"), 0);
+        self.settle();
+        self.file = text.to_string();
+        self.written();
+        Ok(())
+    }
+
     /// A song that others have open: it comes with the first who connects.
     pub fn join(me: &str) -> Self {
         Self {
@@ -220,16 +236,6 @@ impl Song {
             linked: 0,
             passed: Vec::new(),
         }
-    }
-
-    /// Nobody has a song yet, so it is this one, from a file.
-    pub fn start(&mut self, text: &str) -> Result<(), Refused> {
-        self.begin(text)?;
-        self.tell(&format!("song {text:?}"), 0);
-        self.settle();
-        self.file = text.to_string();
-        self.written();
-        Ok(())
     }
 
     pub fn me(&self) -> &str {
@@ -323,9 +329,9 @@ impl Song {
         let own: Vec<usize> = own.iter().copied().rev().filter(stands).collect();
         for edit in own {
             match self.take_back(edit) {
-                Err(Refused::Changed(_)) if self.passed.contains(&edit) => {}
+                Err(Refused::Changed(..)) if self.passed.contains(&edit) => {}
                 taken => {
-                    if matches!(taken, Err(Refused::Changed(_))) {
+                    if matches!(taken, Err(Refused::Changed(..))) {
                         self.passed.push(edit);
                     }
                     return taken;
@@ -356,7 +362,10 @@ impl Song {
         }
         match self.page.1.clone().take_back(self.edits.len(), last, &self.edits) {
             Ok(_) => self.make(What::Back(last), String::new()),
-            Err((_, Why::Changed(by) | Why::Split(by))) => Err(Refused::Changed(self.whose(by).to_string())),
+            Err((p, Why::Changed(by) | Why::Split(by))) => {
+                let at = self.root(last).and_then(|root| self.now_at(root, p));
+                Err(Refused::Changed(self.whose(by).to_string(), at.unwrap_or(0..0)))
+            }
             Err((_, Why::Rests(_))) => Err(Refused::Nothing),
             Err((_, Why::TooLong)) => Err(Refused::TooLong),
         }
@@ -365,10 +374,19 @@ impl Song {
     /// Make an edit that was set aside once more, on top of what stands
     /// there now.
     pub fn again(&mut self, edit: usize) -> Result<Option<usize>, Refused> {
-        let Some(Edit { what: What::Pieces(pieces), brings, .. }) = self.edits.get(edit).filter(|_| edit > 0) else {
+        let splices = self.puts(edit);
+        if splices.is_empty() {
             return Err(Refused::Nothing);
-        };
+        }
+        self.edit(self.version(), &splices)
+    }
+
+    /// The pieces of an edit, on top of what stands there now.
+    fn puts(&self, edit: usize) -> Vec<Splice> {
         let mut splices = Vec::new();
+        let Some(Edit { what: What::Pieces(pieces), brings, .. }) = self.edits.get(edit).filter(|_| edit > 0) else {
+            return splices;
+        };
         for (p, piece) in pieces.iter().enumerate() {
             let mut at = self.spot(edit, p);
             if let Old::Between(left, _) = piece.old {
@@ -377,7 +395,7 @@ impl Song {
             let new = brings[piece.new.clone()].to_string();
             splices.push(Splice { at: at.start, old: self.text[at].to_string(), new });
         }
-        self.edit(self.version(), &splices)
+        splices
     }
 
     /// What the file should say, if it says something else by now. Whoever
@@ -475,25 +493,25 @@ impl Song {
         for i in &self.order {
             let Some(Some(Fate::Aside(p, why))) = self.page.1.fate.get(*i).copied() else { continue };
             let edit = &self.edits[*i];
-            let at = self.spot(*i, p);
+            let (at, puts) = (self.spot(*i, p), self.puts(*i));
             let wanted = match &edit.what {
                 What::Pieces(pieces) => edit.brings[pieces[p].new.clone()].to_string(),
                 What::Back(_) => String::new(),
             };
             let (Why::Changed(by) | Why::Split(by) | Why::Rests(by)) = why else {
                 let why = "the song would be too long".to_string();
-                all.push(Aside { edit: *i, who: edit.who.clone(), at, wanted, by: String::new(), why });
+                all.push(Aside { edit: *i, who: edit.who.clone(), at, wanted, puts, by: String::new(), why });
                 continue;
             };
             // Who brought what stands there now
             let now = self.page.1.standing(at.clone()).iter().map(|(_, c)| c.by).find(|by| *by != 0);
             let by = self.whose(if let Why::Changed(by) = why { now.unwrap_or(by) } else { by }).to_string();
             let why = match why {
-                Why::Changed(_) => format!("{} was there first", called(&by)),
+                Why::Changed(_) => format!("{} was first", called(&by)),
                 Why::Split(_) => format!("{} put something in the middle of it", called(&by)),
                 _ => format!("it builds on an edit by {} that was set aside", called(&by)),
             };
-            all.push(Aside { edit: *i, who: edit.who.clone(), at, wanted, by, why });
+            all.push(Aside { edit: *i, who: edit.who.clone(), at, wanted, puts, by, why });
         }
         all
     }
@@ -504,12 +522,15 @@ impl Song {
         let of = |edit: usize| {
             let Fate::Stands { root, back } = self.page.1.fate.get(edit).copied().flatten()? else { return None };
             let both = self.edits[root].both(root);
-            let places = both.chunks(2).filter_map(|pair| {
-                let (gone, now) = if back { (&pair[1], &pair[0]) } else { (&pair[0], &pair[1]) };
-                self.page.1.place(if now.is_empty() { gone } else { now })
-            });
+            let said = |chars: &[Chars]| chars.iter().map(|c| &self.edits[c.by].brings[c.from..c.to]).collect::<String>();
+            let (mut at, mut gone) = (Vec::new(), Vec::new());
+            for pair in both.chunks(2) {
+                let (old, now) = if back { (&pair[1], &pair[0]) } else { (&pair[0], &pair[1]) };
+                at.extend(self.page.1.place(if now.is_empty() { old } else { now }));
+                gone.push(said(old));
+            }
             let who = self.edits[edit].who.clone();
-            Some(Change { edit, yours: who == self.me, who, at: places.collect() })
+            Some(Change { edit, yours: who == self.me, who, at, gone })
         };
         (since.max(1)..self.edits.len()).filter_map(of).collect()
     }
@@ -523,11 +544,9 @@ impl Song {
                     let on = chars.first().map(|c| c.by);
                     (chars, on)
                 }
-                What::Back(of) => match self.page.1.fate.get(*of).copied().flatten() {
-                    Some(Fate::Stands { root, .. }) => {
-                        (self.edits[root].both(root).into_iter().skip(2 * p).take(2).flatten().collect(), None)
-                    }
-                    _ => (Vec::new(), Some(*of)),
+                What::Back(of) => match self.root(*of) {
+                    Some(root) => return self.now_at(root, p).unwrap_or(0..0),
+                    None => (Vec::new(), Some(*of)),
                 },
             };
             if let Some(range) = self.page.1.place(&chars) {
@@ -539,6 +558,20 @@ impl Song {
                 _ => return 0..0,
             }
         }
+    }
+
+    /// The edit whose pieces this one put in or took out.
+    fn root(&self, edit: usize) -> Option<usize> {
+        match self.page.1.fate.get(edit).copied().flatten()? {
+            Fate::Stands { root, .. } => Some(root),
+            Fate::Aside(..) => None,
+        }
+    }
+
+    /// Where piece `p` of it is now, whether it is in or out.
+    fn now_at(&self, root: usize, p: usize) -> Option<Range<usize>> {
+        let both = self.edits[root].both(root);
+        self.page.1.place(&both.into_iter().skip(2 * p).take(2).flatten().collect::<Vec<_>>())
     }
 
     /// Who wrote what in this part of the text: the places, each with its
