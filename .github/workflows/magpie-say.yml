@@ -1,0 +1,53 @@
+name: magpie-say
+# Wishes on the surface, tried. (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/magpie-say"]
+permissions:
+  contents: read
+concurrency:
+  group: magpie-say
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  # (named like main's job, so that it finds main's cache)
+  test-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: "false"
+      - name: Test
+        run: |
+          cargo test --features editor --lib --no-fail-fast -- wish live:: surface::
+      - name: Without the app
+        if: ${{ !cancelled() }}
+        run: |
+          cargo check --no-default-features --lib --message-format short
+  photograph:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev mesa-vulkan-drivers
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: "false"
+      - name: Pictures
+        env:
+          WGPU_BACKEND: vulkan
+        run: |
+          python3 -I lab/magpie_glass.py
+          cargo run --profile fast --features editor --example looking_glass -- "$PWD/pictures"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: say
+          path: pictures/
