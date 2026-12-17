@@ -1133,3 +1133,16 @@ impl Song {
         page
     }
 }
+
+impl Song {
+    pub fn found(&self, name: &str, file: &str) -> String {
+        let past = Unheard::by(self, name).less(self.all_of_it(), file);
+        let Some(((version, also), text)) = past.closest(file) else { return "nothing".to_string() };
+        let one = |i: usize| {
+            let (edit, is_in) = (&self.edits[i], i < version || also.contains(&i));
+            let is_in = if is_in { "in" } else { "OUT" };
+            format!("{i}={}.{} {:?} on {:?} {is_in}", edit.who, edit.n, edit.brings, edit.rests_on())
+        };
+        format!("{} SAYS {text:?}", (1..self.edits.len()).map(one).collect::<Vec<_>>().join(", "))
+    }
+}
