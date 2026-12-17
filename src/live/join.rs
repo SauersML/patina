@@ -461,6 +461,7 @@ mod tests {
             here: here.iter().map(|who| who.to_string()).collect(),
             broken: None,
             trouble: None,
+            stale: 0,
         }
     }
 
