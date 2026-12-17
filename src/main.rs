@@ -868,6 +868,9 @@ USAGE:
     patina join <song> [--as <NAME>]         write a song together with everyone
                                              who has it open, in a file of your
                                              own (patina join --help)
+    patina look <song> [TRACK ...]           what sounds in which bar, track by
+                                             track, and how loud each is beside the
+                                             others (patina look --help)
     patina feel <song | file.wav> [options]  what a body under the subwoofer would
                                              feel (patina feel --help)
     patina listen <song> [options]           a song in numbers and words: levels by
@@ -972,6 +975,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // (src/listen.rs)
     if args.get(1).map(String::as_str) == Some("listen") {
         return patina::listen::cli(&args[2..]).map_err(Into::into);
+    }
+    // `patina look <song.song>`: what sounds in which bar (src/look.rs)
+    if args.get(1).map(String::as_str) == Some("look") {
+        return patina::look::cli(&args[2..]).map_err(Into::into);
     }
     // `patina tune <take.wav | song.song> [options]`: the vocal tuner's
     // note table, before/after and checks (src/tune)

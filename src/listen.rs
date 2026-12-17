@@ -23,9 +23,10 @@
 //            score puts them (pitch.rs).
 //
 // score.rs reads the notes, findings.rs decides what is worth a sentence,
-// say.rs prints.
+// say.rs prints, and beside.rs says only who is in front of whom.
 
 mod attack;
+mod beside;
 mod findings;
 mod pitch;
 mod say;
@@ -38,6 +39,7 @@ use crate::render::Meter;
 use crate::shelf::Shelf;
 use crate::song::{EventKind, Param, Song};
 use crate::voice_manager::{bus_for_channel, BusFrame, MIX_CHANNEL};
+pub use beside::beside;
 use score::Note;
 use std::ops::Range;
 use std::sync::{mpsc::sync_channel, Arc};
@@ -155,6 +157,11 @@ pub fn cli(args: &[String]) -> Result<(), String> {
         false => print!("{}\nWhat the columns mean: patina listen --help\n", heard.report(all, &wishes)),
     }
     Ok(())
+}
+
+/// `F#4`, as a song writes it.
+pub(crate) fn note_name(pitch: f32) -> String {
+    score::name(pitch)
 }
 
 /// Frequency to ERB number and back.

@@ -15,7 +15,8 @@ use super::house::{House, News};
 use super::wish::{wishes, About, Wish};
 use super::{called, new_name};
 use crate::hand::Hand;
-use std::collections::BTreeSet;
+use crate::look;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
@@ -48,6 +49,8 @@ const MOST_SAID: u64 = 1 << 18;
 const SHOWN: usize = 200;
 const PLACES: usize = 8;
 const LINES: usize = 12;
+/// Of so many changed places it is said in which bars they sound.
+const HEARD: usize = 3;
 
 pub fn cli(args: &[String]) -> Result<(), String> {
     let (mut song, mut name, mut pipe, mut next) = (None, None, false, false);
@@ -212,6 +215,10 @@ struct Told<'a> {
     hand: Option<Hand>,
     unread: Option<String>,
     wishes: BTreeSet<String>,
+    /// The questions that stand in the song, and whether I asked.
+    asked: BTreeMap<String, bool>,
+    /// The tracks that are too long, as it was said.
+    lengths: Vec<String>,
 }
 
 impl<'a> Told<'a> {
@@ -230,6 +237,8 @@ impl<'a> Told<'a> {
             hand: None,
             unread: None,
             wishes: BTreeSet::new(),
+            asked: BTreeMap::new(),
+            lengths: Vec::new(),
         }
     }
 
@@ -247,6 +256,14 @@ impl<'a> Told<'a> {
         say.extend(here.difference(&self.here).map(|who| format!("{} is here", called(who))));
         say.extend(self.here.difference(&here).map(|who| format!("{} has left", called(who))));
         self.here = here;
+        let read = match &self.hand {
+            Some(hand) => hand.again(text),
+            None => Hand::read(text, self.folder),
+        };
+        let (now, unread) = match read {
+            Ok(hand) => (Some(hand), None),
+            Err(why) => (None, Some(why)),
+        };
 
         // (together, however often each of them saved)
         let mut changes: Vec<(&str, BTreeSet<Place>)> = Vec::new();
@@ -264,26 +281,55 @@ impl<'a> Told<'a> {
                 continue;
             }
             let who = self.name(who);
-            say.extend(places.iter().take(PLACES).map(|place| format!("{who}: {}", describe(text, *place))));
+            for (k, place) in places.iter().take(PLACES).enumerate() {
+                say.push(format!("{who}: {}", describe(text, *place)));
+                if let Some(now) = now.as_ref().filter(|_| place.2 && k < HEARD) {
+                    say.extend(look::sounding(now, place.0..=place.1).iter().map(|row| format!("    {row}")));
+                }
+            }
             if places.len() > PLACES {
                 say.push(format!("{who}: and {} more places, see your file", places.len() - PLACES));
             }
+        }
+
+        if let Some(now) = &now {
+            say.extend(self.hand.iter().flat_map(|before| look::moved(before, now)));
+            let lengths = look::lengths(now);
+            say.extend(lengths.iter().filter(|long| !self.lengths.contains(long)).cloned());
+            self.lengths = lengths;
         }
 
         let all = wishes(text);
         for wish in all.iter().filter(|wish| !self.wishes.contains(&wish.to_string())) {
             let here = |at: &Range<usize>| at.start < wish.at.end && wish.at.start < at.end;
             let by = news.changes.iter().rev().find(|change| change.at.iter().any(here));
-            if by.is_some_and(|change| change.yours) {
-                continue;
-            }
+            let yours = by.is_some_and(|change| change.yours);
             let who = by.map_or("somebody", |change| self.name(&change.who));
             let line = text[wish.at.clone()].trim();
-            say.push(format!("{who} wishes{}. Do it and take out the line `{line}` in the same save", wished(wish)));
+            let answer = self.asked.iter().find_map(|(asked, mine)| Some((wish.answer(asked)?, asked, *mine)));
+            let said = match answer {
+                Some((answer, asked, true)) => {
+                    format!("{who} answers your question `{asked}`: {answer}. Now take the line `{line}` out")
+                }
+                Some((answer, asked, false)) => format!("{who} answers the question `{asked}`: {answer}"),
+                None if wish.asks() => {
+                    format!("{who} asks{} If you know, write the answer behind it, in the same line: `{line} ...`", wished(wish))
+                }
+                None => format!("{who} wishes{}. Do it and take out the line `{line}` in the same save", wished(wish)),
+            };
+            if !yours {
+                say.push(said);
+            }
+            if wish.asks() {
+                self.asked.insert(wish.words.clone(), yours);
+            }
         }
-        let all: BTreeSet<String> = all.iter().map(Wish::to_string).collect();
-        say.extend(self.wishes.difference(&all).map(|wish| format!("no longer wished: {wish}")));
-        self.wishes = all;
+        let answered = |gone: &str| all.iter().any(|wish| self.asked.keys().any(|q| gone.contains(q.as_str()) && wish.answer(q).is_some()));
+        let there: BTreeSet<String> = all.iter().map(Wish::to_string).collect();
+        let gone = self.wishes.difference(&there).filter(|gone| !answered(gone));
+        say.extend(gone.map(|wish| format!("no longer {}: {wish}", if wish.contains('?') { "asked" } else { "wished" })));
+        self.asked.retain(|asked, _| all.iter().any(|wish| wish.words.starts_with(asked.as_str())));
+        self.wishes = there;
 
         for aside in news.aside.iter().filter(|aside| !self.aside.contains(&aside.edit)) {
             let yours = aside.who == news.me;
@@ -315,11 +361,7 @@ impl<'a> Told<'a> {
             say.push(news.trouble.clone().unwrap_or_else(better));
             self.trouble = news.trouble;
         }
-        let read = match &self.hand {
-            Some(hand) => hand.again(text),
-            None => Hand::read(text, self.folder),
-        };
-        let unread = read.map(|hand| self.hand = Some(hand)).err();
+        self.hand = now.or(self.hand.take());
         if unread != self.unread {
             say.extend(unread.as_ref().map(|why| {
                 format!("the song can't be read as it is now, {why}. What plays goes on until somebody mends it")
@@ -504,6 +546,7 @@ mod tests {
             [
                 "yours: line 1 is in",
                 "wren: lines 3-4 are now\n  3  C4:1 F4\n  4  #? 1-2 less busy",
+                "    bass, bar 1:  C4  F4  .  .",
                 "wren wishes (bars 1-2): less busy. Do it and take out the line `#? 1-2 less busy` in the same save",
             ]
         );
@@ -529,6 +572,64 @@ mod tests {
         assert_eq!(said[..2], ["wren: line 3 is now  A4:1 F4:x", "no longer wished: 1-2 less busy"]);
         assert!(said[2].starts_with("the song can't be read as it is now, line 3: "), "{said:?}");
         assert_eq!(said.len(), 3);
+    }
+
+    /// A rest four beats too long: what it pushed along is said, and what nobody hears.
+    #[test]
+    fn a_line_that_slipped_is_said() {
+        const HUM: &str = "bpm 120\nround 2 bars\ntrack hum\nC4:2 R:2\nD5:4\n";
+        let mut lark = Song::open("lark.1", HUM).unwrap();
+        let mut wren = Song::join("wren.2");
+        talk(&mut lark, &mut wren);
+        let mut told = Told::new(&news(&lark, 0, &[]), "x.song", None);
+        assert!(told.tell(news(&lark, told.version, &[])).is_empty());
+        change(&mut wren, "R:2", "R:6");
+        talk(&mut lark, &mut wren);
+        assert_eq!(
+            told.tell(news(&lark, told.version, &[])),
+            [
+                "wren: line 4 is now  C4:2 R:6",
+                "    hum, bar 1:  C4  -  .  .",
+                "hum: everything from D5 on comes 4 beats later now. It was in bar 2 and is in bar 3",
+                "hum is 4 beats longer than the round. Nobody hears what comes after it: D5, from bar 3 on",
+            ]
+        );
+        // and not again, until it is so again
+        change(&mut wren, "bpm 120", "bpm 90");
+        talk(&mut lark, &mut wren);
+        assert_eq!(told.tell(news(&lark, told.version, &[])), ["wren: line 1 is now  bpm 90"]);
+    }
+
+    #[test]
+    fn a_question_goes_to_all_and_the_answer_to_whoever_asked() {
+        let mut songs = [Song::open("lark.1", BASS).unwrap(), Song::join("wren.2")];
+        let [lark, wren] = &mut songs;
+        talk(lark, wren);
+        let mut told = [&*lark, &*wren].map(|song| Told::new(&news(song, 0, &[]), "x.song", None));
+        let mut hear = |lark: &Song, wren: &Song| {
+            [(0, lark), (1, wren)].map(|(k, song)| {
+                let since = told[k].version;
+                told[k].tell(news(song, since, &[]))
+            })
+        };
+        hear(lark, wren);
+        change(wren, "C4:1", "#? 1 is the D4 meant?\nC4:1");
+        talk(lark, wren);
+        let [to_lark, to_wren] = hear(lark, wren);
+        let asks = "wren asks (track bass, bar 1): is the D4 meant? If you know, write the answer behind it, in the same line: \
+                    `#? 1 is the D4 meant? ...`";
+        assert_eq!(to_lark.last().map(String::as_str), Some(asks));
+        assert_eq!(to_wren, ["yours: line 3 is in"]);
+        change(lark, "meant?", "meant? yes");
+        talk(lark, wren);
+        let [to_lark, to_wren] = hear(lark, wren);
+        assert_eq!(to_lark, ["yours: line 3 is in"]);
+        let answers = "lark answers your question `is the D4 meant?`: yes. Now take the line `#? 1 is the D4 meant? yes` out";
+        assert_eq!(to_wren.last().map(String::as_str), Some(answers));
+        change(wren, "#? 1 is the D4 meant? yes\n", "");
+        talk(lark, wren);
+        let [to_lark, _] = hear(lark, wren);
+        assert_eq!(to_lark.last().map(String::as_str), Some("no longer asked: 1 is the D4 meant? yes (track bass)"));
     }
 
     /// A line that went is said where it was, not after all the others.
