@@ -31,6 +31,9 @@ use std::f64::consts::TAU;
 use std::sync::Arc;
 use sung::{Clock, Sung};
 
+/// Only for this trial: with the rule about leftovers or without.
+pub static RULE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 /// What was sung.
 pub struct Take<'a> {
     pub x: &'a [f32],
@@ -107,7 +110,7 @@ pub fn hear(hand: &Hand, take: &Take, track: &str, row: Option<i32>) -> Result<H
             let mut notes = Sung::all(&tune::analyze(x, take.rate), take.from);
             let loudest = notes.iter().map(|n| n.level).fold(f64::NEG_INFINITY, f64::max);
             notes.retain(|n| n.level > loudest - NEXT_ROOM);
-            if let Some(voice) = &voice {
+            if let Some(voice) = voice.as_ref().filter(|_| RULE.load(std::sync::atomic::Ordering::Relaxed)) {
                 notes.retain(|n| over_the_song(take, voice, n) > LEFT_OVER);
             }
             (notes, Vec::new())
