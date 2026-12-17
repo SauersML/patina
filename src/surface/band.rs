@@ -429,7 +429,7 @@ impl Band {
 fn at(of: &[f32], beat: f64) -> f32 {
     let at = (beat + BEFORE) * STEPS;
     let i = at.floor();
-    if i < 0.0 || i as usize + 1 >= of.len() {
+    if i < 0.0 || i as usize >= of.len().saturating_sub(1) {
         return 0.0;
     }
     let (a, b) = (of[i as usize], of[i as usize + 1]);

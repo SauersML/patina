@@ -115,7 +115,7 @@ mod tests {
         let (song, wav) = (dir.join("a.song"), dir.join("a.wav"));
         let text = "bpm 120\ntrack chords\n[C4 E4 G4]:16\ntrack lead\n";
         std::fs::write(&song, text).unwrap();
-        let x = voice(&[(0.5, 0.45, 60.0), (1.0, 0.45, 64.0), (1.5, 0.9, 67.0)], 2.6);
+        let x = voice(&[(0.5, 0.45, 60.0), (1.0, 0.45, 64.0), (1.5, 0.97, 67.0)], 2.7);
         write_wav(wav.to_str().unwrap(), &x, &x, 24000).unwrap();
         let theirs = House::open(&song, Some("lark")).unwrap();
         let before = theirs.version();
