@@ -14,15 +14,18 @@ lipo -create -output "$app/Contents/MacOS/Patina" \
     target/aarch64-apple-darwin/release/patina target/x86_64-apple-darwin/release/patina
 printf 'APPL????' > "$app/Contents/PkgInfo"
 python3 -I scripts/thank_you_notes.py app "$app/Contents/Resources/licenses" aarch64-apple-darwin x86_64-apple-darwin
-# The icon, in the sizes Finder and the Dock ask for
-icons="$(mktemp -d)/Patina.iconset"
-mkdir "$icons"
-for size in 16 32 128 256; do
-    sips -z $size $size assets/icon-mac.png --out "$icons/icon_${size}x$size.png" > /dev/null
-    sips -z $((size * 2)) $((size * 2)) assets/icon-mac.png --out "$icons/icon_${size}x$size@2x.png" > /dev/null
+# The app's icon and that of a song, in the sizes Finder and the Dock ask for
+for icon in Patina:icon-mac Song:icon-song; do
+    name=${icon%:*} picture=assets/${icon#*:}.png
+    icons="$(mktemp -d)/$name.iconset"
+    mkdir "$icons"
+    for size in 16 32 128 256; do
+        sips -z $size $size "$picture" --out "$icons/icon_${size}x$size.png" > /dev/null
+        sips -z $((size * 2)) $((size * 2)) "$picture" --out "$icons/icon_${size}x$size@2x.png" > /dev/null
+    done
+    sips -z 512 512 "$picture" --out "$icons/icon_512x512.png" > /dev/null
+    iconutil --convert icns --output "$app/Contents/Resources/$name.icns" "$icons"
 done
-cp assets/icon-mac.png "$icons/icon_512x512.png"
-iconutil --convert icns --output "$app/Contents/Resources/Patina.icns" "$icons"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -33,6 +36,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
+			<key>CFBundleTypeIconFile</key>
+			<string>Song</string>
 			<key>CFBundleTypeName</key>
 			<string>Patina song</string>
 			<key>CFBundleTypeRole</key>
@@ -88,6 +93,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 			</array>
 			<key>UTTypeDescription</key>
 			<string>Patina song</string>
+			<key>UTTypeIconFile</key>
+			<string>Song</string>
 			<key>UTTypeIdentifier</key>
 			<string>com.sauers.patina.song</string>
 			<key>UTTypeTagSpecification</key>
