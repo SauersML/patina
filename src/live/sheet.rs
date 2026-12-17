@@ -65,6 +65,8 @@ struct Before {
     since: Instant,
     /// It says something else, or may.
     news: bool,
+    /// `look` has told of what was found here, and the song's file hasn't got it yet.
+    only: bool,
 }
 
 /// The files beside this one that are called `.x.song.`, something, and `end`.
@@ -93,6 +95,12 @@ pub(super) fn were(path: &Path) -> Vec<(u64, u64, u64, PathBuf)> {
     let mut all: Vec<_> = beside(path, ".was").into_iter().filter_map(read).collect();
     all.sort();
     all
+}
+
+/// What a new file is called until it's whole.
+fn coming(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
 }
 
 /// A file that was left there gets a name that everybody sees: `x.before.song`.
@@ -135,12 +143,11 @@ impl Sheet {
 
     /// A new one with this text. A file that is there already stays as it is.
     pub fn new(path: &Path, text: &str) -> Result<Self, String> {
-        let fill = || -> io::Result<()> {
-            let mut file = std::fs::File::options().write(true).create_new(true).open(path)?;
-            // (half a song would be taken for one that somebody has cut)
-            io::Write::write_all(&mut file, text.as_bytes()).inspect_err(|_| drop(std::fs::remove_file(path)))
-        };
-        fill().map_err(|e| format!("{}: {e}", path.display()))?;
+        // (it comes whole: half a song would be taken for one that somebody has cut, and
+        // into an empty one an editor may have written before us)
+        let new = coming(path);
+        let come = std::fs::write(&new, text).and_then(|()| place(&new, path));
+        come.inspect_err(|_| drop(std::fs::remove_file(&new))).map_err(|e| format!("{}: {e}", path.display()))?;
         // (not read again: if it says something else by now, somebody has saved, and that
         // is news)
         Ok(Self::with(path, None, text.to_string()))
@@ -159,7 +166,7 @@ impl Sheet {
         for (number, stood, new, path) in were(&path) {
             self.number = self.number.max(number);
             let since = Instant::now();
-            self.were.push(Before { path, stood, read: stood, new, seen: None, since, news: true });
+            self.were.push(Before { path, stood, read: stood, new, seen: None, since, news: true, only: false });
         }
         // (a text that never got there, perhaps half of it; an editor's have other names)
         let ours = beside(&path, ".tmp").into_iter().filter(|(what, _)| what.parse::<u32>().is_ok());
@@ -184,6 +191,12 @@ impl Sheet {
     /// for the last time.
     pub fn has_old(&self) -> bool {
         !self.were.is_empty()
+    }
+
+    /// The song's file has all that `look` has found where it stood before. Until then the
+    /// old one stays: if we end while the disk is full, the next one finds it there.
+    pub fn is_written(&mut self) {
+        self.were.iter_mut().for_each(|before| before.only = false);
     }
 
     /// The file gave its place to none, but somebody still writes there. So it stands
@@ -246,7 +259,7 @@ impl Sheet {
             let read = says.as_ref().map_or(before.stood, |text| hash(text));
             if !is_there || says.is_ok() && read == before.read {
                 before.news = false;
-                if is_there && still < STAYS {
+                if is_there && (still < STAYS || before.only) {
                     continue;
                 }
                 // (on Windows somebody may still have it for themselves)
@@ -271,6 +284,8 @@ impl Sheet {
                 continue;
             }
             (before.read, before.since, before.news) = (read, Instant::now(), false);
+            // (what is found after the file has given its place to none goes to the others)
+            before.only = text.is_ok() && !self.gone;
             self.told.clone_from(&before.path);
             return Some((text, Some(before.stood)));
         }
@@ -324,6 +339,7 @@ impl Sheet {
         let is_back = is_ours && matches!(self.put(text), Ok(true));
         if is_back {
             self.unread();
+            self.is_written();
         }
         is_back
     }
@@ -343,15 +359,14 @@ impl Sheet {
         // (first the time, then the text: what comes in between is seen later)
         let seen = stamp(&was.to_string_lossy());
         let news = !std::fs::read(&was).is_ok_and(|text| hash(&text) == stood);
-        self.were.push(Before { path: was, stood, read: stood, new, seen, since, news });
+        self.were.push(Before { path: was, stood, read: stood, new, seen, since, news, only: false });
     }
 
     fn put(&mut self, text: &str) -> io::Result<bool> {
         // (a link stays a link: what it points to is replaced)
         let path = std::fs::canonicalize(&self.path)?;
         let was = self.was(&path, text);
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let new = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+        let new = coming(&path);
         let fill = || -> io::Result<bool> {
             std::fs::write(&new, text)?;
             std::fs::set_permissions(&new, std::fs::metadata(&path)?.permissions())?;
@@ -520,6 +535,7 @@ mod tests {
 
     /// Nobody writes there any more, and they say nothing new.
     fn until_the_old_ones_go(sheet: &mut Sheet) {
+        sheet.is_written();
         let since = Instant::now();
         while sheet.has_old() {
             assert!(since.elapsed() < 3 * STAYS, "they never went");
@@ -604,6 +620,31 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// What was found in an old file is only in this program until the song's file has it,
+    /// and that takes long if the disk is full. The old one stays until then.
+    #[test]
+    fn what_was_found_stays_until_it_is_written() {
+        let dir = std::env::temp_dir().join(format!("patina-found-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, late) = (dir.join("x.song"), "bpm 120\n# late\n");
+        std::fs::write(&path, "bpm 121\n").unwrap();
+        let [had, new] = ["bpm 120\n", "bpm 121\n"].map(|text| hash(text.as_bytes()));
+        let was = dir.join(format!(".x.song.1-{had:016x}-{new:016x}.was"));
+        std::fs::write(&was, late).unwrap();
+        let (mut sheet, _) = Sheet::open(&path).unwrap();
+        sheet.inherit();
+        assert_eq!(heard(&mut sheet), (Ok(late.to_string()), Some(had)));
+        let since = Instant::now();
+        while since.elapsed() < STAYS + Duration::from_secs(1) {
+            assert_eq!(sheet.look(), None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(std::fs::read_to_string(&was).unwrap(), late);
+        until_the_old_ones_go(&mut sheet);
+        assert_eq!(names(&dir), ["x.song"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn nobody_elses_file_is_replaced() {
         let dir = std::env::temp_dir().join(format!("patina-place-{}", std::process::id()));
@@ -617,6 +658,9 @@ mod tests {
         let to = put_away(&ours, &path).unwrap();
         assert_eq!((to.as_path(), read(&to).as_str()), (dir.join("x.before-2.song").as_path(), "ours"));
         assert_eq!(names(&dir), ["x.before-2.song", "x.before.song"]);
+        assert!(Sheet::new(&theirs, "ours").is_err() && Sheet::new(&path, "new").is_ok());
+        assert_eq!((read(&theirs).as_str(), read(&path).as_str()), ("theirs", "new"));
+        assert_eq!(names(&dir), ["x.before-2.song", "x.before.song", "x.song"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

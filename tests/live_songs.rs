@@ -893,10 +893,10 @@ fn what_stood_in_the_file_for_an_instant_may_have_been_read() {
         song.outside(&first.replace("120\n", "120\n# more\n")).unwrap().unwrap();
         let all = "# one\nbpm 120\n# more\ntrack bass\nC4:1 D4\n# two\n";
         assert_eq!((song.text(), song.aside().len()), (all, 0), "{is_written}");
-        // Whoever saves next has read this
+        // Whoever takes something out next has read this
         song.save().unwrap();
-        song.outside(&all.replace("# two\n", "")).unwrap().unwrap();
-        assert_eq!(song.text(), all.replace("# two\n", ""));
+        song.outside(&all.replace("# one\n", "")).unwrap().unwrap();
+        assert_eq!(song.text(), all.replace("# one\n", ""));
     }
 }
 

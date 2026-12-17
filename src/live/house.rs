@@ -695,7 +695,10 @@ impl Host {
         }
         let unsaved = room.song.unsaved();
         drop(room);
-        let Some((version, text)) = unsaved else { return self.trouble(None) };
+        let Some((version, text)) = unsaved else {
+            sheet.is_written();
+            return self.trouble(None);
+        };
         // (what can't be written now is tried again at the next look)
         let done = sheet.write(&text);
         if done == Ok(true) {
