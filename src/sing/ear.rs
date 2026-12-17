@@ -10,6 +10,7 @@
 // Nobody waits for a lock in a callback, and nobody asks for memory there. A block that
 // finds the lock taken stays in the callback's hand and goes with the next one.
 
+use super::leave::{self, Leave};
 use super::Take;
 use crate::tune::resynth::read;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -46,6 +47,10 @@ impl Began {
         Some(later(own, other) - later(other, own))
     }
 }
+
+/// They said no when macOS asked, perhaps long ago, and it doesn't ask again.
+const REFUSED: &str = "macOS doesn't let Patina listen. You can allow it in System Settings, \
+     Privacy & Security, Microphone; then open Patina once more";
 
 /// What the loudspeakers play while the microphone is open.
 pub struct Played {
@@ -151,11 +156,15 @@ impl Ear {
     }
 
     pub fn open() -> Ear {
+        Ear::open_with(leave::to_listen)
+    }
+
+    pub(crate) fn open_with(leave: fn() -> Leave) -> Ear {
         let (open, gone) = channel();
         let ear = Ear::new(Some(open));
         let (tape, lost, why) = (Arc::clone(&ear.tape), Arc::clone(&ear.lost), Arc::clone(&ear.why));
         std::thread::spawn(move || {
-            if let Err(e) = keep(&tape, &lost, &gone) {
+            if let Err(e) = keep(&tape, &lost, &gone, leave) {
                 let _ = why.set(e);
             }
         });
@@ -193,7 +202,14 @@ impl Ear {
 }
 
 /// Open the microphone, and close it when nobody holds the other end any more.
-fn keep(tape: &Arc<Mutex<Tape>>, lost: &Arc<AtomicBool>, gone: &Receiver<()>) -> Result<(), String> {
+fn keep(
+    tape: &Arc<Mutex<Tape>>,
+    lost: &Arc<AtomicBool>,
+    gone: &Receiver<()>,
+    leave: fn() -> Leave,
+) -> Result<(), String> {
+    let refused = || if leave() == Leave::Refused { Err(REFUSED) } else { Ok(()) };
+    refused()?;
     let device = microphone().ok_or("there is no microphone")?;
     let config = device.default_input_config().map_err(|e| format!("the microphone can't be used: {e}"))?;
     let rate = config.sample_rate().0;
@@ -213,6 +229,8 @@ fn keep(tape: &Arc<Mutex<Tape>>, lost: &Arc<AtomicBool>, gone: &Receiver<()>) ->
     };
     let stream = stream.map_err(|e| format!("the microphone can't be opened: {e}"))?;
     stream.play().map_err(|e| format!("the microphone can't be opened: {e}"))?;
+    // (the system has asked just now, perhaps, and then gives silence)
+    refused()?;
     let _ = gone.recv();
     Ok(())
 }
