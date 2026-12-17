@@ -893,6 +893,10 @@ USAGE:
     patina listen <song> [options]           a song in numbers and words: levels by
                                              section, what is hidden, what to change
                                              (patina listen --help)
+    patina sing <song> <take.wav> --track NAME
+                                             a hummed line, or drums done with the
+                                             mouth, as notes in the song
+                                             (patina sing --help)
     patina tune <take.wav | song> [options]  the notes a vocal take sings, and a
                                              tuned take before/after with checks
                                              (patina tune --help)
@@ -992,6 +996,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // (src/listen.rs)
     if args.get(1).map(String::as_str) == Some("listen") {
         return patina::listen::cli(&args[2..]).map_err(Into::into);
+    }
+    // `patina sing <song.song> <take.wav> --track NAME`: what was sung becomes
+    // notes in the song (src/sing.rs)
+    if args.get(1).map(String::as_str) == Some("sing") {
+        return patina::sing::cli::cli(&args[2..]).map_err(Into::into);
     }
     // `patina tune <take.wav | song.song> [options]`: the vocal tuner's
     // note table, before/after and checks (src/tune)
