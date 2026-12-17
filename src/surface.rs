@@ -210,18 +210,37 @@ impl Glow {
     }
 }
 
-/// The bands as they were painted, and the edges of those in view.
-struct Copper {
+/// The lanes in view as they were painted last.
+struct Pictures {
     of: View,
-    mesh: Arc<Mesh>,
-    edges: Vec<Option<Edges>>,
+    lanes: Vec<Option<Painted>>,
 }
 
-/// When the notes were painted, and whether one of them was still changing its colour.
-#[derive(Clone, Copy)]
-struct Paint {
+impl Pictures {
+    fn edges(&self, lane: usize) -> Option<&Edges> {
+        Some(&self.lanes.get(lane)?.as_ref()?.edges)
+    }
+}
+
+/// A lane's copper and the notes on it, and what they were painted from: as long as that is
+/// what is there, they stay. A hand's light isn't in them, it comes over them (`paint::lit`).
+struct Painted {
+    of: Band,
+    touch: Touch,
+    edges: Edges,
+    copper: Arc<Mesh>,
+    notes: Arc<Mesh>,
+    /// When the notes were painted, and whether one of them was still changing its colour.
     at: Instant,
     cooling: bool,
+}
+
+/// What a hand does to the notes of a lane: the one it holds isn't among them, and some move
+/// along with that.
+#[derive(Default, PartialEq)]
+struct Touch {
+    holds: Option<usize>,
+    along: Vec<usize>,
 }
 
 /// A beat, a track and a height on it.
@@ -304,10 +323,7 @@ pub struct Page {
     /// How late what is sung here is, seconds. And nobody has sung yet.
     late: f64,
     new_voice: bool,
-    /// The copper and the notes on it, while nothing about them moves, and what they
-    /// were painted for.
-    copper: Option<Copper>,
-    notes: Option<(View, Arc<Mesh>, Paint)>,
+    pictures: Option<Pictures>,
 }
 
 /// Is this a hand at the song, and not only a pointer that comes by? (Space just plays.)
@@ -372,8 +388,7 @@ impl Page {
             sung: None,
             late: 0.0,
             new_voice: true,
-            copper: None,
-            notes: None,
+            pictures: None,
         };
         page.heard_wishes(&came.changes);
         Ok(page)
@@ -451,7 +466,6 @@ impl Page {
         (self.aside, self.here) = (came.aside, came.here);
         if came.landed {
             self.landing = None;
-            (self.copper, self.notes) = (None, None);
         }
         self.has(came.now);
         self.glow.extend(came.fresh);
@@ -480,7 +494,10 @@ impl Page {
         }
         let was = std::mem::replace(&mut self.score, now.score);
         let before = std::mem::replace(&mut self.hand, now.hand);
-        (self.copper, self.notes, self.goal) = (None, None, None);
+        self.goal = None;
+        if was.time != self.score.time {
+            self.pictures = None; // (a note's shape has the tempo in it)
+        }
         self.stay(&was);
         let channel = same_tracks(&before.song, &self.hand.song);
         let glow = std::mem::take(&mut self.glow).into_iter();
@@ -872,8 +889,8 @@ impl Page {
     fn edge_at(&self, view: &View, at: Pos2) -> Option<usize> {
         let lane = view.lane_at(at.y, &self.score);
         let own = || Some(Edges::of(view, self.score.bands.get(lane)?, lane).at(view, at.x));
-        let known = self.copper.as_ref().filter(|copper| copper.of == *view);
-        let known = known.and_then(|copper| Some(copper.edges.get(lane)?.as_ref()?.at(view, at.x)));
+        let known = self.pictures.as_ref().filter(|pictures| pictures.of == *view);
+        let known = known.and_then(|pictures| Some(pictures.edges(lane)?.at(view, at.x)));
         let [top, bottom] = known.or_else(own)?;
         (bottom - top >= 2.0 * EDGE_OF && (top - at.y).abs() < EDGE).then_some(lane)
     }
@@ -1035,18 +1052,11 @@ impl Page {
         lamps.iter().for_each(|lamp| paint::shine(&mut under, lamp));
         painter.add(Shape::mesh(under));
 
-        let cooling = self.cool(ui, view);
-        let quiet = self.held().is_none();
-        let known = self.copper.take().filter(|copper| quiet && copper.of == *view);
-        let copper = known.unwrap_or_else(|| self.paint_copper(view, &light));
-        let known = self.notes.take().filter(|(of, _, paint)| {
-            let dry = !cooling && !paint.cooling;
-            quiet && of == view && (dry || paint.at.elapsed() < COOLS_EVERY)
-        });
-        let fresh = || (Arc::new(self.paint_notes(view, &light)), Paint { at: Instant::now(), cooling });
-        let (notes, paint) = known.map_or_else(fresh, |(_, mesh, paint)| (mesh, paint));
-        for mesh in [&copper.mesh, &notes] {
-            painter.add(Shape::mesh(Arc::clone(mesh)));
+        let cools = self.cool(ui, view);
+        let pictures = self.paint(view, &cools);
+        let lanes = || pictures.lanes.iter().flatten();
+        for mesh in lanes().map(|lane| &lane.copper).chain(lanes().map(|lane| &lane.notes)) {
+            painter.add(Shape::mesh(paint::lit(mesh, &light)));
         }
 
         let mut over = Mesh::default();
@@ -1054,6 +1064,7 @@ impl Page {
             self.draw_now(&mut over, view, &light, now);
         }
         let front = self.front(view, pointer);
+        let quiet = self.held().is_none();
         if let Some((lane, i)) = front.filter(|_| quiet && view.note > HINTED) {
             let band = &self.score.bands[lane];
             let b = &band.bodies[i];
@@ -1064,11 +1075,8 @@ impl Page {
         painter.add(Shape::mesh(over));
         self.draw_hand(&painter, view);
         self.draw_voice(&painter, view, now);
-        self.draw_names(&painter, view, front, &copper.edges);
-        if quiet {
-            self.copper = Some(copper);
-            self.notes = Some((*view, notes, paint));
-        }
+        self.draw_names(&painter, view, front, &pictures);
+        self.pictures = Some(pictures);
         if let Some(plate) = plate {
             painter.add(Shape::mesh(paint::upper_edge(plate, view.field)));
         }
@@ -1084,28 +1092,28 @@ impl Page {
         if moves || self.told || !quiet || self.is_sung_to() {
             // (egui's own clock wakes the window once a second at the latest)
             ui.ctx().request_repaint_after(Duration::from_millis(33));
-        } else if cooling {
+        } else if !cools.is_empty() {
             ui.ctx().request_repaint_after(COOLS_EVERY);
         }
     }
 
     /// What is new gets older while it is in view, and only then: whoever was away finds
-    /// it as it was. True if anything in view still changes its colour.
-    fn cool(&mut self, ui: &egui::Ui, view: &View) -> bool {
+    /// it as it was. The lanes in which something in view still changes its colour.
+    fn cool(&mut self, ui: &egui::Ui, view: &View) -> HashSet<usize> {
         let (dt, looks) = ui.input(|i| (i.unstable_dt.clamp(0.0, 1.0), i.focused));
         let (from, to) = (view.from, view.beat(view.field.right()));
         let bands = &self.score.bands;
-        let mut any = false;
+        let mut cools = HashSet::new();
         self.glow.retain(|sign, glow| {
             let lane = bands.iter().position(|b| b.channel == sign.0);
-            let y = lane.map(|lane| view.lane_y(lane)).filter(|y| view.field.y_range().contains(*y));
-            if y.is_some() && (from..to).contains(&(sign.1 as f64 * 1e-4)) {
-                any = true;
+            let lane = lane.filter(|lane| view.field.y_range().contains(view.lane_y(*lane)));
+            if let Some(lane) = lane.filter(|_| (from..to).contains(&(sign.1 as f64 * 1e-4))) {
+                cools.insert(lane);
                 glow.age += if looks { dt } else { 0.0 };
             }
             glow.age < COLD_S
         });
-        any
+        cools
     }
 
     /// The line stays in view while the song plays, if it was in view.
@@ -1184,60 +1192,87 @@ impl Page {
         })
     }
 
-    fn paint_copper(&self, view: &View, light: &Light) -> Copper {
-        let mut mesh = Mesh::default();
-        let mut edges: Vec<Option<Edges>> = self.score.bands.iter().map(|_| None).collect();
+    /// The lanes in view. Only what looks different now is painted anew.
+    fn paint(&mut self, view: &View, cools: &HashSet<usize>) -> Pictures {
+        let was = self.pictures.take().filter(|was| was.of == *view);
+        let mut was = was.map_or_else(Vec::new, |was| was.lanes);
+        let count = self.score.bands.len();
+        was.resize_with(count, || None);
+        let mut lanes: Vec<Option<Painted>> = (0..count).map(|_| None).collect();
         for lane in self.lanes(view) {
-            let own = Edges::of(view, self.band(lane), lane);
-            paint::band(&mut mesh, view, light, &own, lane);
-            edges[lane] = Some(own);
+            lanes[lane] = Some(self.paint_lane(view, lane, cools.contains(&lane), was[lane].take()));
         }
-        Copper { of: *view, mesh: Arc::new(mesh), edges }
+        Pictures { of: *view, lanes }
     }
 
-    /// The notes. (The one in the hand comes later.)
-    fn paint_notes(&self, view: &View, light: &Light) -> Mesh {
-        let mut mesh = Mesh::default();
-        let held = self.held();
-        let note = held.filter(|drag| drag.pull != Some(Pull::Track));
-        let place = note.and_then(|drag| Some(self.hand.steps[drag.here?].place));
-        for lane in self.lanes(view) {
-            let band = self.band(lane);
-            // (where each drum was drawn last, and how hard it was)
-            let mut last: HashMap<i64, (f32, f32)> = HashMap::new();
-            for (i, b) in band.bodies.iter().enumerate() {
-                let (left, right) = (view.x(b.beat), view.x(b.end));
-                if right < view.field.left() - 60.0 || left > view.field.right() || b.end <= b.beat {
-                    continue;
-                }
-                if held.is_some_and(|drag| drag.lane == lane && drag.body == Some(i)) {
-                    continue;
-                }
-                let glow = self.glow(b.step);
-                if let (Some(key), Some(_), None) = (b.key, b.tail, glow) {
-                    // Of hits that lie on one another from afar, one is enough
-                    let last = last.entry(key as i64).or_insert((f32::NEG_INFINITY, 0.0));
-                    if left - last.0 < 1.2 && b.vel <= last.1 {
-                        continue;
-                    }
-                    *last = (left, b.vel);
-                }
-                let form = self.form(view, band, lane, b);
-                let mut metal = self.metal(b.step);
-                // (of a chord pulled higher only the one note moves)
-                let alone = held.filter(|drag| matches!(drag.pull, None | Some(Pull::Pitch)));
-                let moves = alone.map_or(true, |drag| drag.was.note == b.note);
-                if moves && place == Some(self.hand.steps[b.step].place) {
-                    metal = blend(REST, BRASS, 0.55); // (it moves along)
-                } else if let Some(glow) = glow {
-                    let color = if glow.yours { 0xFFD98A } else { self.others.color(&glow.who).light };
-                    if let Some(from) = glow.from {
-                        paint::wake(&mut mesh, view, &form, from, color, 0.45 * glow.left(COLOR_S));
-                    }
-                    paint::halo(&mut mesh, &form, color, 5.0 + 13.0 * view.z, 0.5 * glow.left(HALO_S));
-                }
-                paint::note(&mut mesh, view, light, &form, metal);
+    fn paint_lane(&self, view: &View, lane: usize, cooling: bool, was: Option<Painted>) -> Painted {
+        let (band, touch) = (self.band(lane), self.touch(lane));
+        let light = Light { screen: view.field, lamps: &[] };
+        let was = was.filter(|was| was.of.looks_like(band));
+        let (of, edges, copper) = match was {
+            Some(was) if was.touch == touch && (!cooling && !was.cooling || was.at.elapsed() < COOLS_EVERY) => return was,
+            Some(was) => (was.of, was.edges, was.copper),
+            None => {
+                let (edges, mut mesh) = (Edges::of(view, band, lane), Mesh::default());
+                paint::band(&mut mesh, view, &light, &edges, lane);
+                (band.clone(), edges, Arc::new(mesh))
             }
+        };
+        let notes = Arc::new(self.paint_notes(view, &light, lane, &touch));
+        Painted { of, touch, edges, copper, notes, at: Instant::now(), cooling }
+    }
+
+    fn touch(&self, lane: usize) -> Touch {
+        let Some(drag) = self.held() else { return Touch::default() };
+        let note = Some(drag).filter(|drag| drag.pull != Some(Pull::Track));
+        let place = note.and_then(|drag| Some(self.hand.steps[drag.here?].place));
+        // (of a chord pulled higher only the one note moves)
+        let alone = matches!(drag.pull, None | Some(Pull::Pitch));
+        // (one that somebody has changed under the hand has no step any more)
+        let there = |b: &Body| self.hand.steps.get(b.step).is_some_and(|step| Some(step.place) == place);
+        let moves = |b: &Body| (!alone || b.note == drag.was.note) && there(b);
+        let bodies = self.band(lane).bodies.iter().enumerate();
+        Touch {
+            holds: drag.body.filter(|_| drag.lane == lane),
+            along: bodies.filter(|(_, b)| moves(b)).map(|(i, _)| i).collect(),
+        }
+    }
+
+    /// A lane's notes. (The one in the hand comes later.)
+    fn paint_notes(&self, view: &View, light: &Light, lane: usize, touch: &Touch) -> Mesh {
+        let mut mesh = Mesh::default();
+        let band = self.band(lane);
+        // (where each drum was drawn last, and how hard it was)
+        let mut last: HashMap<i64, (f32, f32)> = HashMap::new();
+        for (i, b) in band.bodies.iter().enumerate() {
+            let (left, right) = (view.x(b.beat), view.x(b.end));
+            if right < view.field.left() - 60.0 || left > view.field.right() || b.end <= b.beat {
+                continue;
+            }
+            if touch.holds == Some(i) {
+                continue;
+            }
+            let glow = self.glow(b.step);
+            if let (Some(key), Some(_), None) = (b.key, b.tail, glow) {
+                // Of hits that lie on one another from afar, one is enough
+                let last = last.entry(key as i64).or_insert((f32::NEG_INFINITY, 0.0));
+                if left - last.0 < 1.2 && b.vel <= last.1 {
+                    continue;
+                }
+                *last = (left, b.vel);
+            }
+            let form = self.form(view, band, lane, b);
+            let mut metal = self.metal(b.step);
+            if touch.along.binary_search(&i).is_ok() {
+                metal = blend(REST, BRASS, 0.55);
+            } else if let Some(glow) = glow {
+                let color = if glow.yours { 0xFFD98A } else { self.others.color(&glow.who).light };
+                if let Some(from) = glow.from {
+                    paint::wake(&mut mesh, view, &form, from, color, 0.45 * glow.left(COLOR_S));
+                }
+                paint::halo(&mut mesh, &form, color, 5.0 + 13.0 * view.z, 0.5 * glow.left(HALO_S));
+            }
+            paint::note(&mut mesh, view, light, &form, metal);
         }
         mesh
     }
@@ -1336,11 +1371,11 @@ impl Page {
     }
 
     /// The names of the tracks, and of the notes that have room for one.
-    fn draw_names(&self, painter: &Painter, view: &View, front: Option<(usize, usize)>, edges: &[Option<Edges>]) {
+    fn draw_names(&self, painter: &Painter, view: &View, front: Option<(usize, usize)>, pictures: &Pictures) {
         let field = view.field;
         for lane in self.lanes(view) {
             let band = self.band(lane);
-            draw_track(painter, view, band, lane, edges[lane].as_ref().and_then(Edges::top));
+            draw_track(painter, view, band, lane, pictures.edges(lane).and_then(Edges::top));
             if view.note < HINTED {
                 continue;
             }
