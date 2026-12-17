@@ -48,6 +48,10 @@ const TO_BEGIN: Duration = Duration::from_secs(3);
 const MOST_SAID: usize = 1 << 18;
 /// How a line begins that says that something of one's own came in.
 const YOURS: &str = "yours: ";
+/// Said once, to whoever comes.
+const WISHES: &str = "Everybody hears a wish at the same moment, so somebody else may already be doing it. If it \
+                      leaves something open, choose. If whoever wished then writes the notes, theirs are the ones \
+                      that were meant.";
 /// If a save came to nothing.
 const NOTHING: &str = "nothing of yours has arrived: your file was saved, and says nothing new. Look into it, \
                        and if what you wrote is missing, write it again";
@@ -117,6 +121,7 @@ fn join(song: &Path, name: Option<&str>) -> Result<(), String> {
     said.say(&format!("You are {} in {song_name}. Here: {others}.", called(&news.me)));
     said.say(&format!("Your file is {}. Edit it and save: everyone hears it a moment later.", own.display()));
     said.say("What the others do appears in it, so read it again before you write. `patina songs` explains the notes.");
+    said.say(WISHES);
     told.tell(house.news(version)).iter().for_each(|line| said.say(line));
     while !STOP.load(Ordering::Relaxed) {
         if rang.recv_timeout(NOW_AND_THEN).is_ok() {
