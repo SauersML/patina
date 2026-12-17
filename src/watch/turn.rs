@@ -428,6 +428,31 @@ mod tests {
         assert!(matches!(turn.now[..], [EventKind::Param { param: Param::Stutter, value, .. }] if value == 0.0), "{:?}", turn.now);
     }
 
+    /// A kit that joins has the panel's knobs where a player has turned them, unless a
+    /// text turns them.
+    #[test]
+    fn a_kit_that_joins_follows_the_panel() {
+        let old = "bpm 120\ntail 1\ntrack drums kit=909\nR:16\n";
+        let new = format!("{old}track more kit=909\n(BD:1)x16\n");
+        let bass_drum = |new: &str| {
+            let mut turn = between(old, new, 2.1).expect("a kit can join");
+            let mut vm = VoiceManager::new(RATE as f32, 10);
+            let mut player = Player::cut_in(&mut vm, song(old), 0.0);
+            Param::BdLevel.apply(&mut vm, 0.0);
+            let mut out = Vec::new();
+            for _ in 0..(4.0 * RATE) as usize {
+                if turn.at == player.frame() {
+                    turn.take_over(&mut player, &mut vm);
+                }
+                player.step(&mut vm);
+                out.push(vm.render_next().0);
+            }
+            level(&out[(2.4 * RATE) as usize..])
+        };
+        let (by_hand, by_text) = (bass_drum(&new), bass_drum(&format!("{new}automate bd_level\n1\n")));
+        assert!(by_hand < by_text - 40.0, "{by_hand} dB with the knob down, {by_text} dB where the text turns it up");
+    }
+
     /// An insert that a track never had comes in while its note is held.
     #[test]
     fn a_first_insert_comes_in_under_a_held_note() {
