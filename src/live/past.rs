@@ -55,6 +55,12 @@ impl Past {
         Some((knew, self.text(&text)))
     }
 
+    /// What was added after the one that knew this. Nothing, if there is none.
+    pub fn after(&self, knew: &Knew) -> Vec<(Knew, String)> {
+        let later = self.texts.iter().rposition(|(other, _)| other == knew).map_or(self.texts.len(), |at| at + 1);
+        self.texts[later..].iter().map(|(knew, text)| (knew.clone(), self.text(text))).collect()
+    }
+
     fn text(&self, lines: &[u32]) -> String {
         lines.iter().map(|n| self.lines[*n as usize].as_str()).collect()
     }

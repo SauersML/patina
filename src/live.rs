@@ -444,7 +444,7 @@ impl Song {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
         }
-        let made = self.found(file)?;
+        let made = self.found(file, false)?;
         if file == self.text {
             self.saved(self.version(), file.to_string());
         } else {
@@ -455,18 +455,18 @@ impl Song {
 
     /// The same for what somebody wrote in the file just before it was given the
     /// text it has now. They can't have read that one. But whoever writes there next
-    /// has, and doesn't know of this yet.
+    /// has, or one that stood there in between, and doesn't know of this yet.
     pub fn outside_before(&mut self, file: &str) -> Result<Option<usize>, Refused> {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
         }
         let now = self.past.pop();
-        let made = self.found(file);
+        let made = self.found(file, true);
         now.into_iter().for_each(|(knew, text)| self.past.add(knew, &text));
         made
     }
 
-    fn found(&mut self, file: &str) -> Result<Option<usize>, Refused> {
+    fn found(&mut self, file: &str, before: bool) -> Result<Option<usize>, Refused> {
         if file.len() > LONGEST_SONG {
             return Err(Refused::TooLong);
         }
@@ -480,9 +480,10 @@ impl Song {
             (made, _) => made,
         };
         if let Some(made) = made {
+            let later = std::mem::take(&mut self.past).after(&(version, also.clone()));
             also.push(made);
-            self.past = Past::default();
             self.past.add((version, also), file);
+            later.into_iter().filter(|_| before).for_each(|(knew, text)| self.past.add(knew, &text));
         }
         Ok(made)
     }
