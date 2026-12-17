@@ -164,14 +164,21 @@ impl Sheet {
             if swap(&new, &path) {
                 return Ok(true);
             }
-            if std::fs::read(&path)? != self.says.as_bytes() {
-                return Ok(false);
-            }
-            std::fs::rename(&new, &path).map(|()| true)
+            // This disk can't. So the one that goes keeps a second name, for what
+            // somebody is writing into it just now
+            let old = new.with_extension("old");
+            let _ = std::fs::hard_link(&path, &old);
+            let done = match std::fs::read(&path) {
+                Ok(now) if now == self.says.as_bytes() => std::fs::rename(&new, &path).map(|()| true),
+                now => now.map(|_| false),
+            };
+            // (and if it stays, it has only the one)
+            let _ = if matches!(done, Ok(true)) { std::fs::rename(&old, &new) } else { std::fs::remove_file(&old) };
+            done
         };
         let done = fill();
         if matches!(done, Ok(true)) {
-            // (nothing is there if this disk can't swap)
+            // (nothing is there if this disk can't give a file two names either)
             let before = std::fs::read(&new);
             if before.is_ok_and(|before| before != self.says.as_bytes()) {
                 self.was = Some((new, None, Instant::now()));
@@ -189,7 +196,8 @@ impl Sheet {
 }
 
 /// Let two files change places in one step. False: this disk can't, and nothing
-/// has happened. (There a save in the same instant as ours can be lost.)
+/// has happened. (There a file that somebody puts in its place in the same
+/// instant as we do can be lost.)
 #[cfg(any(target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 fn swap(a: &Path, b: &Path) -> bool {
     use std::ffi::{c_char, CString};
