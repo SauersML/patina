@@ -12,7 +12,7 @@ Nothing is ever written into a bar that has begun, so the file at the end is the
 take. The clock starts with the first sentence. A player who has `patina join
 band.song --as NAME` running writes in band.NAME.song, and else in band.song.
 """
-import fcntl, json, os, random, re, sys, time
+import fcntl, functools, json, os, random, re, sys, time
 from types import SimpleNamespace as Thing
 
 BPM, BARS, ROUND, TIMES = 64, 48, 4, 4
@@ -85,6 +85,7 @@ def written(evs, at):
     return " ".join(out)
 
 
+@functools.lru_cache(maxsize=8)
 def read(text):
     """The lines of notes, each with its track, bar and what it's for."""
     lines, track = [], None
@@ -212,7 +213,7 @@ def play(name, body, job, text, now):
             raise ValueError("too late, that sentence has gone")
         at = beat(gap)
         evs, end = events(body, at)
-        if not 1 <= len(evs) <= 4:
+        if not 1 <= len(evs) <= 3:
             raise ValueError("an ending has one to three notes")
         *way, (start, _, note, rest) = evs
         if start >= at + 4:
@@ -466,6 +467,15 @@ def rehearse(seed, slow=(15, 40)):
     return text, late
 
 
+def quotes(ending, sentence):
+    """Does it begin like one of the sentence's bars: the same place in the bar, the same note?"""
+    first = lambda evs: (evs[0][0] % 4, midi(evs[0][2]) % 12)
+    bars = {}
+    for e in sentence.events:
+        bars.setdefault(e[0] // 4, []).append(e)
+    return first(ending.events) in [first(evs) for evs in bars.values()]
+
+
 def account(text):
     """What can be counted in a take."""
     lines = read(text)
@@ -478,6 +488,9 @@ def account(text):
             if a.answer:
                 given += 1
                 begins += midi(a.answer.events[-1][2]) % 12 == midi(b.events[0][2]) % 12
+    # An ending beside its own sentence, and beside all the others of the same take
+    own = [quotes(s.answer, s) for s in done]
+    other = [quotes(s.answer, o) for s in done for o in said if o is not s]
     full = {bar_at(b / 4) for l in lines for e in l.events for b in range(int(4 * e[0]), int(4 * (e[0] + e[1])))}
     quiet = longest = 0
     for bar in range(1, BARS + 1):
@@ -486,7 +499,8 @@ def account(text):
     changes = sorted([s.rounds[0] for s in said] + [s.answer.bar for s in done])
     still = max(b - a for a, b in zip([1] + changes, changes + [BACK]))
     rounds = sum(len(s.rounds) for s in done) / max(1, len(done))
-    return Thing(sentences=len(said), finished=len(done), rounds=rounds, begins=begins, given=given,
+    return Thing(sentences=len(said), finished=len(done), quotes=sum(own) / max(1, len(own)),
+                 by_chance=sum(other) / max(1, len(other)), rounds=rounds, begins=begins, given=given,
                  silent=longest, still=still, last=sum(l.tag == "last" for l in lines),
                  floors=len({s.answer.who for s in done}))
 
@@ -501,7 +515,7 @@ def main():
     elif what == "play" and len(rest) == 2:
         done = save(*rest)
         print(done)
-        if done.startswith(("Played", "You left")):
+        if not done.startswith("Not played") or "too late" in done:
             print(listen(rest[0])[1])
     elif what == "pretend" and rest:
         pretend(rest[0], rest[1] if len(rest) > 1 else "1")
@@ -520,7 +534,8 @@ def main():
                         f.write(text)
             mean = lambda key: sum(getattr(a, key) for a in all_) / many
             print(f"thinking {how}: sentences {mean('sentences'):.1f}, finished {mean('finished'):.1f}, "
-                  f"after {mean('rounds'):.1f} times, begun on the given note {sum(a.begins for a in all_)} of "
+                  f"after {mean('rounds'):.1f} times, endings that quote their sentence {mean('quotes'):.0%} "
+                  f"(another one: {mean('by_chance'):.0%}), begun on the given note {sum(a.begins for a in all_)} of "
                   f"{sum(a.given for a in all_)}, who holds the floor {mean('floors'):.1f}, longest without anything "
                   f"new {max(a.still for a in all_)} bars, longest silence {max(a.silent for a in all_)} bars, "
                   f"last chord {mean('last'):.1f}, too late {late}")
