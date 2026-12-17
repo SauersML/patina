@@ -58,6 +58,7 @@ mod grid;
 pub mod growl;
 pub mod guitar;
 pub mod hammer;
+pub mod hand;
 pub mod hpf;
 pub mod inserts;
 pub mod keys;
