@@ -235,6 +235,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_song_can_begin_with_what_is_sung() {
+        let notes = [(0.5, 0.45, 60.0), (1.0, 0.45, 64.0), (1.5, 0.97, 67.0)];
+        let song = "bpm 120\nround 8 bars\ntrack lead\n";
+        assert_eq!(sung(song, "lead", &notes, 4.0).as_deref(), Ok(">9 C4:1 E4:1 G4:2"));
+    }
+
+    #[test]
     fn it_says_when_there_was_nothing() {
         let hand = Hand::read(SONG, None).unwrap();
         let silence = Take { x: &vec![0.0; RATE as usize], rate: RATE, played: None, from: 0.0, late: 0.0 };

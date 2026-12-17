@@ -7,7 +7,7 @@ name: sing
 
 on:
   push:
-    branches: [main, "sing/**"]
+    branches: ["sing/**"]
     paths: ["src/sing.rs", "src/sing/**", "src/hand/line.rs", "src/surface/sing.rs", "examples/singing.*", ".github/workflows/sing.yml"]
   workflow_dispatch:
 

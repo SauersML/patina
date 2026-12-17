@@ -79,8 +79,9 @@ the song open with you sees it as one change of yours.
 - **The microphone** is open only while you sing, and no recording is kept. Patina takes what your loudspeakers play out of it; headphones are better still.
 
 The same from a recording: `patina sing x.song take.wav --track lead --at m5`. It can't be
-written for guitars and bowed strings yet, nor into a song that has no note at all. A new
-track needs only its first line, `track bass patch=init`, and can be sung into.
+written for guitars and bowed strings yet. A new track needs only its first line, `track bass
+patch=init`, and can be sung into. So can a song that is still empty, if it goes round:
+`bpm 120`, `round 8 bars`, `track lead`.
 
 ## MIDI
 

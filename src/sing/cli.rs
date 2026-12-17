@@ -90,7 +90,8 @@ pub fn cli(args: &[String]) -> Result<(), String> {
 fn put_in(house: House, version: usize, splices: &[Splice], path: &Path) -> Result<(), String> {
     house.edit(version, splices).map_err(|refused| refused.to_string())?;
     let since = Instant::now();
-    while desk::read(path)? != house.news(version).text {
+    // (it isn't there for an instant while somebody saves it)
+    while desk::read(path).ok().as_ref() != Some(&house.news(version).text) {
         if since.elapsed() > PATIENCE {
             let why = house.trouble().unwrap_or_else(|| "nobody writes it there".into());
             return Err(format!("{} doesn't have the line: {why}", path.display()));
@@ -110,7 +111,9 @@ mod tests {
     /// them, and one that can be taken back.
     #[test]
     fn a_take_is_one_change_for_everybody() {
-        let dir = std::env::temp_dir().join(format!("patina-sing-{}", std::process::id()));
+        // (in two containers two programs may have the same number)
+        let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("patina-sing-{}-{now}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (song, wav) = (dir.join("a.song"), dir.join("a.wav"));
         let text = "bpm 120\ntrack chords\n[C4 E4 G4]:16\ntrack lead\n";
