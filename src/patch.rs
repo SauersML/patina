@@ -289,7 +289,30 @@ fn find_from(name: &str, beside: Option<&Path>, dir: &Path, in_music: Option<&Pa
     if let Some(more) = in_music.filter(|more| *more != dir) {
         places += &format!(" or {}", more.display());
     }
-    Err(format!("patch '{name}': there is no {file} next to the song or in {places}, and none built in"))
+    let hint = match nearest(name) {
+        Some(known) => format!("did you mean {known}?"),
+        None => "`patina patches` lists those that are".into(),
+    };
+    Err(format!("patch '{name}': there is no {file} next to the song or in {places}, and none built in; {hint}"))
+}
+
+/// The built-in name somebody meant who got a letter or two of it wrong.
+fn nearest(name: &str) -> Option<&'static str> {
+    // How many letters have to be changed, put in or taken out
+    let apart = |known: &str| {
+        let known: Vec<char> = known.chars().collect();
+        let mut row: Vec<usize> = (0..=known.len()).collect();
+        for (i, a) in name.to_lowercase().chars().enumerate() {
+            let mut corner = std::mem::replace(&mut row[0], i + 1);
+            for (j, b) in known.iter().enumerate() {
+                let here = (corner + usize::from(a != *b)).min(row[j] + 1).min(row[j + 1] + 1);
+                corner = std::mem::replace(&mut row[j + 1], here);
+            }
+        }
+        row[known.len()]
+    };
+    let (letters, known) = BUILT_IN.iter().map(|(known, _)| (apart(known), *known)).min()?;
+    (letters <= 2 && 2 * letters < known.len()).then_some(known)
 }
 
 /// Save the current sound to `dir`/user-N.patch, N = first free slot.
@@ -391,7 +414,13 @@ mod tests {
         }
         assert_eq!(find_from("sunbass", None, &start, None).unwrap(), "cutoff 1\n", "a song without a file");
         let e = find_from("sunbas", Some(&song), &start, None).unwrap_err();
-        assert!(e.contains("sunbas.patch"), "{e}");
+        assert!(e.contains("sunbas.patch") && e.ends_with("did you mean sunbass?"), "{e}");
+        for (wrong, right) in [("KitchenLight", "kitchen-light"), ("wetcat", "wet-cat"), ("aurroa", "aurora")] {
+            let e = find_from(wrong, None, &start, None).unwrap_err();
+            assert!(e.ends_with(&format!("did you mean {right}?")), "{e}");
+        }
+        let e = find_from("my-own-thing", None, &start, None).unwrap_err();
+        assert!(e.ends_with("`patina patches` lists those that are"), "{e}");
         // One that is there and can't be read is said, not passed over
         std::fs::write(song.join(DIR).join("aurora.patch"), [0xff, 0xfe]).unwrap();
         assert!(find_from("aurora", Some(&song), &start, None).is_err());

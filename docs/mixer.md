@@ -173,7 +173,7 @@ cycle, `shape_depth=` how deep it goes, `shape_smooth=` the seconds an edge take
 
 A send adds some of a track, after its fader, to an effect that all tracks share.
 **The reverb has a second way in:** `reverb_wet` sends the whole mix into it, and it is
-0.5 in a song that doesn't mention it. It sets how much goes in, not how loud the room
+0.3 in a song that doesn't mention it. It sets how much goes in, not how loud the room
 comes back: at 1 the room can be louder than the sound itself. To choose the room
 track by track, turn it off:
 
