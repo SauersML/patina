@@ -681,8 +681,8 @@ fn who_comes_back_brings_nothing_back_that_was_taken_out() {
     assert!(text.lines().all(|there| there != line), "{line} was taken out, and is there again: {text}");
 }
 
-/// The cable is cut, and at the other machine nobody runs Patina. Here very much is saved, one
-/// line at a time. Then the cable is mended, and the song's file there is as old as the cut, or
+/// The cable is cut, and at the other machine nobody runs Patina. Here much is saved, up to two
+/// hundred times, one line each. Then the cable is mended, and the song's file there is as old as the cut, or
 /// somebody has added a line to it with an editor. That takes nothing out here.
 fn one_was_away(name: &str, saved_there: bool) {
     let (here, there) = (Folder::new(&format!("{name}-near")), Folder::new(&format!("{name}-far")));
@@ -693,7 +693,9 @@ fn one_was_away(name: &str, saved_there: bool) {
     table.settle();
     table.cut();
     table.kill(1);
-    (0..number("LIVE_AWAY", 200)).for_each(|_| table.add(0));
+    // (`add` goes by the rest of the same division, so nine rounds have every pair)
+    let many = [20, 60, 200][number("LIVE_SEED", 1) / 3 % 3];
+    (0..many).for_each(|_| table.add(0));
     if saved_there {
         table.people.push(Person { name: "editor", song: far.clone(), file: far.clone(), program: None });
         table.add(2);
