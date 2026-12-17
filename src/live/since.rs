@@ -5,8 +5,9 @@
 // runs it knows the older text and keeps the E4 (past.rs). Now nobody is there. So whoever
 // leaves last writes down which lines the others have changed, in the folder for such
 // things (shelf.rs), and whoever comes next hears which of them say again what they said
-// before. That may be meant: from the file nobody can tell. So nothing is put back, and
-// where somebody has gone on with a line, or taken it out, nothing is said.
+// before, at once or when somebody saves that later. That may be meant: from the file
+// nobody can tell. So nothing is put back, and where somebody has gone on with a line, or
+// taken it out, nothing is said.
 
 use super::{called, house::is_somebody, lines::hash, words::turned};
 use crate::shelf::Shelf;
@@ -28,12 +29,19 @@ pub(super) fn leave(song: &Path, began: &str, now: &str, written: &[(Range<usize
     let _ = if changed.is_empty() { std::fs::remove_file(note) } else { std::fs::write(note, changed) };
 }
 
-/// The first one comes, and this is what the song says. It's said once.
-pub(super) fn come(song: &Path, text: &str) -> Option<String> {
+/// The first one comes, and has from here on what the last ones have written down.
+pub(super) fn come(song: &Path) -> Option<String> {
     let note = note(song)?;
     let changed = std::fs::read_to_string(&note).ok()?;
     let _ = std::fs::remove_file(note);
-    Some(format!("{} says {}", song.file_name()?.to_string_lossy(), again(&changed, text)?))
+    Some(changed)
+}
+
+/// What an old copy has undone of that, if the song said `was` before.
+pub(super) fn undone(song: &Path, changed: &str, was: &str, text: &str) -> Option<String> {
+    let again = |text: &str| again(changed, text);
+    let said = again(text).filter(|_| again(was).is_none())?;
+    Some(format!("{} says {said}", song.file_name()?.to_string_lossy()))
 }
 
 /// Four lines for each one that somebody has changed: how many like it stood above it, and
@@ -110,6 +118,17 @@ mod tests {
         assert_eq!(after("D4", "E4", &larks.replace("E4", "F4")), None);
         assert_eq!(after("D4", "E4", &larks.replace("C4:1 E4\n", "")), None);
         assert_eq!(after("D4\n", "D4\nE4\n", SONG), None);
+    }
+
+    /// It is said of the save that brings it back, and of none after that.
+    #[test]
+    fn only_the_save_that_brings_it_back_is_said() {
+        let larks = SONG.replace("G4:4\nC4:1 D4", "G4:4\nC4:1 E4");
+        let after = |was: &str, text: &str| undone(Path::new("a/x.song"), "1 1\nlark\nC4:1 D4\nC4:1 E4\n", was, text);
+        let said = format!("x.song says `C4:1 D4` again in line 5, where lark had written `C4:1 E4`. {WHY}");
+        assert_eq!([after(&larks, SONG), after("", SONG)], [Some(said.clone()), Some(said)]);
+        assert_eq!(after(SONG, &format!("{SONG}A4\n")), None);
+        assert_eq!(after(&larks, &format!("{larks}A4\n")), None);
     }
 
     /// What somebody saved in the song's own file they may take back there. Lines that came
