@@ -1,0 +1,65 @@
+name: hare suite
+# A throwaway. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-suite"]
+permissions: { contents: read }
+concurrency: { group: hare-suite, cancel-in-progress: true }
+env: { CARGO_TERM_COLOR: never, CARGO_INCREMENTAL: 0 }
+jobs:
+  whole:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { key: ubuntu-24.04, save-if: false }
+      - run: cargo test --features editor --no-fail-fast
+
+  light:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+      - run: cargo test --release --no-default-features --no-fail-fast
+
+  renders:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+      - run: |
+          # renders of the songs in the repo, old against new, to the byte
+          set +e; export CARGO_TERM_COLOR=never
+          sccache --show-stats > /dev/null 2>&1 || export RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER=
+          export OUT=$PWD; git init -q ~/p; cd ~/p; git remote add origin https://github.com/SauersML/patina
+          for c in 82b5f04467bf6f439200ef89709c00cc26d979e1 58a84a117e3594e0d051ce3c827ab2486526ed9d; do
+            git fetch -q --depth 1 origin $c && git checkout -q FETCH_HEAD || exit 7
+            cargo build --release --no-default-features --example bounce > $OUT/build.txt 2>&1 || { tail -40 $OUT/build.txt; exit 8; }
+            cp target/release/examples/bounce ~/bounce-$c
+          done
+          echo "built at $(date +%T)"
+          mkdir -p ~/w
+          cat > ~/one.sh <<'X'
+          f=$1; how=$2; n=$(basename $f .song)-$how; r=""
+          [ $how = range ] && r="--range 24..40"
+          [ $how = later ] && r="--range 70..78"
+          for v in 82b5f04467bf6f439200ef89709c00cc26d979e1 58a84a117e3594e0d051ce3c827ab2486526ed9d; do timeout 200 ~/bounce-$v $f ~/w/$n-$v.wav --threads 1 $r > ~/w/$n-$v.txt 2>&1 || echo "$n: $(tail -1 ~/w/$n-$v.txt | cut -c1-120)"; done
+          if [ -s ~/w/$n-82b5f04467bf6f439200ef89709c00cc26d979e1.wav ]; then cmp ~/w/$n-82b5f04467bf6f439200ef89709c00cc26d979e1.wav ~/w/$n-58a84a117e3594e0d051ce3c827ab2486526ed9d.wav && echo "SAME $n"; : > ~/w/$n-82b5f04467bf6f439200ef89709c00cc26d979e1.wav; : > ~/w/$n-58a84a117e3594e0d051ce3c827ab2486526ed9d.wav; fi
+          X
+          (for f in songs/*.song; do echo $f range; echo $f later; done; for f in songs/the-long-way-home.song songs/polaris.song $(ls -S songs/*.song | tail -12); do echo $f whole; done) > ~/list
+          timeout 1800 xargs -P 4 -L 1 bash ~/one.sh < ~/list > $OUT/same.txt 2>&1
+          echo "of $(wc -l < ~/list) renders $(grep -c ^SAME $OUT/same.txt) are the same; the others:"
+          grep -v ^SAME $OUT/same.txt | head -60
+          echo "done at $(date +%T)"
+
+
