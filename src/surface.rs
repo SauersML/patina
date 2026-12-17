@@ -1146,6 +1146,7 @@ impl Page {
             let there = band.bodies.iter().enumerate().filter(|(_, b)| b.end > b.beat);
             let there = there.filter(|(_, b)| view.x(b.end) > field.left() && view.x(b.beat) < field.right());
             let seen: Vec<(usize, &Body, Rect)> = there.map(|(i, b)| (i, b, view.around(band, lane, b))).collect();
+            let (mut names, mut without) = (Vec::new(), HashSet::new());
             for (i, b, r) in seen.iter().filter(|(i, _, r)| r.height() > HINTED && named(*i)) {
                 let Some(name) = b.key.and_then(|key| band.name_of(key)) else { continue };
                 let (mut size, mut color, mut y) = ((0.62 * r.height()).round().min(21.0), INK, r.center().y);
@@ -1164,14 +1165,22 @@ impl Page {
                 };
                 let letters = Rect::from_min_size(pos2(left, y - 0.36 * size), vec2(text.size().x, 0.72 * size));
                 let fits = b.tail.is_some() || letters.right() < r.right() - 4.0;
-                // No name is better than half of one, except in front
+                // No name is better than half of one, except in front, and of a chord none is
+                // better than some
                 let free = || seen.iter().all(|(k, _, other)| k == i || !other.intersects(letters));
                 let front = front == Some((lane, *i));
                 let shows = if front { 1.0 } else { ((r.height() - HINTED) / (NAMED - HINTED)).min(1.0) };
-                if fits && (front || free()) {
-                    let at = pos2(left, y - 0.5 * text.size().y);
-                    painter.galley_with_override_text_color(at, text, color.gamma_multiply(shows));
+                let has_room = fits && free();
+                if !has_room {
+                    without.insert(b.step);
                 }
+                if has_room || fits && front {
+                    let at = pos2(left, y - 0.5 * text.size().y);
+                    names.push((b.step, front, at, text, color.gamma_multiply(shows)));
+                }
+            }
+            for (.., at, text, color) in names.into_iter().filter(|name| name.1 || !without.contains(&name.0)) {
+                painter.galley_with_override_text_color(at, text, color);
             }
         }
     }
@@ -1252,7 +1261,10 @@ fn draw_track(painter: &Painter, view: &View, band: &Band, lane: usize, top: Opt
     let first = band.bodies.iter().map(|b| b.beat).fold(f64::INFINITY, f64::min);
     let beside = view.band(band, lane, first + 1.0).0;
     let top = top.unwrap_or(view.lane_y(lane));
-    let over = (top - 0.5 * size.y - 1.0).max(view.lane_y(lane) - 0.5 * (view.lane - size.y));
+    let free = (top - 0.5 * size.y - 1.0).max(view.edge() + 0.5 * size.y);
+    let over = free.max(view.lane_y(lane) - 0.5 * (view.lane - size.y));
+    // (right under the edge of a drum machine's band its rows have their names)
+    let over = if band.drums { lerp(over, free, rows_show(view)) } else { over };
     // (it goes there while the band's beginning goes out of sight)
     let y = lerp(beside, over, ((inside - left) / 40.0).clamp(0.0, 1.0));
     painter.galley(pos2(left.max(inside), y - 0.5 * size.y), text, TXT_LOW);
