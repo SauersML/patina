@@ -464,8 +464,8 @@ impl Song {
 
     /// The file, as it was found on disk, and not half written. What an editor,
     /// a script or git has changed in it becomes an edit. It is compared with
-    /// the closest text that was in the file since it was last changed that
-    /// way, and with what it was changed to: an older copy doesn't take back
+    /// the closest text that was in the file lately, with what has been changed
+    /// that way since, and with what it was changed to: an older copy doesn't take back
     /// what others have done meanwhile, and saved again as it was it changes
     /// nothing (None, though `unsaved` then has something to write). If it was set
     /// aside, though, it is made `again`. Another song altogether replaces what is
@@ -563,7 +563,7 @@ impl Song {
         };
         if let Some(made) = made {
             also.push(made);
-            self.past = Past::default();
+            self.past = self.past_of_the_file();
             self.past.add((version, also), file);
         }
         Ok(made)
@@ -621,6 +621,22 @@ impl Song {
         let whole = |i: usize| new.ends_with('\n') && (i == 0 || there.as_bytes()[i - 1] == b'\n');
         let (i, _) = there.match_indices(new).find(|(i, _)| there == new || whole(*i))?;
         Some(from + i..from + i + new.len())
+    }
+
+    /// What stood in the file lately, each time with all that was made there since. Two who
+    /// have nothing but the file are one and the same here, so whoever saves next has made
+    /// that. But they may have read the file before others wrote what stands there now.
+    fn past_of_the_file(&self) -> Past {
+        let mut past = Past::default();
+        let knew: Vec<Knew> = self.past.knew().filter(|(version, _)| self.lately().contains(version)).cloned().collect();
+        for (version, mut also) in knew.into_iter().rev().take(LATELY).rev() {
+            also.extend((version..self.version()).filter(|edit| called(self.who(*edit)) == called(&self.me)));
+            also.sort();
+            also.dedup();
+            let text = self.page_in(version, &also).text(&self.edits);
+            past.add((version, also), &text);
+        }
+        past
     }
 
     /// The versions that are quick to go back to.

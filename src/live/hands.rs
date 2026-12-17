@@ -169,3 +169,24 @@ fn who_had_the_old_file_open_takes_nothing_out_of_the_new_one() {
     own.outside(&with(SONG, "# three\n", "# editor\n")).unwrap();
     all_there(&own, &["# crow\n", "# editor\n"]);
 }
+
+/// Two have nothing but the file open. One of them has read it before lark's line came,
+/// and saves after the other one, who had it.
+#[test]
+fn of_two_in_the_file_neither_takes_out_what_it_has_not_read() {
+    let (mut song, mut lark) = (Song::open("file.aaaaa", SONG).unwrap(), Song::join("lark.aaaaa"));
+    let mut way = Way::between(&mut song, &mut lark);
+    way.arrive(&mut song, &mut lark);
+    says(&mut lark, "# one\n", "# lark\n");
+    way.arrive(&mut song, &mut lark);
+    let read = song.save().unwrap().to_string();
+    song.outside(&with(&read, "# two\n", "# first\n")).unwrap();
+    let second = with(SONG, "# three\n", "# second\n");
+    song.outside(&second).unwrap();
+    all_there(&song, &["# lark\n", "# second\n"]);
+
+    // What came from the file can be taken out there again, whoever put it in
+    song.save().unwrap();
+    song.outside(&with(SONG, "# one\n", "# lark\n")).unwrap().unwrap();
+    assert_eq!(song.text(), with(SONG, "# one\n", "# lark\n"));
+}
