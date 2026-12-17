@@ -26,6 +26,8 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// Nobody reads a file, thinks and saves it again in less than this.
+const READ_IN: Duration = Duration::from_secs(2);
 /// How often a file is looked at. A text counts once two looks agree.
 const LOOK_EVERY: Duration = Duration::from_millis(40);
 /// Nobody waits longer than about this for the thread, however much it hears.
@@ -317,6 +319,7 @@ impl House {
             has_song: false,
             hand: None,
             late: None,
+            wrote: Vec::new(),
             old: None,
             doubt: None,
             tried: Instant::now(),
@@ -528,6 +531,8 @@ struct Host {
     /// What somebody wrote in the file just before we did, and what can't be read
     /// yet.
     late: Option<(String, u64)>,
+    /// Which versions have come into the file, and when: those of the last moments (`READ_IN`).
+    wrote: Vec<(usize, Instant)>,
     /// An older text that was saved in one's own file last.
     old: Option<String>,
     /// Since when the file's text can't be read, and when that was last tried.
@@ -686,7 +691,9 @@ impl Host {
                 }
                 _ => {}
             }
+            let new = self.wrote.iter().find(|(_, since)| since.elapsed() < READ_IN);
             let mut room = self.inner.room.lock();
+            room.song.is_new_from(new.map_or(usize::MAX, |(version, _)| *version));
             let was = room.broken.take();
             room.broken = match read.and(text) {
                 Ok(text) => take(&mut room, &mut self.old, text, stood, asks).err().map(|why| why.to_string()),
@@ -718,6 +725,8 @@ impl Host {
         let done = sheet.write(&text);
         if done == Ok(true) {
             self.inner.room.lock().song.saved(version, text);
+            self.wrote.retain(|(_, since)| since.elapsed() < READ_IN);
+            self.wrote.push((version, Instant::now()));
         }
         self.trouble(done.err());
     }
@@ -866,6 +875,8 @@ impl Host {
         drop(room);
         let still = if let Paper::Own(path) = &self.paper { set_aside_before(path) } else { Vec::new() };
         self.paper = Paper::Open(sheet);
+        // (how long the text has stood there, only whoever had the file before could say)
+        self.wrote.push((0, Instant::now()));
         self.inner.ring();
         still.iter().for_each(|there| self.say_where(there));
         Ok(())

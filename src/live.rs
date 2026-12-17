@@ -194,6 +194,8 @@ pub struct Song {
     /// The same with what has been saved since in it. None of these ever stood there: who
     /// saves something like it has read what was saved, and has taken out something else.
     mixed: Past,
+    /// From this version on, what stands there is too new to have been read.
+    new: usize,
     /// What the song's file may have known when it became mine, the oldest first.
     before: Vec<Knew>,
     /// The same for the old file that was last written in, and the `hash` of what stood
@@ -255,6 +257,7 @@ impl Song {
             text: String::new(),
             file: String::new(),
             past: Past::default(),
+            new: usize::MAX,
             older: Past::default(),
             mixed: Past::default(),
             before: Vec::new(),
@@ -473,6 +476,12 @@ impl Song {
         let (version, text) = self.unsaved()?;
         self.saved(version, text);
         Some(&self.text)
+    }
+
+    /// What the song has said from this version on has only just come into its file. Whoever
+    /// saves there now can hardly have read it.
+    pub fn is_new_from(&mut self, version: usize) {
+        self.new = version;
     }
 
     /// The file, as it was found on disk, and not half written. What an editor,
@@ -719,7 +728,7 @@ impl Song {
     fn read_for(&self, file: &str) -> Option<(Knew, String)> {
         let mut stood = Past::default();
         self.older.all().chain(self.past.all()).for_each(|(knew, text)| stood.add(knew, &text));
-        let best = stood.closest(file)?;
+        let best = stood.closest_before(file, self.new)?;
         let Some((knew, text)) = self.mixed.closest(file) else { return Some(best) };
         // (of two that are as close it takes the last)
         let mut both = Past::default();
