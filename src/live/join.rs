@@ -37,6 +37,8 @@ patina join <x.song> --pipe               the same for somebody elsewhere, line 
                                           over stdin and stdout";
 /// What somebody does within this time is said together.
 const TOGETHER: Duration = Duration::from_millis(150);
+/// By then it's in my own file. If not, it can't be written so soon, and it's said all the same.
+const WRITTEN: Duration = Duration::from_secs(2);
 /// How long to wait for a song that isn't there yet: it may come through a cable.
 const PATIENCE: Duration = Duration::from_secs(60);
 const NOW_AND_THEN: Duration = Duration::from_millis(200);
@@ -127,7 +129,14 @@ fn join(song: &Path, name: Option<&str>) -> Result<(), String> {
         if rang.recv_timeout(NOW_AND_THEN).is_ok() {
             std::thread::sleep(TOGETHER);
             let _ = rang.try_recv();
-            told.tell(house.news(told.version)).iter().for_each(|line| said.say(line));
+            // (whoever is told looks into their file at once, and writes from what it says)
+            let since = Instant::now();
+            let mut news = house.news(told.version);
+            while !news.is_there && since.elapsed() < WRITTEN {
+                std::thread::sleep(TOGETHER / 10);
+                news = house.news(told.version);
+            }
+            told.tell(news).iter().for_each(|line| said.say(line));
         }
     }
     Ok(())
@@ -798,6 +807,7 @@ mod tests {
             unheard: Vec::new(),
             saves: 0,
             missed: (0, Vec::new()),
+            is_there: true,
         }
     }
 

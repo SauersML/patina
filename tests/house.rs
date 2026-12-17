@@ -162,6 +162,32 @@ fn the_window_and_the_file_are_two_who_have_the_song_open() {
     assert!(house.news(0).aside.is_empty());
 }
 
+/// Whoever is told what somebody else has done looks into their own file at once. So the news
+/// says whether it's in there by now.
+#[test]
+fn what_is_there_by_the_news_is_in_my_own_file() {
+    let file = File::new("there", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    let (lark, own) = House::join(&file.path(), Some("lark"), SOON).unwrap();
+    let not_yet = AtomicUsize::new(0);
+    for n in 0..20 {
+        let line = format!("# {n}\n");
+        change(&window, "C4:1 D4\n", &format!("C4:1 D4\n{line}"));
+        wait("the new line in lark's file", || {
+            let news = lark.news(0);
+            if !news.text.contains(&line) {
+                return false;
+            }
+            // (on some disks there is no file for an instant)
+            let says = std::fs::read_to_string(&own).ok().filter(|_| news.is_there);
+            assert!(says.is_none_or(|text| text.contains(&line)), "{n}: it isn't there yet");
+            not_yet.fetch_add(usize::from(!news.is_there), Ordering::Relaxed);
+            news.is_there
+        });
+    }
+    assert!(not_yet.load(Ordering::Relaxed) > 0, "nobody ever asked in time");
+}
+
 /// Somebody has the song's file open in an editor and hasn't seen a new line in it. When
 /// they save, as it was or with something new, the line stays: the text without it is one
 /// that stood there before. It doesn't matter whether it came from the window or from a file
