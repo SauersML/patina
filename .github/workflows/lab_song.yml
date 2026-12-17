@@ -1,0 +1,42 @@
+# Lab only, not for main. One commit of the surface: its tests, its pictures, the suite.
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  COMMIT: 754ac6939e1bc4cf3cef6b92e026874d61a29dbc
+jobs:
+  # (named like main's job, so that it finds main's cache)
+  test-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: "false"
+      - name: The app's own tests
+        run: cargo test --features editor --bin patina
+      - name: The docs
+        if: ${{ !cancelled() }}
+        run: |
+          ls tests
+          cargo test --features editor --test doc_songs
+      - name: The help
+        if: ${{ !cancelled() }}
+        run: cargo run --features editor --bin patina -- --help
