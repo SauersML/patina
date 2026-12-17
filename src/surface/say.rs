@@ -349,11 +349,15 @@ impl Page {
         let rect = Rect::from_min_size(pos2(left, y), vec2(wide, ROW));
         let mut over = ui.new_child(UiBuilder::new().layer_id(LayerId::new(Order::Foreground, id)).max_rect(rect));
         let painter = over.painter().clone();
-        self.saying.typed = Some(rect.expand2(vec2(8.0, 2.0)));
-        painter.rect_filled(rect.expand2(vec2(8.0, 2.0)), CornerRadius::same(6), Color32::from_black_alpha(215));
+        // (it lies under the words, and is only as wide as they are: beside it others say something)
+        let ground = painter.add(Shape::Noop);
         pole(&painter, rect, [from, to], YOU);
         let words = TextEdit::singleline(&mut typing.words).id(id).font(FontId::proportional(SIZE)).text_color(YOU);
         over.add(words.frame(false).margin(Margin::ZERO).char_limit(LONGEST).desired_width(wide));
+        let long = painter.layout_no_wrap(typing.words.clone(), FontId::proportional(SIZE), YOU).size().x;
+        let typed = Rect::from_min_size(rect.min, vec2((long + 4.0).min(wide), ROW)).expand2(vec2(8.0, 2.0));
+        painter.set(ground, Shape::rect_filled(typed, CornerRadius::same(6), Color32::from_black_alpha(215)));
+        self.saying.typed = Some(typed);
         ui.input_mut(|i| {
             i.events.retain(|e| !matches!(e, Event::Key { .. } | Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut));
         });
@@ -564,6 +568,7 @@ mod tests {
         point(&mut player, Some("keys"), 5.0);
         strike(&mut player, "less busy");
         assert_eq!(player.page.saying.typing.as_ref().map(|t| t.words.as_str()), Some("less busy"));
+        assert!(player.page.saying.typed.is_some_and(|r| r.width() < 120.0), "it covers what stands beside it");
         assert_eq!(file.text(), SONG, "it is said before Enter");
         assert!(player.line().said().is_none(), "a space between two words has played the song");
         player.press(Modifiers::NONE, Key::Enter);
