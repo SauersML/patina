@@ -8,7 +8,9 @@
 // not at all than in the wrong bar.
 
 use super::page::{said, Chars, Edit, Page, What};
-use super::words::{self, around, broken, ends, in_word, is_note, put, Change, MARKS};
+use super::words::{
+    self, around, broken, ends, in_word, is_note, is_rest, letter, put, turns, whole_lines, Change, MARKS,
+};
 use std::ops::Range;
 
 /// A byte of what an edit brought.
@@ -73,6 +75,9 @@ pub(super) fn place(
             range
         }
     };
+    if has_mark(&old, at.start, edits) && !text[..range.start].ends_with(MARKS) {
+        return None;
+    }
     all.push(beside(text, range, mine)?);
     Some(all)
 }
@@ -96,6 +101,12 @@ fn chars(bytes: &[Byte]) -> Vec<Chars> {
 fn came_with((by, at): Byte, edits: &[Edit]) -> Option<Range<usize>> {
     let What::Pieces(pieces) = &edits[by].what else { return None };
     pieces.iter().map(|piece| piece.new.clone()).find(|new| new.contains(&at))
+}
+
+/// Whether this byte came right behind a mark: a length is one only there.
+fn has_mark(old: &[Byte], at: usize, edits: &[Edit]) -> bool {
+    let before = if at > 0 { Some(old[at - 1]) } else { old.first().and_then(|first| next(*first, false, edits)) };
+    before.is_some_and(|(by, at)| b":@>".contains(&edits[by].brings.as_bytes()[at]))
 }
 
 /// The byte before or behind this one, if it came together with it.
@@ -227,6 +238,18 @@ fn point(page: &Page, text: &str, old: &[Byte], at: usize, edits: &[Edit]) -> Op
         .or_else(|| is_at(further(right, old.last(), true), false))
 }
 
+/// Where whole lines can come in that had their place here, and how: between two lines. Behind
+/// somebody's notes a wish would only be a comment.
+pub(super) fn on_lines(text: &str, at: usize, new: &str) -> (usize, String) {
+    let fits = |at: &usize| whole_lines(new, (text[..*at].bytes().next_back(), text[*at..].bytes().next()));
+    let ends = text[at..].match_indices('\n').flat_map(|(i, _)| [at + i, at + i + 1]);
+    match [at].into_iter().chain(ends).chain([text.len()]).find(fits) {
+        Some(at) => (at, new.to_string()),
+        // (the last line has no end)
+        None => (text.len(), format!("\n{}", new.strip_suffix('\n').unwrap_or(new))),
+    }
+}
+
 /// Words for this place, with a space where they would run into others. None: they would be
 /// in the middle of a note.
 pub(super) fn beside(text: &str, mut at: Range<usize>, mut new: String) -> Option<Change> {
@@ -269,6 +292,11 @@ pub(super) fn fits(text: &str, changes: &[Change], closed: bool) -> bool {
     if changes.windows(2).any(|two| two[0].0.end > two[1].0.start) {
         return false;
     }
+    // No bracket goes without its other half
+    let turned = |k: usize| changes.iter().map(|(at, new)| turns(&text[at.clone()], new)[k]).sum::<isize>();
+    if closed && (turned(0) != 0 || turned(1) != 0) {
+        return false;
+    }
     let now = put(text, changes);
     let mut start = 0;
     let mut done = 0;
@@ -295,8 +323,9 @@ fn lines_with<'a>(text: &'a str, at: &Range<usize>) -> &'a str {
 fn closes(line: &str) -> bool {
     let (mut open, mut glides, mut before) = (Vec::new(), false, ' ');
     for (i, c) in line.char_indices() {
-        let in_chord = open.last() == Some(&']');
-        if in_chord && (":@|([".contains(c) || c == '>' && " [".contains(before)) {
+        let in_chord = open.contains(&']');
+        let rest = !letter(before) && is_rest(&line[i..line.len() - line[i..].trim_start_matches(letter).len()]);
+        if in_chord && (":@|[".contains(c) || c == '>' && " [(".contains(before) || rest) {
             return false;
         }
         match c {

@@ -557,7 +557,7 @@ fn another_version_is_told_apart() {
     drop((end, window));
     let mut heard = String::new();
     hear.read_to_string(&mut heard).unwrap();
-    assert!(heard.starts_with("patina 2 ") && heard.lines().count() == 1, "{heard}");
+    assert!(heard.starts_with("patina 3 ") && heard.lines().count() == 1, "{heard}");
     assert_eq!(file.text(), BASS.replace("D4", "E4"));
 }
 
