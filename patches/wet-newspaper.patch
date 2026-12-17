@@ -49,4 +49,4 @@ reverb_decay 0.35
 comp_in 1
 comp_threshold 0
 comp_ratio 2
-comp_makeup 3.2
+comp_makeup 5.8

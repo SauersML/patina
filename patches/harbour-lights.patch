@@ -37,7 +37,7 @@ decay 0.35
 sustain 0
 release 0.18
 vel_amp 0.5
-volume 0.785
+volume 1.000
 octave 4
 
 # Effects
@@ -49,3 +49,7 @@ echo_pingpong 0.7
 reverb_wet 0.3
 reverb_decay 0.75
 reverb_tone 3000
+comp_in 1
+comp_threshold 0
+comp_ratio 2
+comp_makeup 3.3

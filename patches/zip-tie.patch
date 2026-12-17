@@ -48,4 +48,4 @@ reverb_wet 0
 comp_in 1
 comp_threshold 0
 comp_ratio 2
-comp_makeup 4.6
+comp_makeup 1.9
