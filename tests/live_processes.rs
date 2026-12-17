@@ -1,0 +1,389 @@
+//! A song and real programs. Several `patina join` have it open, each with a
+//! file of its own, and all those files are saved at random: in place, or as a
+//! new file put where the old one was. Programs are killed in the middle, the
+//! first of them leaves, and the cable to another machine is cut and mended. In
+//! the end every file says the same, and every change stands, was built on, or
+//! is set aside. (What somebody saved the moment before their program was killed
+//! may be where the next one of that name has put it: x.NAME.before.song.)
+//!
+//! An ordinary run takes seconds. More: `LIVE_STEPS=3000 LIVE_SEED=7 cargo test
+//! --test live_processes`
+
+mod guest;
+
+use guest::Guest;
+use patina::rng::{seed, Rng};
+use std::collections::BTreeSet;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const BASS: &str = "bpm 120\ntrack bass\nC4:1 D4\n";
+
+fn number(variable: &str, or: usize) -> usize {
+    std::env::var(variable).map_or(or, |n| n.parse().unwrap())
+}
+
+/// Folders that are gone after the test.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("patina-processes-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        Self(folder)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// On Windows a file can't be opened in the moment it is replaced.
+fn patiently<T>(what: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    let start = Instant::now();
+    loop {
+        match what() {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && start.elapsed() < Duration::from_secs(5) => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            done => return done,
+        }
+    }
+}
+
+fn read(file: &Path) -> Option<String> {
+    patiently(|| std::fs::read_to_string(file)).ok()
+}
+
+/// One `patina join`.
+struct Program {
+    child: Child,
+    said: Arc<Mutex<String>>,
+}
+
+impl Program {
+    fn start(song: &Path, how: &[&str]) -> (Self, Option<(ChildStdin, ChildStdout)>) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_patina"))
+            .arg("join")
+            .arg(song)
+            .args(how)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let said = Arc::new(Mutex::new(String::new()));
+        let mut keep = |from: Box<dyn Read + Send>| {
+            let said = Arc::clone(&said);
+            std::thread::spawn(move || {
+                for line in BufReader::new(from).lines().map_while(Result::ok) {
+                    *said.lock().unwrap() += &format!("{line}\n");
+                }
+            });
+        };
+        keep(Box::new(child.stderr.take().unwrap()));
+        let cable = if how.contains(&"--pipe") {
+            child.stdin.take().zip(child.stdout.take())
+        } else {
+            keep(Box::new(child.stdout.take().unwrap()));
+            None
+        };
+        (Self { child, said }, cable)
+    }
+
+    /// Its file is its own by now, and not one that somebody left there.
+    fn is_ready(&self) -> bool {
+        self.said.lock().unwrap().contains("You are ")
+    }
+
+    fn kill(&mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+
+    /// Ctrl-C. (On Windows no program can press it for just one other.)
+    fn leaves(&mut self) {
+        if cfg!(windows) {
+            return self.kill();
+        }
+        let pid = self.child.id().to_string();
+        assert!(Command::new("kill").args(["-INT", &pid]).status().unwrap().success());
+        let start = Instant::now();
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(10), "it doesn't leave: {}", self.said.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Who has the song open, or had it.
+struct Person {
+    name: &'static str,
+    song: PathBuf,
+    /// Its own file, or the song's.
+    file: PathBuf,
+    program: Option<Program>,
+}
+
+/// One change that somebody saved.
+#[derive(Debug)]
+struct Save {
+    who: &'static str,
+    gone: Option<String>,
+    new: Option<String>,
+    at: Instant,
+    /// Its program was killed right after: perhaps nobody has heard it.
+    late: bool,
+}
+
+/// Cut by killing the programs at both ends.
+struct Cable([Program; 2]);
+
+struct Table {
+    people: Vec<Person>,
+    ends: [PathBuf; 2],
+    cable: Option<Cable>,
+    saves: Vec<Save>,
+    watcher: Guest,
+    rng: Rng,
+}
+
+impl Table {
+    fn below(&mut self, n: usize) -> usize {
+        (self.rng.next_u32() >> 8) as usize % n
+    }
+
+    fn sit(&mut self, i: usize) {
+        let person = &mut self.people[i];
+        person.program = Some(Program::start(&person.song, &["--as", person.name]).0);
+    }
+
+    fn kill(&mut self, i: usize) {
+        self.people[i].program.take().unwrap().kill();
+        let name = self.people[i].name;
+        let late = |save: &&mut Save| save.who == name && save.at.elapsed() < Duration::from_millis(400);
+        self.saves.iter_mut().filter(late).for_each(|save| save.late = true);
+    }
+
+    /// What those who were killed had in their files.
+    fn left(&self) -> String {
+        let files = |song: &PathBuf| std::fs::read_dir(song.parent().unwrap()).unwrap();
+        let paths = self.ends.iter().flat_map(files).map(|file| file.unwrap().path());
+        paths.filter(|path| path.to_string_lossy().contains(".before")).filter_map(|path| read(&path)).collect()
+    }
+
+    fn plug_in(&mut self) {
+        let [(a, a_pipe), (b, b_pipe)] = [0, 1].map(|end| Program::start(&self.ends[end], &["--pipe"]));
+        let ((mut to_a, mut from_a), (mut to_b, mut from_b)) = (a_pipe.unwrap(), b_pipe.unwrap());
+        let carry = |from: &mut dyn Read, to: &mut dyn Write| {
+            let mut piece = [0; 4096];
+            while let Ok(n @ 1..) = from.read(&mut piece) {
+                if to.write_all(&piece[..n]).and_then(|()| to.flush()).is_err() {
+                    break;
+                }
+            }
+        };
+        std::thread::spawn(move || carry(&mut from_a, &mut to_b));
+        std::thread::spawn(move || carry(&mut from_b, &mut to_a));
+        self.cable = Some(Cable([a, b]));
+    }
+
+    fn cut(&mut self) {
+        self.cable.take().into_iter().for_each(|mut cable| cable.0.iter_mut().for_each(Program::kill));
+    }
+
+    fn rest(&mut self, ms: usize) {
+        let until = Instant::now() + Duration::from_millis(ms as u64);
+        while Instant::now() < until {
+            self.watcher.look();
+            assert!(!self.watcher.diary.contains(&"mine"), "nobody was next");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Somebody changes a line of their file, or adds one, as an editor does.
+    fn save(&mut self, i: usize) {
+        if self.people[i].program.as_ref().is_some_and(|program| !program.is_ready()) {
+            return;
+        }
+        let file = self.people[i].file.clone();
+        let Some(text) = read(&file) else { return };
+        let mut lines: Vec<&str> = text.lines().collect();
+        let marks: Vec<usize> = (0..lines.len()).filter(|i| lines[*i].starts_with("# w")).collect();
+        let new = format!("# w{:05}", self.saves.len());
+        let who = self.people[i].name;
+        let mut save = Save { who, gone: None, new: Some(new.clone()), at: Instant::now(), late: false };
+        if marks.len() > 6 && self.below(3) > 0 {
+            let at = marks[self.below(marks.len())];
+            save.gone = Some(lines[at].to_string());
+            if self.below(3) == 0 {
+                lines.remove(at);
+                save.new = None;
+            } else {
+                lines[at] = &new;
+            }
+        } else {
+            let at = self.below(lines.len() + 1);
+            lines.insert(at, &new);
+        }
+        let text = lines.join("\n") + "\n";
+        if self.below(2) == 0 {
+            patiently(|| std::fs::write(&file, &text)).unwrap();
+        } else {
+            let beside = file.with_extension("new");
+            std::fs::write(&beside, &text).unwrap();
+            patiently(|| std::fs::rename(&beside, &file)).unwrap();
+        }
+        self.saves.push(save);
+    }
+
+    /// Everyone's file says what the watcher has, for a while.
+    fn settle(&mut self) -> String {
+        let start = Instant::now();
+        let mut same = Instant::now();
+        let mut before = String::new();
+        while same.elapsed() < Duration::from_millis(400) {
+            self.rest(20);
+            let text = self.watcher.song.text().to_string();
+            let other = self.people.iter().find(|p| p.program.is_some() && read(&p.file).as_ref() != Some(&text));
+            if other.is_some() || text != before {
+                same = Instant::now();
+            }
+            before = text;
+            if let Some(other) = other.filter(|_| start.elapsed() > Duration::from_secs(20)) {
+                let said = other.program.as_ref().map(|program| program.said.lock().unwrap().clone());
+                let theirs = read(&other.file);
+                panic!("{} has {theirs:#?}\nand the others {before:#?}\nIt said: {said:#?}", other.name);
+            }
+        }
+        before
+    }
+
+    /// Nothing that anyone saved is lost.
+    fn count(&self, text: &str) {
+        let left = self.left();
+        let there: BTreeSet<&str> = text.lines().filter(|line| line.starts_with("# w")).collect();
+        let all = self.watcher.song.aside();
+        let aside = |mark: &str| all.iter().any(|aside| aside.wanted.contains(mark));
+        let gone: BTreeSet<&str> = self.saves.iter().filter_map(|save| save.gone.as_deref()).collect();
+        for save in &self.saves {
+            if let Some(new) = &save.new {
+                let kept = there.contains(&new[..]) || gone.contains(&new[..]) || aside(new);
+                let kept = kept || save.late && left.contains(new);
+                assert!(kept, "{save:?} is lost, in {text}");
+            }
+        }
+        let marks = text.lines().filter(|line| line.starts_with("# w")).count();
+        assert_eq!(marks, there.len(), "something is there twice: {text}");
+        println!("{} saves, {marks} stand, {} set aside", self.saves.len(), all.len());
+    }
+}
+
+fn person(name: &'static str, song: &Path) -> Person {
+    Person { name, song: song.to_path_buf(), file: song.with_extension(format!("{name}.song")), program: None }
+}
+
+fn table(song: &Path, far: &Path, people: Vec<Person>, n: usize) -> Table {
+    let mut watcher = Guest::at(song, "watcher");
+    watcher.modest = true;
+    let rng = Rng::new(seed((number("LIVE_SEED", 1) * 100 + n) as u32));
+    Table { people, ends: [song.to_path_buf(), far.to_path_buf()], cable: None, saves: Vec::new(), watcher, rng }
+}
+
+fn soon(what: &str, is: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is() {
+        assert!(start.elapsed() < Duration::from_secs(20), "{what} never came");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn programs_come_and_go_and_nothing_is_lost() {
+    let folder = Folder::new("here");
+    let song = folder.0.join("x.song");
+    let people = ["lark", "wren", "crow", "newt"].map(|name| person(name, &song));
+    std::fs::write(&song, BASS).unwrap();
+    // The first of them, before anyone else is there
+    let mut first = person("first", &song);
+    first.program = Some(Program::start(&song, &["--as", "first"]).0);
+    soon("the first one's file", || read(&first.file).as_deref() == Some(BASS));
+    let mut table = table(&song, &song, people.into(), 1);
+    (0..table.people.len()).for_each(|i| table.sit(i));
+    // and somebody with an editor and nothing else
+    table.people.push(Person { name: "editor", song: song.clone(), file: song.clone(), program: None });
+    table.people.push(first);
+    let steps = number("LIVE_STEPS", 120);
+    for step in 0..steps {
+        let i = table.below(table.people.len());
+        let program = !matches!(table.people[i].name, "editor" | "first");
+        if step == steps / 2 {
+            // The first one goes, with the door and the song's file
+            table.settle();
+            let mut first = table.people.pop().unwrap();
+            first.program.take().unwrap().leaves();
+        } else if program && table.people[i].program.is_none() {
+            table.sit(i);
+        } else if program && table.below(12) == 0 {
+            table.kill(i);
+        } else {
+            table.save(i);
+        }
+        let ms = table.below(60);
+        table.rest(ms);
+    }
+    for i in 0..table.people.len() {
+        if table.people[i].program.is_none() && table.people[i].name != "editor" {
+            table.sit(i);
+        }
+    }
+    let text = table.settle();
+    assert_eq!(read(&song).as_deref(), Some(&text[..]));
+    table.count(&text);
+}
+
+#[test]
+fn a_cable_that_is_cut_and_mended_brings_everything() {
+    let (here, there) = (Folder::new("near"), Folder::new("far"));
+    let (song, far) = (here.0.join("x.song"), there.0.join("x.song"));
+    std::fs::write(&song, BASS).unwrap();
+    let mut people = vec![person("lark", &song), person("wren", &song)];
+    people[0].program = Some(Program::start(&song, &["--as", "lark"]).0);
+    soon("lark's file", || read(&people[0].file).as_deref() == Some(BASS));
+    let mut table = table(&song, &far, people, 2);
+    table.sit(1);
+    // The other machine has no song yet: it comes through the cable
+    table.plug_in();
+    soon("the song on the other machine", || read(&far).as_deref() == Some(BASS));
+    for name in ["crow", "newt"] {
+        table.people.push(person(name, &far));
+        table.sit(table.people.len() - 1);
+    }
+    for step in 0..number("LIVE_STEPS", 120) {
+        match step % 40 {
+            20 => table.cut(),
+            30 => table.plug_in(),
+            _ => {
+                let i = table.below(table.people.len());
+                table.save(i);
+            }
+        }
+        let ms = table.below(60);
+        table.rest(ms);
+    }
+    let text = table.settle();
+    assert_eq!((read(&song), read(&far)), (Some(text.clone()), Some(text.clone())));
+    table.count(&text);
+}
