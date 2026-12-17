@@ -54,7 +54,7 @@ impl File {
 
 /// What is there beside the song after a program was killed: a file that had this text
 /// and was to be replaced by one with the text `new`.
-fn leave(file: &File, number: usize, had: &str, new: &str, says: &str) {
+fn leave(file: &File, number: usize, had: &str, new: &str, says: impl AsRef<[u8]>) {
     let [had, new] = [had, new].map(|text| hash(text.as_bytes()));
     std::fs::write(file.0.join(format!(".x.song.{number}-{had:016x}-{new:016x}.was")), says).unwrap();
 }
@@ -336,6 +336,29 @@ fn what_is_saved_while_the_file_changes_hands_is_heard() {
     wait("what the editor wrote", || next.news(0).text == both && file.text() == both);
 }
 
+/// One's own file goes with its owner. An editor that has it open by then is heard.
+#[test]
+fn what_is_saved_in_ones_own_file_while_it_goes_is_heard() {
+    let file = File::new("own", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    let (lark, own) = House::join(&file.path(), Some("lark"), SOON).unwrap();
+    let mut editor = std::fs::File::options().write(true).open(&own).unwrap();
+    let gone = own.clone();
+    std::thread::scope(|all| {
+        all.spawn(move || {
+            wait("that it has gone", || !gone.exists());
+            editor.write_all(BASS.replace("D4", "F4").as_bytes()).unwrap();
+        });
+        drop(lark);
+    });
+    let new = BASS.replace("D4", "F4");
+    wait("what the editor wrote", || window.news(0).text == new && file.text() == new);
+    let own_files = || std::fs::read_dir(&file.0).unwrap().filter(|file| {
+        file.as_ref().unwrap().file_name().to_string_lossy().contains("lark")
+    });
+    assert_eq!(own_files().count(), 0);
+}
+
 /// The same when nobody else is there: it's heard before the last one has left, and
 /// nothing stays beside the song.
 #[test]
@@ -364,7 +387,7 @@ fn what_was_left_long_ago_is_set_aside_and_said() {
     let file = File::new("yesterday", BASS);
     let old = BASS.replace("120", "90");
     leave(&file, 1000, &old, BASS, &old);
-    leave(&file, 2000, &old, BASS, &old.replace("D4", "A2"));
+    leave(&file, 2000, &old, BASS, old.replace("D4", "A2"));
     let house = House::open(&file.path(), None).unwrap();
     wait("word of it", || house.news(0).left.is_some());
     let said = house.news(0).left.unwrap();
@@ -373,6 +396,22 @@ fn what_was_left_long_ago_is_set_aside_and_said() {
     let files = || std::fs::read_dir(&file.0).unwrap().count();
     wait("the other one gone", || files() == 2);
     assert_eq!((house.news(0).text.as_str(), file.text().as_str()), (BASS, BASS));
+}
+
+/// What can't be read as a text is nobody's to delete, and neither is a file that somebody
+/// has emptied.
+#[test]
+fn what_is_no_text_where_the_file_stood_is_set_aside_and_said() {
+    let file = File::new("bytes", BASS);
+    let odd = [BASS.as_bytes(), &[b'#', 0xe4, b'\n']].concat();
+    leave(&file, 1000, BASS, BASS, &odd);
+    leave(&file, 2000, BASS, BASS, "");
+    let house = House::open(&file.path(), None).unwrap();
+    wait("word of both", || house.news(0).left.is_some_and(|said| said.ends_with("x.before-2.song")));
+    let read = |name: &str| std::fs::read(file.0.join(name)).unwrap();
+    assert!(read("x.before.song") == odd && read("x.before-2.song").is_empty());
+    assert_eq!((house.news(0).text.as_str(), file.text().as_str()), (BASS, BASS));
+    assert_eq!(std::fs::read_dir(&file.0).unwrap().count(), 3);
 }
 
 /// Whoever kept the file was killed just before a text got there that has two changes

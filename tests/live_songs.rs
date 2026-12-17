@@ -594,7 +594,7 @@ fn a_late_save_takes_back_nothing_that_came_after_it_was_opened() {
 /// finds it where the file stood before, and has heard it from them already.
 #[test]
 fn a_late_save_that_two_find_one_after_the_other_comes_in_once() {
-    let mut room = Room::new(vec![open("a.1", BASS), open("b.1", BASS)], 1);
+    let mut room = Room::new(vec![open("file.1", BASS), open("file.2", BASS)], 1);
     room.meet();
     change(&mut room.songs[1], "C4", "E4");
     room.meet();
@@ -608,6 +608,47 @@ fn a_late_save_that_two_find_one_after_the_other_comes_in_once() {
     assert_eq!(room.songs[1].outside_before(&late, hash(BASS.as_bytes())).unwrap(), None);
     room.meet();
     assert_eq!(room.text(), text);
+}
+
+/// Somebody saves twice where the file stood before, and somebody else has it open there
+/// too and has seen neither.
+#[test]
+fn what_was_saved_late_and_then_once_more_comes_in_once() {
+    let mut song = open("file.1", BASS);
+    change(&mut song, "C4", "E4");
+    song.save().unwrap();
+    let late = format!("# late\n{BASS}");
+    song.outside_before(&late, hash(BASS.as_bytes())).unwrap().unwrap();
+    song.outside_before(&late.replace("D4", "A2"), hash(BASS.as_bytes())).unwrap().unwrap();
+    let both = format!("# late\n{}", BASS.replace("C4", "E4").replace("D4", "A2"));
+    assert_eq!((song.text(), song.aside().len()), (both.as_str(), 0));
+    song.save().unwrap();
+    song.outside_before(&format!("{BASS}# end\n"), hash(BASS.as_bytes())).unwrap().unwrap();
+    assert_eq!((song.text(), song.aside().len()), (format!("{both}# end\n").as_str(), 0));
+}
+
+/// Whoever had the file has heard two late saves, and is killed. The next one finds the
+/// second, and then a third.
+#[test]
+fn what_was_saved_late_twice_comes_in_once_for_the_next_one_too() {
+    let mut room = Room::new(vec![open("file.1", BASS), open("file.2", BASS)], 1);
+    room.meet();
+    change(&mut room.songs[1], "C4", "E4");
+    room.meet();
+    room.songs[0].save().unwrap();
+    let first = format!("# late\n{BASS}");
+    let second = first.replace("D4", "A2");
+    for late in [&first, &second] {
+        room.songs[0].outside_before(late, hash(BASS.as_bytes())).unwrap().unwrap();
+    }
+    room.meet();
+    let text = second.replace("C4", "E4");
+    assert_eq!(room.text(), text);
+    assert_eq!(room.songs[1].outside_before(&second, hash(BASS.as_bytes())).unwrap(), None);
+    let third = format!("{second}# end\n");
+    room.songs[1].outside_before(&third, hash(BASS.as_bytes())).unwrap().unwrap();
+    room.meet();
+    assert_eq!(room.text(), format!("{text}# end\n"));
 }
 
 /// It has been saved so often since that whole copies of it all would be too
