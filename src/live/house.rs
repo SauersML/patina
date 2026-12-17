@@ -593,7 +593,8 @@ impl Host {
                 (room.home, room.trouble) = (None, Some(format!("I can't get to the song's file: {why}")));
             }
             Ok(()) if home => room.trouble = None,
-            Ok(()) if cable && !room.song.is_linked(link) => room.ended = Some(String::new()),
+            // (they may go on talking after we have hung up: the reason stays)
+            Ok(()) if cable && room.ended.is_none() && !room.song.is_linked(link) => room.ended = Some(String::new()),
             _ => {}
         }
         if !room.fenced && (room.far || room.song.here().iter().any(|who| called(who) == CABLE)) {

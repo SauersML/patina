@@ -185,7 +185,7 @@ fn an_editor_takes_out_nothing_that_it_has_not_seen() {
 /// whoever saves last takes out what the other has saved since. Everyone hears that.
 #[test]
 fn two_who_have_only_the_songs_file_are_one() {
-    let file = File::new("one", BASS);
+    let file = File::new("alike", BASS);
     let window = House::open(&file.path(), Some("ada")).unwrap();
     file.save(&format!("{BASS}E4 F4\n"));
     wait("the first one's line", || window.news(0).text.ends_with("E4 F4\n"));
@@ -599,17 +599,21 @@ fn two_songs_of_one_name_stay_two() {
 }
 
 /// At the other end is another version of Patina, which puts changes together by other
-/// rules. Both ends hear that, and neither song changes.
+/// rules. Both ends hear that, whatever is said after it, and neither song changes.
 #[test]
 fn another_version_is_told_apart() {
     let file = File::new("version", BASS);
     let window = House::open(&file.path(), Some("ada")).unwrap();
     let ((ear, mut say), (mut hear, mouth)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
     let end = House::cable(&file.path(), ear, mouth).unwrap();
-    say.write_all(b"patina 1 old.1 has nothing\nready\nedit 1 old.1/1 | start@19 \"C4\" => \"F4\"\n").unwrap();
-    wait("that it is another version", || end.ended().is_some_and(|why| why.contains("another version of Patina")));
+    say.write_all(b"patina 1 old.1 has nothing\n").unwrap();
+    let is_told = || end.ended().is_some_and(|why| why.contains("another version of Patina"));
+    wait("that it is another version", is_told);
+    say.write_all(b"ready\nedit 1 old.1/1 | start@19 \"C4\" => \"F4\"\n").unwrap();
     change(&window, "D4", "E4");
     wait("the change in the file", || file.text() == BASS.replace("D4", "E4"));
+    wait("the change at this end", || end.news(0).text == BASS.replace("D4", "E4"));
+    assert!(is_told(), "{:?}", end.ended());
     drop((end, window));
     let mut heard = String::new();
     hear.read_to_string(&mut heard).unwrap();
