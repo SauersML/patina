@@ -1,0 +1,20 @@
+# Hull. A ship creaks in the dark. On one beat everything it has stored lets go,
+# and the creaking is a chord.
+# One instrument, `hull`, and one gesture: the lane called lean.
+
+bpm 72
+gate 1
+tail 2
+set reverb_wet=0
+
+track ship synth=hull alone=0s reverb_send=0.25 vel=0.9
+A1:2.5@1 R:1.5 | [A0 A1]:3.5@0.9 R:0.5
+[A1 E2 A2 C3 E3 B3]:8@0.55 | [F1 C2 A2 C3 E3 A3]:3@0.55 [D1 A1 F2 C3 E3 F3]:2@0.55 [A0 A1 E2 B2 E3]:2.5@0.55
+
+automate ship.lean
+0 0:12 1:0.01
+
+automate limit
+-10
+automate limit_ceiling
+-2

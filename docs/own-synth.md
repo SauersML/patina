@@ -62,6 +62,7 @@ track crash synth=anneal after=4s reverb_send=0.3
 | `ladder(x, 800hz, 0.8)` | 24 dB an octave, sings by itself near 1 |
 | `drive(x, 3)` `fold(x, 2)` `clip(x, 4)` | distortion, soft, folded and hard |
 | `delay(x, 9ms, 0.7)` | up to 250 ms, 60 if it moves; the last word feeds it back, so `1/pitch` is a string |
+| `creak(pitch, 0)` | two heavy plates that rub: at 0 they stick and crack, as unevenly as earthquakes, at 1 they slip once a period, all alike, a note; `creak(pitch, 0, 2)` is another place that rubs. As many slips a second at both ends |
 | `pan(x, -0.3)` `wide(x, 0.5, 300hz)` `mono(x)` `swap(x)` | the two ears; `wide` leaves what is under 300 Hz in the middle |
 
 **Things that move.** `exp(-t/60ms)` falls away. `env(5ms, 200ms, 0.5, 300ms)` is attack, decay, sustain, release. `path(p, 300hz, 1800hz, 500hz)` goes from point to point by equal ratios, `line(p, 0, 1, 0)` in straight lines. `smooth(x, 5ms)` rounds off jumps.
@@ -91,6 +92,17 @@ automate wind.together
 ```
 
 `together` is 0 for wind and 1 for a choir; between them the six singers of a note fall into step one after the other. Without a lane a held key gets there by itself in the time `wake` says (3 s), and when you let go it falls apart into wind again. `mouth` goes from oo to ah. It is made for A1 to C5: higher up it comes close to a plain tone. And it is heavy, about a fifteenth of a server's processor core for each note. The block is `patches/hush.patch`, a piece with it `songs/hush.song`.
+
+**One that comes with Patina: `synth=hull`,** a ship's hull that creaks until it sings. Nothing speeds up: the plates slip as many times a second at both ends, as often as the key says. Uneven, nearly all of those slips are too small to hear and a few carry everything; leaned on, they grow alike, and equal slips one after the other are the note. The iron changes with them: loose, every crack makes ten high plates clang, short and in tune with nothing, and the hold thumps; pressed together it rings in five broad, lower places. For now it plays through a song, not from the window.
+
+```song
+track ship synth=hull alone=0s reverb_send=0.2
+[A1 E2 A2 C3 E3]:8
+automate ship.lean
+0 0:4 1:0.01
+```
+
+`lean` is 0 for creaking and 1 for singing. Moved in one step, as here, everything the plates have stored lets go at once, and the crack is the beginning of the chord. Without a lane a held key leans in by itself in the time `alone` says. `iron` is how much of the hull rings along; plates and places stand still while the notes move, so every key gets a colour of its own. `light` is how bright it is. It is made for A0 to C5, and heavy at the bottom. A note takes about 5.5 % of a server's processor core. The block is `patches/hull.patch`, a piece with it `songs/hull.song`.
 
 Every synth starts equally loud: a few notes of it are measured when the song loads, so how loud it is in the mix belongs to the track (`gain=`). A formula that runs away ends its note or stops at a ceiling, and the song says so when it loads. It also says when a synth is too heavy to be played live.
 
