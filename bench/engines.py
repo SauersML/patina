@@ -259,7 +259,7 @@ def levels(x, vm, runs, cyc, at, grid_u=200.0, cycles=3.0, K=None):
 
 
 def throat(y, path, x, vm, runs, cyc, speed, voiced, hop=0.005, avg=3, shape="line",
-           cycles=3.0):
+           cycles=3.0, wide=0.0, own=False, lift=0.0):
     """Give every place of the moved sound the colour the take has there:
     each 10 ms piece through a short filter, E(f) / E(f / speed)."""
     H = int(hop * SR)
@@ -291,11 +291,23 @@ def throat(y, path, x, vm, runs, cyc, speed, voiced, hop=0.005, avg=3, shape="li
         ww = np.array([1 - abs(j - i) / (avg + 1) for j in range(lo, hi)])
         ww *= np.array([abs(f0s[j] / f0s[i] - 1) < 0.2 for j in range(lo, hi)])
         E = sum(w * L[j][:m] for w, j in zip(ww, range(lo, hi))) / ww.sum()
-        g = _between(E, f / f0s[i], shape) - _between(E, f / sp / f0s[i], shape)
+        if wide:
+            E = _wide(E, wide)
+        k = f / f0s[i]
+        if own:
+            # what each harmonic lacks at its new place, read between them
+            n = np.arange(1, m + 1)
+            g = _between(_between(E, n * sp, shape) - E, k / sp, shape)
+        else:
+            g = _between(E, k, shape) - _between(E, k / sp, shape)
         g = np.clip(g, -24, 24) * np.log(10) / 20
         q = np.fft.irfft(g, N)
         q[1:N // 2] *= 2
         q[N // 2 + 1:] = 0
+        if lift:
+            T = lift * SR / f0s[i]
+            u = np.arange(N) / T
+            q *= np.where(u < 1, 0.5 + 0.5 * np.cos(np.pi * np.clip(u, 0, 1)), 0)
         h = np.fft.irfft(np.exp(np.fft.rfft(q, N)), N)
         h[0] -= 1
         seg = np.zeros(N)
@@ -308,6 +320,19 @@ def throat(y, path, x, vm, runs, cyc, speed, voiced, hop=0.005, avg=3, shape="li
         j = np.arange(a, a + 3000)
         ok = (j >= 0) & (j < len(y))
         out[j[ok]] += r[ok]
+    return out
+
+
+def _wide(E, s):
+    """Levels averaged over what the ear hears as one: s of the harmonic's
+    number to each side."""
+    n = np.arange(len(E))
+    out = np.empty(len(E))
+    for k in n:
+        h = 1 + s * (k + 1)
+        j = n[max(0, int(k - h)):int(k + h) + 2]
+        w = np.clip(1 - np.abs(j - k) / h, 0, 1)
+        out[k] = (w * E[j]).sum() / w.sum()
     return out
 
 
@@ -326,11 +351,12 @@ def _between(E, k, shape):
 
 
 def head(x, vm, runs, cents, fade=0.5, quiet=0.45, mu=1.0, reach=2, colour="line",
-         avg=3, cycles=3.0):
+         avg=3, cycles=3.0, ramp=0.0001, wide=0.0, own=False, lift=0.0):
     n = len(x)
-    speed, cyc, v = tone_line(vm, runs, cents, n)
+    speed, cyc, v = tone_line(vm, runs, cents, n, ramp * SR)
     y, path, nj = _head(x, speed, cyc, v, vm, n, TAB, fade, quiet, mu, reach)
     info = {"splices": int(nj), "slip_ms": float(np.max(np.abs(path - np.arange(n)))) / SR * 1e3}
     if colour:
-        y = throat(y, path, x, vm, runs, cyc, speed, v, avg=avg, shape=colour, cycles=cycles)
+        y = throat(y, path, x, vm, runs, cyc, speed, v, avg=avg, shape=colour, cycles=cycles,
+                   wide=wide, own=own, lift=lift)
     return y, info

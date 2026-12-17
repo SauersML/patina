@@ -86,7 +86,7 @@ def main():
     print("%-6s %-8s %-10s " % ("move", "singer", "engine") + " ".join("%7s" % k[:7] for k in keys))
     tot = {}
     for name, mv, rows in res:
-        for nm, r in rows.items():
+        for nm, r in rows.items():  # LIMIT
             if not os.environ.get("SHORT"):
                 print("%-6s %-8s %-10s " % (mv, name, nm)
                       + " ".join("%7.2f" % r[k] if k in r else "      -" for k in keys))
