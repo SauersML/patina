@@ -367,12 +367,12 @@ pub struct Page {
     said: String,
 }
 
-/// Has Space been pressed for a page? (Whoever types, or has gone to a button with
-/// Tab, means that.)
-pub(crate) fn space_struck(ui: &egui::Ui) -> bool {
+/// Has Space been pressed for a page, with these keys? (Whoever types, or has gone to
+/// a button with Tab, means that.)
+pub(crate) fn space_struck(ui: &egui::Ui, with: Modifiers) -> bool {
     let struck = |e: &egui::Event| {
         let egui::Event::Key { key, pressed, repeat, modifiers, .. } = e else { return false };
-        *key == Key::Space && *pressed && !*repeat && modifiers.is_none()
+        *key == Key::Space && *pressed && !*repeat && modifiers.matches_exact(with)
     };
     !ui.ctx().wants_keyboard_input() && ui.input(|i| i.events.iter().any(struck))
 }
@@ -700,7 +700,7 @@ impl Page {
 
     /// Space: the song from the bar before the phrase in hand, or silence again.
     fn space(&mut self, ui: &egui::Ui) {
-        if self.drag.is_some() || !space_struck(ui) {
+        if self.drag.is_some() || !space_struck(ui, Modifiers::NONE) {
             return;
         }
         if self.line.is_none() {

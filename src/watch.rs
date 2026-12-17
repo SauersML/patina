@@ -354,6 +354,9 @@ impl Line {
             What::Song(_) => panic!("a song, from {:?}", place.second()),
         }
     }
+    pub(crate) fn chosen(&self) -> Vec<String> {
+        self.0.asked.lock().only.clone()
+    }
     pub(crate) fn say_became(&self, answer: Result<(), String>) {
         let mut asked = self.0.asked.lock();
         (asked.place, asked.answer) = (Place::Here, Some(answer));
