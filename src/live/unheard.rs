@@ -155,12 +155,13 @@ impl<'a> Unheard<'a> {
             self.try_without((&mut all, &mut seen), &best, |who| !stays(who));
             let whole = first.get_or_insert_with(|| best.clone());
             let other = |all: &Past| all.closest(file).filter(|(knew, _)| *knew != best);
-            let next = other(&all).or_else(|| {
-                let mut all = Past::default();
-                self.try_with(&mut all, (&best, whole), file);
-                all.add(best.clone(), &text);
-                other(&all)
-            });
+            let next = {
+                let mut both = Past::default();
+                self.try_with(&mut both, (&best, whole), file);
+                both.add(best.clone(), &text);
+                other(&all).into_iter().for_each(|(knew, text)| both.add(knew, &text));
+                other(&both)
+            };
             match next {
                 Some((knew, text)) => past.add(knew, &text),
                 None => break,
