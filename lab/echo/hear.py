@@ -72,8 +72,14 @@ class Vocabulary:
         long = family[min(h for h in lengths if h * ear.FPS > n)]
         m = round(short.held * ear.FPS)
         cut, there = PRE + n - 6, PRE + m - 6  # the windows see the end coming, too
+        if long.w.shape[1] <= cut:  # it has died away before the key comes up
+            self.made[key] = long.w, long.sure
+            return self.made[key]
         head = long.w[:, :cut]
         rest = short.w[:, there:]
+        if rest.shape[1] == 0:
+            self.made[key] = head, long.sure
+            return self.made[key]
         ratio = (long.w[:, cut - 3:cut].mean(1) / short.w[:, max(there - 3, 0):there].mean(1).clamp_min(1e-20)).clamp(1e-3, 1e3)
         w = torch.cat([head, rest * ratio[:, None]], 1)
         self.made[key] = w, long.sure

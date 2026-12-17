@@ -1,5 +1,5 @@
 name: echo lynx
-# An experiment: a recording becomes a song. Never merged as it is.
+# An experiment: a recording becomes a song. Never merged as it is. One machine only.
 on:
   push:
     branches: ["lab/echo-lynx"]
@@ -8,9 +8,9 @@ concurrency: { group: echo-lynx, cancel-in-progress: true }
 env:
   CARGO_TERM_COLOR: never
 jobs:
-  engine:
+  hear:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - id: kept
@@ -24,52 +24,14 @@ jobs:
         run: |
           cargo build --release --no-default-features --example bounce
           mkdir -p engine && cp target/release/examples/bounce engine/
-      - uses: actions/upload-artifact@v4
-        with: { name: engine, path: engine }
-  hear:
-    needs: engine
-    strategy:
-      fail-fast: false
-      matrix:
-        n: [0, 2, 4, 6, 8, 10]
-    name: song ${{ matrix.n }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: engine, path: engine }
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
       - run: |
-          chmod +x engine/bounce
           pip install -q numpy scipy
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-      - run: python lab/echo/run.py engine/bounce out ${{ matrix.n }}
+      - run: bash lab/echo/some.sh
+      - if: always()
+        run: python lab/echo/table.py out | tee -a "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "song-${{ matrix.n }}", path: "out/m*" }
-  theirs:
-    needs: hear
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { pattern: "song-*", path: out, merge-multiple: true }
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.10" }
-      - name: Basic Pitch, on the whole and on what Demucs takes apart
-        run: |
-          pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-          pip install -q demucs soundfile "basic-pitch[onnx]" "setuptools<80" scipy
-          for f in out/m*.wav; do
-            case "$f" in *again*) continue;; esac
-            n=$(basename "$f" .wav); n=${n#m}
-            python -m demucs -o out/apart "$f" > /dev/null 2>&1 || echo "demucs failed on $f"
-            python lab/echo/theirs.py out "$n" 2>/dev/null || echo "basic pitch failed on $n"
-          done
-      - run: python lab/echo/table.py out | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        with: { name: theirs, path: "out/*.theirs.json" }
+        with: { name: songs, path: "out/m*" }
