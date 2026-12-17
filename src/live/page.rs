@@ -40,6 +40,8 @@ pub(super) struct Edit {
     pub n: usize,
     pub what: What,
     pub brings: String,
+    /// It takes the whole song away, so its maker only asks: everyone sets it aside.
+    pub asks: bool,
 }
 
 /// What became of an edit.
@@ -58,6 +60,8 @@ pub(super) enum Why {
     /// It needs something that was set aside itself.
     Rests(usize),
     TooLong,
+    /// It only asked.
+    Asks,
 }
 
 /// Characters that came together, and the edit that took them away.
@@ -77,10 +81,6 @@ impl Run {
     fn stands(&self) -> bool {
         self.gone.is_none()
     }
-
-    fn overlaps(&self, c: &Chars) -> bool {
-        c.by == self.by && c.from < self.to && self.from < c.to
-    }
 }
 
 /// The song after some of the edits. What is gone keeps its place.
@@ -93,6 +93,7 @@ pub(super) struct Page {
 impl Page {
     pub fn apply(&mut self, i: usize, edits: &[Edit]) {
         let fate = match &edits[i].what {
+            _ if edits[i].asks => Err((0, Why::Asks)),
             What::Pieces(pieces) => self.replace(i, pieces, edits),
             What::Back(of) => self.take_back(i, *of, edits),
         };
@@ -125,25 +126,79 @@ impl Page {
         if size > LONGEST_SONG {
             return Err((0, Why::TooLong));
         }
+        let places = cut.iter().zip(&beside).map(|(cut, side)| match side {
+            Some(false) => [cut.first().map_or(self.runs.len(), |k| *k); 2],
+            Some(true) => [cut.last().map_or(0, |k| k + 1); 2],
+            None => [cut.first().map_or(0, |k| *k), cut.last().map_or(0, |k| k + 1)],
+        });
+        let places: Vec<[usize; 2]> = places.collect();
+        let was = self.whole(&places, edits);
         let mut runs = Vec::with_capacity(self.runs.len() + pieces.len());
+        let mut ends = Vec::with_capacity(pieces.len());
         let mut done = 0;
-        for ((piece, cut), side) in pieces.iter().zip(&cut).zip(beside) {
-            let point = match side {
-                Some(false) => cut.first().map_or(self.runs.len(), |k| *k),
-                _ => cut.last().map_or(0, |k| k + 1),
-            };
+        for (((piece, cut), side), [_, point]) in pieces.iter().zip(&cut).zip(beside).zip(places) {
             if side.is_none() {
                 cut.iter().for_each(|k| self.runs[*k].gone = Some(i));
             }
             runs.extend_from_slice(&self.runs[done..point]);
+            let start = runs.len();
             if !piece.new.is_empty() {
                 runs.push(Run { by: i, from: piece.new.start, to: piece.new.end, gone: None });
             }
+            ends.push([start, runs.len()]);
             done = point;
         }
         runs.extend_from_slice(&self.runs[done..]);
-        self.runs = runs;
+        let before = std::mem::replace(&mut self.runs, runs);
+        if let Some((p, by)) = self.torn(&ends, &was, i, edits) {
+            self.runs = before;
+            self.runs.iter_mut().filter(|run| run.gone == Some(i)).for_each(|run| run.gone = None);
+            return Err((p, Why::Changed(by)));
+        }
         Ok(Fate::Stands { root: i, back: false })
+    }
+
+    /// The first of these pieces where edit `i` and others have put a word together that no
+    /// song can have, and who brought the rest of it. (`was`: which were whole before.)
+    fn torn(&self, places: &[[usize; 2]], was: &[bool], i: usize, edits: &[Edit]) -> Option<(usize, usize)> {
+        let pieces = places.iter().zip(was).enumerate().filter(|(_, (_, was))| **was);
+        pieces.flat_map(|(p, (ends, _))| ends.map(|k| (p, k))).find_map(|(p, k)| {
+            let makers = self.broken(k, edits)?;
+            let other = makers.iter().copied().find(|by| *by != i)?;
+            makers.iter().any(|by| *by != other).then_some((p, other))
+        })
+    }
+
+    /// Whether there is no broken word at either end of these places.
+    fn whole(&self, places: &[[usize; 2]], edits: &[Edit]) -> Vec<bool> {
+        places.iter().map(|ends| ends.iter().all(|k| self.broken(*k, edits).is_none())).collect()
+    }
+
+    /// Who made the word before this run, or in it, letter by letter, if no song can have it.
+    fn broken(&self, k: usize, edits: &[Edit]) -> Option<Vec<usize>> {
+        let part = |run: &Run| &edits[run.by].brings[run.from..run.to];
+        // The word, up to the first characters that aren't in it
+        let mut near: Vec<(char, usize)> = Vec::new();
+        let left = self.runs[..k].iter().rev().filter(|r| r.stands());
+        for (c, by) in left.flat_map(|r| part(r).chars().rev().map(move |c| (c, r.by))) {
+            near.push((c, by));
+            if !words::in_word(c) {
+                break;
+            }
+        }
+        near.reverse();
+        let at: usize = near.iter().map(|(c, _)| c.len_utf8()).sum();
+        let right = self.runs[k..].iter().filter(|r| r.stands());
+        for (c, by) in right.flat_map(|r| part(r).chars().map(move |c| (c, r.by))) {
+            near.push((c, by));
+            if !words::in_word(c) {
+                break;
+            }
+        }
+        let text: String = near.iter().map(|(c, _)| *c).collect();
+        let word = words::broken(&text, at)?;
+        let of_word = text.char_indices().zip(&near).filter(|((at, _), _)| word.contains(at));
+        Some(of_word.map(|(_, (_, by))| *by).collect())
     }
 
     /// Put back what stood there before the edit `of`, which may have been
@@ -171,8 +226,17 @@ impl Page {
         if size > LONGEST_SONG {
             return Err((0, Why::TooLong));
         }
-        for (k, gone) in turns {
-            self.runs[k].gone = gone;
+        let own = |pair: &[Vec<usize>]| {
+            let own = || pair.iter().flatten();
+            [own().min().copied().unwrap_or(0), own().max().map_or(0, |k| k + 1)]
+        };
+        let ends: Vec<[usize; 2]> = cut.chunks(2).map(own).collect();
+        let was = self.whole(&ends, edits);
+        let turn = |(k, gone): (usize, Option<usize>)| (k, std::mem::replace(&mut self.runs[k].gone, gone));
+        let before: Vec<_> = turns.into_iter().map(turn).collect();
+        if let Some((p, by)) = self.torn(&ends, &was, i, edits) {
+            before.into_iter().for_each(|(k, gone)| self.runs[k].gone = gone);
+            return Err((p, Why::Changed(by)));
         }
         Ok(Fate::Stands { root, back: !back })
     }
@@ -265,6 +329,31 @@ impl Page {
         self.runs.iter().filter(|r| r.stands()).map(|r| &edits[r.by].brings[r.from..r.to]).collect()
     }
 
+    /// The pieces of an edit that changes this page's text so, and what it brings.
+    pub fn edit(&self, text: &str, changes: Vec<words::Change>) -> (Vec<Piece>, String) {
+        let mut brings = String::new();
+        let mut pieces = Vec::new();
+        for (range, new) in changes {
+            let old = self.old(text, range);
+            let from = brings.len();
+            brings.push_str(&new);
+            pieces.push(Piece { old, new: from..brings.len() });
+        }
+        (pieces, brings)
+    }
+
+    /// What a change of this part of the text replaces, or what it comes between.
+    pub fn old(&self, text: &str, range: Range<usize>) -> Old {
+        let part = |range: Range<usize>| self.standing(range).into_iter().map(|(_, chars)| chars);
+        if !range.is_empty() {
+            return Old::These(part(range).collect());
+        }
+        let at = range.start;
+        let left = text[..at].chars().next_back().map_or(0, char::len_utf8);
+        let right = text[at..].chars().next().map_or(0, char::len_utf8);
+        Old::Between(part(at - left..at).next(), part(at..at + right).next())
+    }
+
     /// What stands in this part of the text, and who brought it.
     pub fn standing(&self, range: Range<usize>) -> Vec<(usize, Chars)> {
         let mut at = 0;
@@ -284,30 +373,89 @@ impl Page {
         all
     }
 
-    /// Where these characters are in the text, or what came in their place.
-    pub fn place(&self, chars: &[Chars]) -> Option<Range<usize>> {
-        let ours = |r: &Run| chars.iter().any(|c| r.overlaps(c));
-        let first = self.runs.iter().position(ours)?;
-        let mut last = self.runs.iter().rposition(ours)?;
-        let (top, tail) = (self.runs[first], self.runs[last]);
-        let mut heirs: Vec<usize> = self.runs[first..=last].iter().filter_map(|r| r.gone).collect();
-        while let Some(next) = self.runs.get(last + 1).filter(|r| heirs.contains(&r.by)) {
-            heirs.extend(next.gone);
-            last += 1;
+    /// Where these characters are in the text, or what came in their place, and whether that
+    /// is sure. None: they were never in it.
+    pub fn place(&self, chars: &[Chars], edits: &[Edit]) -> Option<(Range<usize>, bool)> {
+        let mut chars = chars.to_vec();
+        loop {
+            let (start, first) = chars.iter().find_map(|c| self.edge((c.by, c.from), false, edits))?;
+            let (end, last) = chars.iter().rev().find_map(|c| self.edge((c.by, c.to - 1), true, edits))?;
+            let found = Some((start..end.max(start), first && last));
+            if first && last {
+                return found;
+            }
+            // What was replaced as a whole became all of what came, but no note a bar line
+            let notes = |chars: &[Chars]| words::notes(&said(chars, edits));
+            match chars.first().and_then(|c| self.replaced(c.by, c.from, edits)) {
+                Some((was, now)) if was == chars && !now.is_empty() && (notes(&now) || !notes(&was)) => chars = now,
+                _ => return found,
+            }
         }
-        let size = |runs: &[Run]| runs.iter().filter(|r| r.stands()).map(Run::len).sum::<usize>();
-        let (mut start, mut end) = (size(&self.runs[..first]), size(&self.runs[..=last]));
-        // A run may hold more than these
-        if top.stands() {
-            let from = chars.iter().filter(|c| top.overlaps(c)).map(|c| c.from).min()?;
-            start += from.saturating_sub(top.from);
-        }
-        if tail.stands() {
-            let to = chars.iter().filter(|c| tail.overlaps(c)).map(|c| c.to).max()?;
-            end -= tail.to.saturating_sub(to);
-        }
-        Some(start..end.max(start))
     }
+
+    /// Where this byte of an edit is, or the `end` of it, or of the word that came in its place.
+    pub fn edge(&self, (mut by, mut byte): (usize, usize), mut end: bool, edits: &[Edit]) -> Option<(usize, bool)> {
+        let mut sure = true;
+        loop {
+            let k = self.at(by, byte)?;
+            let before: usize = self.runs[..k].iter().filter(|r| r.stands()).map(Run::len).sum();
+            let Some((was, now)) = self.replaced(by, byte, edits) else {
+                return Some((before + byte - self.runs[k].from + usize::from(end), sure));
+            };
+            let (old, new) = (said(&was, edits), said(&now, edits));
+            if new.is_empty() {
+                return Some((before, false));
+            }
+            let (word, is) = words::became(&old, &new, offset(&was, by, byte)?);
+            sure &= is;
+            // Where nothing came it's before what is next, or behind the last
+            let mut to = if end { word.end.saturating_sub(1) } else { word.start };
+            if word.is_empty() {
+                end = word.start == new.len();
+                to = word.start - usize::from(end);
+            }
+            for c in now {
+                if to < c.to - c.from {
+                    (by, byte) = (c.by, c.from + to);
+                    break;
+                }
+                to -= c.to - c.from;
+            }
+        }
+    }
+
+    /// The run with this byte of an edit.
+    fn at(&self, by: usize, byte: usize) -> Option<usize> {
+        self.runs.iter().position(|r| r.by == by && r.from <= byte && byte < r.to)
+    }
+
+    /// If this byte is gone, all that went with it, and what came in its place.
+    fn replaced(&self, by: usize, byte: usize, edits: &[Edit]) -> Option<(Vec<Chars>, Vec<Chars>)> {
+        let gone = self.runs[self.at(by, byte)?].gone?;
+        let Some(Some(Fate::Stands { root, .. })) = self.fate.get(gone).copied() else { return None };
+        let both = edits[root].both(root);
+        let has = |chars: &[Chars]| offset(chars, by, byte).is_some();
+        let pair = both.chunks(2).find(|pair| has(&pair[0]) || has(&pair[1]))?;
+        let (was, now) = if has(&pair[0]) { (&pair[0], &pair[1]) } else { (&pair[1], &pair[0]) };
+        Some((was.clone(), now.clone()))
+    }
+}
+
+/// What these characters say.
+pub(super) fn said(chars: &[Chars], edits: &[Edit]) -> String {
+    chars.iter().map(|c| &edits[c.by].brings[c.from..c.to]).collect()
+}
+
+/// How far into these characters that byte is.
+fn offset(chars: &[Chars], by: usize, byte: usize) -> Option<usize> {
+    let mut before = 0;
+    for c in chars {
+        if c.by == by && c.from <= byte && byte < c.to {
+            return Some(before + byte - c.from);
+        }
+        before += c.to - c.from;
+    }
+    None
 }
 
 impl Piece {

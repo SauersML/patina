@@ -464,7 +464,10 @@ fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f
     let events = |n: usize| {
         if n == 12 {
             std::fs::write(&file, &text).expect("write the song");
-            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        // (somebody else's change comes by itself)
+        if (12..16).contains(&n) {
+            std::thread::sleep(std::time::Duration::from_millis(150));
         }
         if closer == 0 {
             return vec![];
