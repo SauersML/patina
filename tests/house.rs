@@ -799,6 +799,31 @@ fn what_was_set_aside_and_not_said_is_said_by_the_next() {
     }
 }
 
+/// Newt's program was killed, and the same old text lies beside the file twice. That isn't
+/// somebody who has saved it twice because they want it back, so the song stays.
+#[test]
+fn what_lies_there_twice_after_a_kill_was_not_saved_twice() {
+    let file = File::new("lies-twice", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    change(&window, "120", "100");
+    let read = BASS.replace("120", "100");
+    change(&window, "C4", "E4");
+    let (newt, _) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    change(&newt, "D4", "F4");
+    let now = read.replace("C4", "E4").replace("D4", "F4");
+    wait("Newt's F4", || window.news(0).text == now && file.text() == now);
+    drop(newt);
+    file.has_only(&["x.song"]);
+
+    // (Newt had read the 100 and not the E4, so the song has never said this)
+    std::fs::write(file.0.join("x.newt.song"), &read).unwrap();
+    let old = read.replace("D4", "F4");
+    [1000, 2000].into_iter().for_each(|number| leave_of("x.newt.song", &file, number, &read, &old, &old));
+    let (_newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    file.has_only(&["x.newt.song", "x.song"]);
+    assert_eq!((window.news(0).text, says(&own), file.text()), (now.clone(), now.clone(), now));
+}
+
 /// Newt's old file says something, and nobody can tell what Newt had read by then. So it
 /// changes nothing. It gets a name that everybody sees, and Newt is told.
 #[test]

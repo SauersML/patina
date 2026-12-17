@@ -369,6 +369,11 @@ impl Sheet {
                 continue;
             }
             let last = all.iter().rev().find(|(_, _, came, _)| *came == new);
+            // (it may have both its names, on a disk that gives a second one)
+            if last.is_some_and(|(.., was)| std::fs::read(was).is_ok_and(|was| was == text)) {
+                let _ = std::fs::remove_file(ours);
+                continue;
+            }
             let (number, stood) = last.map_or_else(|| (now(), 0), |(number, stood, ..)| (number + 1, *stood));
             // (if that fails it stays for whoever comes next)
             let was = named(&path, number, stood, new);
@@ -1032,6 +1037,23 @@ mod tests {
         // (the other old one said nothing new)
         until_the_old_ones_go(&mut next);
         assert_eq!(names(&dir), [".x.song.save.tmp", "x.before.song", "x.song"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Whoever was to put a new one there was stopped when it had both its names. Nobody has
+    /// saved that text, and certainly not twice.
+    #[test]
+    fn a_new_file_with_two_names_is_found_once() {
+        let Some((dir, path)) = folder("names", "bpm 120\n") else { return };
+        let (number, new) = (now(), "bpm 121\n");
+        let was = named(&path, number, hash(b"bpm 120\n"), hash(new.as_bytes()));
+        [&coming(&path, number, new.as_bytes()), &was].into_iter().for_each(|file| std::fs::write(file, new).unwrap());
+        let (mut next, _) = Sheet::open(&path).unwrap();
+        next.inherit();
+        assert_eq!(names(&dir), [was.file_name().unwrap().to_str().unwrap(), "x.song"]);
+        assert_eq!(heard(&mut next), (Ok(new.to_string()), Some(hash(b"bpm 120\n"))));
+        until_the_old_ones_go(&mut next);
+        assert_eq!(names(&dir), ["x.song"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1003,7 +1003,8 @@ impl Host {
 }
 
 /// Take what somebody has written in the file. An older text may be an old copy, so
-/// it does nothing. But whoever saves it in their own file twice wants it back. One
+/// it does nothing. But whoever saves it in their own file twice wants it back. (Not where
+/// the file stood before: two that say the same there are two files, not two saves.) One
 /// that `asks` is set aside first.
 fn take(
     room: &mut Room,
@@ -1013,7 +1014,8 @@ fn take(
     asks: bool,
 ) -> Result<(), Refused> {
     let song = &mut room.song;
-    let made = if old.as_ref() == Some(&text) {
+    let is_meant = stood.is_none() && old.as_ref() == Some(&text);
+    let made = if is_meant {
         let all = Splice { at: 0, old: song.text().to_string(), new: text.clone() };
         song.edit(song.version(), &[all])?
     } else if asks {
