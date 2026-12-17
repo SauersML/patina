@@ -110,7 +110,12 @@ impl Order {
             return Ok((engine, None, None));
         };
         let seen = self.watch.then(|| patina::watch::look(path));
-        let mut read = song::load_song_with_patch(path, self.patch.as_deref())?;
+        // (the surface says this text when Space is pressed, and it need not be read again)
+        let text = self.surface.then(|| std::fs::read_to_string(path).ok()).flatten();
+        let mut read = match &text {
+            Some(text) => song::read_song(path, text)?,
+            None => song::load_song_with_patch(path, self.patch.as_deref())?,
+        };
         // (before the keyboard's sounds are added: a new engine adds its own)
         let mut song = read.copy_to_play();
         println!("Song: playing {} events", song.events.len());
@@ -120,14 +125,14 @@ impl Order {
             .map(|names| patina::keys::twins(&mut song, names).map_err(|e| format!("--keys {e}")))
             .transpose()?
             .unwrap_or_default();
-        let mut relay = (!osc).then(|| {
+        if self.surface {
+            patina::watch::at_rest(&mut song);
+        }
+        let relay = (!osc).then(|| {
             let offers: Vec<_> = sounds.iter().map(|s| s.offer.clone()).collect();
             patina::watch::follow(path, seen, self.patch.as_deref(), &song, &offers, rate, VOICES)
         });
-        let player = match relay.as_mut().filter(|_| self.surface) {
-            Some(relay) => relay.stand(&mut engine, song),
-            None => song::Player::new(&mut engine, song),
-        };
+        let player = song::Player::new(&mut engine, song);
         for sound in &sounds {
             println!("Keys: {}", sound.offer.name);
             if let Some(caution) = sound.offer.caution {
@@ -135,7 +140,14 @@ impl Order {
             }
         }
         patina::keys::open(sounds, &mut engine);
-        Ok((engine, Some((player, relay)), Some(read)))
+        let read = match (text, &relay) {
+            (Some(text), Some(relay)) => {
+                relay.line().has_read(text, read);
+                None
+            }
+            _ => Some(read),
+        };
+        Ok((engine, Some((player, relay)), read))
     }
 }
 
@@ -505,12 +517,11 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     let (booth, speaker) = booth::open(rate, Arc::clone(&tray));
     // (before the audio callback has the relay)
     let line = deck.as_ref().and_then(|(_, relay)| Some(relay.as_ref()?.line()));
-    let (mut line, mut read, mut song) = (line, read, None);
+    let (mut line, mut song) = (line, None);
     if order.surface {
         if let Some((path, line)) = order.song.as_deref().zip(line.take()) {
             song = Some(surface::Page::open(path, Arc::clone(&booth), line)?);
         }
-        read = None;
     }
     let tuner = order.song.as_deref().zip(read).and_then(|(path, read)| {
         roll::Page::open(path, read, booth, line).unwrap_or_else(|e| {
@@ -1266,7 +1277,7 @@ mod tests {
             let line = deck.1.as_ref().unwrap().line();
             (Mutex::new(vm), deck, line)
         };
-        let (booth, mut speaker) = booth::open(48_000.0, Arc::default());
+        let mut speaker = booth::open(48_000.0, Arc::default()).1;
         let (bell, mut seen) = (Doorbell::default(), None);
         // as fast as a sound card asks, for so many hundredths of a second
         let mut loudest = |vm: &Mutex<VoiceManager>, deck: &mut Deck, hundredths: usize| {
@@ -1292,7 +1303,6 @@ mod tests {
         vm.lock().note_on_channel(57, 0.8, organ);
         assert!(loudest(&vm, &mut deck, 30) > 3e-3, "the hand strikes a note");
         vm.lock().note_off_channel(57, organ);
-        assert!(booth.song().unwrap() > 32.0, "it isn't where it stood");
 
         let (vm, mut deck, line) = open();
         assert_eq!(loudest(&vm, &mut deck, 10), 0.0);

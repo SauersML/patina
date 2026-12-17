@@ -436,9 +436,10 @@ fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f
     let (booth, speaker) = booth::open(RATE, Default::default());
 
     let mut engine = VoiceManager::new(RATE, 10);
-    let read = patina::song::load_song_with_patch(&file.to_string_lossy(), None).expect("a song that loads");
+    let mut read = patina::song::load_song_with_patch(&file.to_string_lossy(), None).expect("a song that loads");
+    patina::watch::at_rest(&mut read);
     let mut relay = patina::watch::follow(&file.to_string_lossy(), None, None, &read, &[], RATE, 10);
-    let mut player = relay.stand(&mut engine, read);
+    let mut player = patina::song::Player::new(&mut engine, read);
     let page = surface::Page::open(&file.to_string_lossy(), booth, relay.line()).expect("a song that loads");
     let vm = Arc::new(Mutex::new(engine));
     let mut ui = SynthUI::new(vm.clone());
@@ -508,8 +509,9 @@ fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f
         ui.update(ctx);
         if asked.take() {
             // (a picture doesn't wait until the song has been made ready)
-            let (mut vm, was) = (vm.lock(), player.place());
-            while player.place() >= was {
+            let (mut vm, mut was) = (vm.lock(), player.place() - 0.01);
+            while (player.place() - was - 0.01).abs() < 1e-3 {
+                was = player.place();
                 for _ in 0..480 {
                     player.step(&mut vm);
                     let out = vm.render_next();
