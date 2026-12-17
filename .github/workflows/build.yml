@@ -166,6 +166,16 @@ jobs:
         run: |
           rustup target add x86_64-apple-darwin aarch64-apple-darwin
           cargo xtask bundle-universal patina --release --no-default-features --features plugin,editor
+          # Finder shows this version (xtask/src/main.rs), and nothing may change once a plugin is signed
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          for plugin in target/bundled/Patina.clap target/bundled/Patina.vst3; do
+            for key in CFBundleShortVersionString CFBundleVersion; do
+              says=$(plutil -extract "$key" raw "$plugin/Contents/Info.plist")
+              [ "$says" = "$version" ] || { echo "::error::$plugin: $key is $says, but Cargo.toml says $version"; exit 1; }
+            done
+            codesign --verify --deep --strict "$plugin"
+            echo "$plugin: $version, and the signature holds"
+          done
           python3 -I scripts/thank_you_notes.py plugin,editor target/bundled/licenses aarch64-apple-darwin x86_64-apple-darwin
       - name: Bundle
         if: matrix.name == 'windows'
