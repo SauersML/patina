@@ -674,6 +674,45 @@ fn others_do_not_move_what_one_looks_at() {
     assert_eq!(player.page.score.bands.len(), 4);
 }
 
+/// Others make the song faster: until that is heard, the line runs in the song that is.
+#[test]
+fn the_line_is_where_the_song_that_is_heard_is() {
+    let file = File::new("tempo", SONG);
+    let mut player = Player::playing(&file);
+    let place = |player: &Player| player.page.now().map(|now| player.page.heard.time.beat(now));
+    assert_eq!(place(&player), Some(2.0));
+    file.write(&SONG.replace("bpm 120", "bpm 240"));
+    player.look();
+    assert_eq!((player.page.score.time.beat(1.0), place(&player)), (4.0, Some(2.0)));
+    player.is_at(0.5);
+    assert_eq!(place(&player), Some(2.0));
+}
+
+/// Two changes fit one by one, but nobody can read them together: what is there stays,
+/// it is said whose the last one is, and without that everything goes on.
+#[test]
+fn what_cannot_be_read_together_is_nobodys_loss() {
+    let file = File::new("torn", SONG);
+    let mut player = Player::playing(&file);
+    let whole = player.page.now_drawn();
+    let at = SONG.find("section B").unwrap();
+    let splice = |at: usize, old: &str, new: &str| Splice { at, old: old.to_string(), new: new.to_string() };
+    // (the hand's own way asks first whether it can be read: this goes past it)
+    let torn = player.page.house.edit(whole.number, &[splice(at, "section B 16..20", "section B 16..x")]).unwrap();
+    let since = Instant::now();
+    while player.page.torn.is_none() {
+        assert!(since.elapsed() < Duration::from_secs(10), "it never came");
+        player.frame(vec![]);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!((player.page.torn, player.page.hand.text.as_str()), (torn, SONG));
+    assert!(player.find("can't be read together with the rest").is_some());
+    assert_eq!(player.line().said(), None);
+    player.page.take_back(torn.unwrap());
+    player.look();
+    assert_eq!((player.page.torn, player.page.broken.clone(), file.text()), (None, None, SONG.to_string()));
+}
+
 /// Who hears one track alone goes on hearing that, whatever others add.
 #[test]
 fn what_is_heard_alone_stays_alone() {

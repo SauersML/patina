@@ -58,8 +58,10 @@ pub(super) struct Came {
     pub changes: Vec<Change>,
     pub aside: Vec<Aside>,
     pub here: Vec<String>,
-    /// Why there is a later version that can't be read.
+    /// Why there is a later version that can't be read, and if two changes don't go
+    /// together, the last of them.
     pub broken: Option<String>,
+    pub torn: Option<usize>,
     /// The hand's own errand: what is there to say about it, or why it was not done.
     pub said: Option<Result<Option<String>, String>>,
     /// It was about the note that the hand let go of.
@@ -250,6 +252,7 @@ impl Legs {
             aside: Vec::new(),
             here: news.here,
             broken: news.broken.map(|why| format!("The file can't be read right now: {why}")),
+            torn: None,
             said: None,
             landed: false,
         };
@@ -269,6 +272,7 @@ impl Legs {
             // before stays, and with the next change this is tried again
             Err(why) => {
                 let who = news.changes.iter().rev().find(|change| !change.yours).or(news.changes.last());
+                came.torn = who.map(|change| change.edit);
                 let who = who.map_or("Somebody", |change| called(&change.who));
                 came.broken = Some(format!("{who} wrote something that can't be read together with the rest: {why}"));
             }

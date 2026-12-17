@@ -267,6 +267,9 @@ pub struct Page {
     /// There is a text that can't be read, in the file or because two changes don't go
     /// together. What was there before it stays.
     broken: Option<String>,
+    /// The last of two changes that don't go together: taken back, the rest can be read.
+    #[allow(dead_code)] // (for surface/others.rs)
+    torn: Option<usize>,
     glow: HashMap<Sign, Glow>,
     /// What didn't fit, and who is there.
     aside: Vec<Aside>,
@@ -331,6 +334,7 @@ impl Page {
             landing: None,
             said: None,
             broken: None,
+            torn: None,
             glow: HashMap::new(),
             aside: news.aside,
             here: news.here,
@@ -420,7 +424,7 @@ impl Page {
 
     fn takes(&mut self, came: Came) {
         self.looked = came.looked;
-        self.broken = came.broken;
+        (self.broken, self.torn) = (came.broken, came.torn);
         (self.aside, self.here) = (came.aside, came.here);
         if came.landed {
             self.landing = None;
@@ -563,7 +567,8 @@ impl Page {
         }
         if plays {
             self.sent = Arc::clone(&self.score);
-            self.line.play(self.hand.song.copy_to_play(), None);
+            // (the hand's song has no tuned vocals that a copy would have to leave out)
+            self.line.play(self.hand.song.clone(), None);
             self.coming = Some(Course::Silent);
             return;
         }
