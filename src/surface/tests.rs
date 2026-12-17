@@ -29,7 +29,7 @@ impl File {
     pub(crate) fn text(&self) -> String {
         std::fs::read_to_string(self.path()).unwrap()
     }
-    fn write(&self, text: &str) {
+    pub(super) fn write(&self, text: &str) {
         std::fs::write(self.path(), text).unwrap();
     }
     /// The surface for it, beside a song that stands still.
@@ -47,9 +47,9 @@ impl Drop for File {
 }
 
 /// Somebody at the surface, in a window that is never drawn.
-struct Player {
+pub(super) struct Player {
     ctx: egui::Context,
-    page: Page,
+    pub page: Page,
     file: PathBuf,
     time: f64,
     keys: Modifiers,
@@ -58,7 +58,7 @@ struct Player {
 }
 
 impl Player {
-    fn new(file: &File) -> Player {
+    pub fn new(file: &File) -> Player {
         let (page, file) = (file.page(), file.path());
         let mut player = Player { ctx: egui::Context::default(), page, file, time: 0.0, keys: Modifiers::NONE, torn: false };
         player.frame(vec![]);
@@ -66,7 +66,7 @@ impl Player {
     }
 
     /// At a song that Space plays already.
-    fn playing(file: &File) -> Player {
+    pub fn playing(file: &File) -> Player {
         let mut player = Player::new(file);
         player.press(Modifiers::NONE, Key::Space);
         assert!(player.line().said().is_some(), "Space plays nothing");
@@ -81,7 +81,7 @@ impl Player {
         self.frame(vec![]);
     }
 
-    fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+    pub fn frame(&mut self, events: Vec<Event>) -> FullOutput {
         self.time += 0.02;
         let input = RawInput {
             screen_rect: Some(SCREEN),
@@ -99,7 +99,7 @@ impl Player {
         })
     }
 
-    fn view(&self) -> View {
+    pub fn view(&self) -> View {
         self.page.view(SCREEN, 1.0)
     }
 
@@ -134,12 +134,12 @@ impl Player {
     }
 
     /// And let go there.
-    fn drag(&mut self, from: Pos2, by: Vec2) {
+    pub fn drag(&mut self, from: Pos2, by: Vec2) {
         self.take(from, by);
         self.button(from + by, false);
     }
 
-    fn press(&mut self, modifiers: Modifiers, key: Key) {
+    pub fn press(&mut self, modifiers: Modifiers, key: Key) {
         let old = std::mem::replace(&mut self.keys, modifiers);
         for pressed in [true, false] {
             self.frame(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
@@ -156,7 +156,7 @@ impl Player {
     }
 
     /// Where a text with these words stands on the surface.
-    fn find(&mut self, words: &str) -> Option<Pos2> {
+    pub fn find(&mut self, words: &str) -> Option<Pos2> {
         let output = self.frame(vec![]);
         output.shapes.iter().find_map(|s| match &s.shape {
             Shape::Text(t) if t.galley.text().contains(words) => Some(t.pos),
@@ -164,13 +164,13 @@ impl Player {
         })
     }
 
-    fn line(&self) -> &Line {
+    pub fn line(&self) -> &Line {
         &self.page.line
     }
 
     /// So late that what the hand and others did is everywhere: on the surface, in the
     /// song that all have, and in its file, if that can be read.
-    fn look(&mut self) {
+    pub fn look(&mut self) {
         let since = Instant::now();
         loop {
             self.frame(vec![]);
