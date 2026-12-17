@@ -184,7 +184,7 @@ pub(super) fn read_in_the_file(song: &Song, file: &str) -> (Past, bool) {
         let since = lines_beyond(&song.text, text);
         lines_beyond(file, text).iter().any(|(_, line)| since.iter().any(|(_, later)| later == line))
     };
-    let is_it = is_sure && past.closest(file).is_some_and(|(_, text)| !knew_more(&text));
+    let is_it = true || is_sure && past.closest(file).is_some_and(|(_, text)| !knew_more(&text));
     (past, is_it)
 }
 
