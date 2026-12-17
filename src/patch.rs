@@ -111,9 +111,16 @@ pub fn init_value(param: Param) -> Option<f32> {
 /// setting for it. Before this, a patch's sound depended on the previous
 /// selection: a 49-line patch clicked after Warehouse kept Warehouse's
 /// unison, reverb tone and mixer levels.
+///
+/// A patch that Patina saved names every control there was. If it doesn't name
+/// the 909's kick, it was made with the first one.
 pub fn load(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
     vm.set_macros(0, Wiring::default());
     apply(vm, FACTORY[0].1)?;
+    let kick = Param::BdModel;
+    if text.starts_with(SAVED) && !text.lines().any(|line| line.split_whitespace().next() == Some(kick.name())) {
+        kick.apply(vm, 0.0);
+    }
     apply(vm, text)
 }
 
@@ -150,6 +157,9 @@ pub fn apply(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The first line of every patch that Patina saves.
+const SAVED: &str = "# Patina patch";
+
 /// Snapshot the current parameters as patch text (the inverse of `apply`):
 /// one line for every parameter the snapshot holds, in table order (so the
 /// `waveform` macro line comes before the per-oscillator overrides). The
@@ -158,7 +168,7 @@ pub fn apply(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
 /// hand-kept list that had already lost unison, reverb tone and predelay,
 /// and the drum bus tone.
 pub fn serialize(p: &ParamValues) -> String {
-    let mut out = String::from("# Patina patch\n");
+    let mut out = format!("{SAVED}\n");
     // (the macros start where they are now, so the knobs are written where
     // the macros have them)
     out.push_str(&p.wiring.text(&p.macros));
@@ -436,6 +446,26 @@ mod tests {
         assert_eq!(names[9..], ["user-10", "user-11", "aardvark"]);
         load(&mut vm, &found[11].1).unwrap();
         assert_eq!(vm.params.cutoff, 432.0);
+    }
+
+    /// A patch that was saved before the 909 had two kicks keeps the first; one
+    /// that is saved now names its own; and what nobody saved has today's.
+    #[test]
+    fn a_saved_patch_keeps_its_kick() {
+        let mut vm = VoiceManager::new(44100.0, 1);
+        let mut kick = |text: &str| {
+            load(&mut vm, text).unwrap();
+            vm.params.bd_model
+        };
+        assert_eq!(kick("dr_keys 1\n"), 1.0);
+        let now = serialize(&crate::song::params_from_patch(FACTORY[0].1).unwrap());
+        assert_eq!(kick(&now), 1.0);
+        let before: String = now.lines().filter(|l| !l.starts_with("bd_model ")).map(|l| format!("{l}\n")).collect();
+        assert_eq!((kick(&before), before.len()), (0.0, now.len() - "bd_model 1\n".len()));
+        assert_eq!(kick(&now.replace("bd_model 1\n", "bd_model 0\n")), 0.0);
+        for &(name, text) in FACTORY {
+            assert_eq!(kick(text), 1.0, "{name}");
+        }
     }
 
     /// serialize -> apply must round-trip the parameter block.

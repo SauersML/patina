@@ -778,10 +778,16 @@ impl DrumMachine {
             self.kit = Kit::ALL[v.round().clamp(0.0, 1.0) as usize];
         }
     }
-    /// Which 909 this board's is: today's, the first one, or today's with the
-    /// first one's kick. A song says so (`kit=909-first`), no knob does.
-    pub fn set_first(&mut self, kit: Kit) {
-        self.first.kit = kit;
+    /// Whether this board's 909 is the first one, kick and all. A song says so
+    /// (`kit=909-first`), no knob does.
+    pub fn set_first(&mut self, whole: bool) {
+        self.first.whole = whole;
+    }
+    /// Which kick the 909's next one is: 0 the first one's, 1 today's.
+    pub fn set_bd_model(&mut self, v: f32) {
+        if !v.is_nan() {
+            self.first.only_kick = v < 0.5;
+        }
     }
     /// The break kit's air: 0 only the close microphones, 1 the whole room.
     pub fn set_br_room(&mut self, v: f32) {

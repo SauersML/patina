@@ -126,6 +126,7 @@ bd_sweep 0.5
 bd_sweep_time 0
 bd_sweep_curve 0
 bd_drive 0.25
+bd_model 1
 sd_level 0.75
 sd_tune 0.4
 sd_tone 0.5

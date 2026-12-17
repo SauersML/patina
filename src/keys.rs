@@ -145,7 +145,6 @@ fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
     also(&mut mix.duck_keys, track, channel, |k| &mut k.0);
     also(&mut mix.duck_lists, track, channel, |c| c);
     also(&mut mix.first_kits, track, channel, |c| c);
-    also(&mut mix.first_kicks, track, channel, |c| c);
     also(&mut mix.macros, track, channel, |m| &mut m.0);
     for (_, wiring) in mix.macros.iter_mut().filter(|m| m.0 == channel) {
         *wiring = wiring.only(|knob| !left_out(knob));

@@ -226,6 +226,8 @@ const PAGES: &[Page] = &[
             Place("bd_sweep_time", "Sweep time", 551.7, 188.0, M),
             Place("bd_sweep_curve", "Curve", 652.0, 188.0, M),
             Place("bd_drive", "Drive", 752.3, 188.0, M),
+            // (at the end of the heading's line)
+            Place("bd_model", "", 678.5, 14.0, Look::Keys(&["First", "Second"], 60.0)),
             Place("sd_level", "Level", 880.6, 188.0, M),
             Place("sd_tune", "Tune", 980.9, 188.0, M),
             Place("sd_tone", "Tone", 1081.2, 188.0, M),
@@ -1597,6 +1599,7 @@ fn help(id: &str) -> &'static str {
         "cr_decay" => "How long the crash rings.",
         "rd_decay" => "How long the ride rings, and its bell.",
         "dr_kit" => "The 909, or a small acoustic kit for breaks. The next hit plays it.",
+        "bd_model" => "The 909's kick: the one Patina had first, or a second that holds longer and clicks. The next hit plays it.",
         "dr_keys" => "What your keys play: the synth, or the drums, each on its usual MIDI note. Keys without a drum stay silent.",
         "br_room" => "How much of the room you hear around the break kit.",
         "br_dust" => "How dirty the break kit is: an old tape in an old sampler.",
@@ -1638,6 +1641,7 @@ fn uses(kit: Kit, id: &str) -> bool {
                 | "bd_sweep_time"
                 | "bd_sweep_curve"
                 | "bd_drive"
+                | "bd_model"
                 | "hh_metal"
         ),
     }

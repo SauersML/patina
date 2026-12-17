@@ -309,13 +309,13 @@ impl Plugin for PatinaPlugin {
         Some(window::Opener::new(self.params.clone()))
     }
 
-    /// A saved state describes every knob: one that is newer than the file goes to its default, where it was when the
-    /// file was saved, and does not stay where the last preset left it.
+    /// A saved state describes every knob: one that is newer than the file goes where it was when the file was saved
+    /// (`unsaid`), and does not stay where the last preset left it.
     fn filter_state(state: &mut PluginState) {
         for def in host_params::param_defs() {
             let start = match &def {
-                ParamDef::Float(f) => ParamValue::F32(f.default),
-                ParamDef::Choice(c) => ParamValue::I32(c.default as i32),
+                ParamDef::Float(_) => ParamValue::F32(def.unsaid()),
+                ParamDef::Choice(_) => ParamValue::I32(def.unsaid() as i32),
             };
             state.params.entry(def.id().to_string()).or_insert(start);
         }
@@ -788,16 +788,23 @@ mod tests {
         assert_eq!(found, 115, "knobs in the file");
     }
 
-    /// A file from before a knob existed says nothing about it. The knob then goes to its default, whatever was loaded
-    /// before: the same file always sounds the same.
+    /// A file from before a knob existed says nothing about it. The knob then goes where it was then, whatever was
+    /// loaded before: the same file always sounds the same. It is where a new plugin has it, but for the 909's kick:
+    /// such a file was made with the first one.
     #[test]
-    fn a_knob_newer_than_the_file_goes_to_its_default() {
+    fn a_knob_newer_than_the_file_goes_where_it_was() {
         let plugin = hosted::Hosted::new();
         let start = plugin.values();
         plugin.turn_every_knob();
         plugin.load_json(r#"{"version":"0.0.1","params":{"cutoff":{"f32":500.0}},"fields":{}}"#);
+        assert_eq!(start["bd_model"], 1.0, "a new plugin has the second kick");
         for (id, value) in plugin.values() {
-            assert_eq!(value, if id == "cutoff" { 500.0 } else { start[&id] }, "`{id}`");
+            let was = match id.as_str() {
+                "cutoff" => 500.0,
+                "bd_model" => 0.0,
+                _ => start[&id],
+            };
+            assert_eq!(value, was, "`{id}`");
         }
     }
 

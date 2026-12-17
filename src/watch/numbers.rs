@@ -268,7 +268,7 @@ impl<'a> About<'a> {
         for r in mix.routes.iter().filter(|r| own(r.src) || own(r.dst)) {
             all.push(format!("{:?} {:?} {:?}", r.dest, number(r.src), number(r.dst)));
         }
-        let lists = [&mix.duck_lists, &mix.first_kits, &mix.first_kicks, &mix.glide_from_any];
+        let lists = [&mix.duck_lists, &mix.first_kits, &mix.glide_from_any];
         all.push(format!("{:?}", lists.map(|list| list.contains(&channel))));
         all.extend(self.needs.iter().filter(|n| own(n.1)).map(|n| format!("{:?}", n.0)));
         if channel == MIX_CHANNEL {
@@ -347,7 +347,6 @@ fn renumber(old: &Song, new: &mut Song, numbers: &Numbers) {
     for (list, was) in [
         (&mut mix.duck_lists, &was.duck_lists),
         (&mut mix.first_kits, &was.first_kits),
-        (&mut mix.first_kicks, &was.first_kicks),
         (&mut mix.glide_from_any, &was.glide_from_any),
     ] {
         list.iter_mut().for_each(to);

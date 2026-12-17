@@ -1,6 +1,6 @@
 use crate::buscomp::BusComp;
 use crate::chorus::{Chorus, ChorusMode};
-use crate::drums::{kit_for_channel, DrumMachine, DrumVoice, Kit, DRUM_CHANNEL};
+use crate::drums::{kit_for_channel, DrumMachine, DrumVoice, DRUM_CHANNEL};
 use crate::fuzz::Fuzz;
 use crate::lfo::Lfo;
 use crate::macros::{Gang, Wiring};
@@ -192,6 +192,8 @@ pub struct ParamValues {
     pub dr_kit: f32,
     pub br_room: f32,
     pub br_dust: f32,
+    /// The 909's kick: 0 the first one's, 1 today's.
+    pub bd_model: f32,
     /// The player's keys: 0 play the panel's sound, 1 the drums.
     pub dr_keys: f32,
     // The voice box's panel (bus-level, like the effects)
@@ -304,6 +306,7 @@ impl ParamValues {
             Param::DrumKit => &mut self.dr_kit,
             Param::BreakRoom => &mut self.br_room,
             Param::BreakDust => &mut self.br_dust,
+            Param::BdModel => &mut self.bd_model,
             _ => return None,
         })
     }
@@ -439,6 +442,7 @@ impl Default for ParamValues {
             dr_kit: 0.0,
             br_room: crate::drums::BR_ROOM,
             br_dust: crate::drums::BR_DUST,
+            bd_model: 1.0,
             dr_keys: 0.0,
             vox_level: 0.8,
             vox_dry: 0.0,
@@ -5930,17 +5934,12 @@ impl VoiceManager {
         let _ = self.kit_board(channel);
     }
 
-    /// The kit channels whose 909 is Patina's first one, and those with only
-    /// its kick; every other board's is today's.
-    pub fn set_first_kits(&mut self, whole: &[u16], kicks: &[u16]) {
-        let kit = |channel: u16| match channel {
-            c if whole.contains(&c) => Kit::First,
-            c if kicks.contains(&c) => Kit::FirstKick,
-            _ => Kit::Tr909,
-        };
-        self.drums.set_first(kit(DRUM_CHANNEL));
+    /// The kit channels whose 909 is Patina's first one; every other board's is
+    /// today's.
+    pub fn set_first_kits(&mut self, channels: &[u16]) {
+        self.drums.set_first(channels.contains(&DRUM_CHANNEL));
         for (channel, board) in &mut self.kits {
-            board.set_first(kit(*channel));
+            board.set_first(channels.contains(channel));
         }
     }
 
@@ -6004,6 +6003,7 @@ pub(crate) fn turn_knob(board: &mut DrumMachine, param: Param, v: f32) {
         Param::DrumKit => board.set_kit(v),
         Param::BreakRoom => board.set_br_room(v),
         Param::BreakDust => board.set_br_dust(v),
+        Param::BdModel => board.set_bd_model(v),
         _ => {}
     }
 }

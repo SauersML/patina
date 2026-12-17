@@ -152,6 +152,10 @@ of any channel: from C-2 (note 0) up kick, rim, snare, clap, closed hat, open ha
 three toms, crash, ride, bell, hand, pedal. "Keys play" on the Drums page (in a host's list
 "Keys Play", in a patch `dr_keys 1`) gives them the whole keyboard.
 
+The 909 has two kicks. First | Second over the kick's picture picks one (in a host's
+list "Kick Model", in a patch `bd_model 0` or `bd_model 1`). New sounds have the
+second. Projects and patches that were saved before it existed keep the first.
+
 All sound off (CC 120) is a panic: everything stops, a playing song's notes too, and
 only echoes and the room fade out by themselves, and what a freeze or a stutter holds
 stays until it is switched off. The song goes on with its next notes.

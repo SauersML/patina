@@ -8,8 +8,10 @@
 // it was built from as `build`, if git knew it (scripts/knobs_and_sounds.py).
 //
 // A sound's `lines` are what the plug-in reads (`host_params::state_values`),
-// without those that would say a default. They are in the engine's units: Hz,
-// seconds, 0 to 1 for a percentage, a switch by its position from 0 on.
+// without those that would say what a missing line means anyway: the default, and
+// for `bd_model` 0, because sounds from before it have the first kick. They are in
+// the engine's units: Hz, seconds, 0 to 1 for a percentage, a switch by its
+// position from 0 on.
 //
 // A knob's `number` is the Audio Unit's for it, which a host's automation goes
 // by, and never changes. A host has a knob from `min` to `max` in the same
@@ -39,10 +41,10 @@ impl Sound {
         host_params::state_text(defs, |i| self.knobs[i], &self.wiring)
     }
 
-    /// Those that say more than a default.
+    /// Those that say more than a missing one.
     fn lines(&self, defs: &[ParamDef]) -> String {
         // (a line for each knob, in the table's order, then the macros')
-        let at_rest = |i: usize| defs.get(i).is_some_and(|def| self.knobs[i] == def.default_value());
+        let at_rest = |i: usize| defs.get(i).is_some_and(|def| self.knobs[i] == def.unsaid());
         let state = self.state(defs);
         state.lines().enumerate().filter(|&(i, _)| !at_rest(i)).map(|(_, line)| format!("{line}\n")).collect()
     }
@@ -122,7 +124,7 @@ mod tests {
             assert_eq!(Wiring::of_state(&lines).unwrap(), sound.wiring, "{}", sound.name);
             assert_eq!(host_params::unread_lines(&defs, &lines), "", "{}", sound.name);
         }
-        assert_eq!(bank[0].lines(&defs), "", "Init is every default");
+        assert_eq!(bank[0].lines(&defs), "bd_model 1.0\n", "Init is every default");
     }
 
     #[test]

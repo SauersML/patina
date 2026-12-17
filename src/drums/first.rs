@@ -2,9 +2,9 @@
 // before they were modelled anew. Songs that were mixed on them keep them, so
 // nothing here may change by a bit. The knobs are those of the voices that
 // came after; toms, rim, cymbals and bus are the board's own.
-// `kit=909-first-kick` takes only the kick from here.
+// `bd_model 0` (`kit=909-first-kick`) takes only the kick from here.
 
-use super::{accent_of, performance_gain, rc_coef, white, Clap, DrumVoice, Hats, Kick, Kit, Ring, Snare};
+use super::{accent_of, performance_gain, rc_coef, white, Clap, DrumVoice, Hats, Kick, Ring, Snare};
 use crate::adaa::AdaaTanh;
 use crate::hpf::HighPassLadder;
 use crate::smoothing::one_pole;
@@ -14,9 +14,10 @@ use std::f32::consts::{PI, TAU};
 type Knobs<'a> = (&'a Kick, &'a Snare, &'a Clap, &'a Hats);
 
 pub(super) struct FirstKit {
-    /// Which kit the board's next 909 hit is from: one without a drum here
-    /// plays the board's own.
-    pub(super) kit: Kit,
+    /// The board's next 909 hit is from here, or only if it is a kick. The
+    /// board plays its own otherwise.
+    pub(super) whole: bool,
+    pub(super) only_kick: bool,
     sample_rate: f32,
     kick: Bd,
     snare: Sd,
@@ -27,7 +28,8 @@ pub(super) struct FirstKit {
 impl FirstKit {
     pub(super) fn new(sample_rate: f32, board: u32) -> Self {
         Self {
-            kit: Kit::Tr909,
+            whole: false,
+            only_kick: false,
             sample_rate,
             kick: Bd { seed: 0x4daf_7183, ..Bd::default() },
             snare: Sd::default(),
@@ -48,15 +50,11 @@ impl FirstKit {
     /// Strike `voice` if this kit has one of its own for it.
     pub(super) fn trigger(&mut self, voice: DrumVoice, velocity: f32, (bd, sd, cp, hh): Knobs) -> bool {
         let (accent, sr) = (accent_of(velocity), self.sample_rate);
-        match (self.kit, voice) {
-            (Kit::First | Kit::FirstKick, DrumVoice::Kick) => {
-                self.kick.trigger(accent, bd, sr);
-                return true;
-            }
-            (Kit::First, _) => {}
-            _ => return false,
+        if !(self.whole || self.only_kick && voice == DrumVoice::Kick) {
+            return false;
         }
         match voice {
+            DrumVoice::Kick => self.kick.trigger(accent, bd, sr),
             DrumVoice::Snare => self.snare.trigger(accent, sd, sr),
             DrumVoice::Clap => self.clap.trigger(accent, cp, sr),
             // (these hats have no pedal)
@@ -432,7 +430,7 @@ impl Hh {
 
 #[cfg(test)]
 mod tests {
-    use crate::drums::{DrumMachine, Kit};
+    use crate::drums::DrumMachine;
     use crate::song::PARAM_DEFS;
     use crate::voice_manager::turn_knob;
 
@@ -449,7 +447,7 @@ mod tests {
     fn the_first_909_stays_as_it_was() {
         let is = NOTES.map(|notes| {
             let mut board = DrumMachine::new(48000.0);
-            board.set_first(Kit::First);
+            board.set_first(true);
             let mut sums = [0.0f64; 2];
             for hit in 0..16 {
                 if hit == 8 {
