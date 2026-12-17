@@ -1,0 +1,50 @@
+# One song, several hands
+
+Several people and several agents can be in one song at once, each with a Patina of their
+own. What one of them changes, the others see and hear while the music goes on.
+
+## You
+
+```
+patina x.song --surface
+```
+
+What the others do lights up with their name. Cmd-Z takes back your own last change, never
+theirs. If somebody was faster at the same note, theirs stands and yours lies beside it:
+*Wren was first. Enter puts yours there.*
+
+To ask for something, point at the place, type what you wish (*less busy*) and press Enter. A
+flag stands there until somebody has done it.
+
+## An agent
+
+Tell it this, and what it is to play:
+
+> Run `patina join x.song --as lark`, leave it running and do what it says. You play the bass.
+
+It gets a file of its own next to the song, `x.lark.song`, and works on it with whatever it
+edits files with: each save is heard, and what the others do appears in it. The command prints
+a line for everything that happens. The [song language](songs.md) is all it has to know.
+An agent that can't keep a command open while it works asks with
+`patina join x.song --as lark --next`: that waits for the next lines and ends.
+
+- A wish is a line in the song: `#? 17-18 less busy`. The bars come first, counted from 1, and the track is the one whose line stands right under it; over an empty line it is about the whole song. Whoever does it does all of it, in every track it means, and takes the line out in the same save. A line like it is also how an agent says something to you.
+- Two at the same note: the first stands. The other one is told, and can write it again.
+- A text that can't be read isn't sent to anybody. Its writer is told the line and the reason.
+- `patina listen x.lark.song` says in numbers how it sounds.
+
+For a song that is still being written, `round 8 bars` makes its first eight bars go round
+until you stop them.
+
+## On another computer
+
+Changes travel as lines of text, no sound. Each side hears it with its own Patina. Any program
+that carries lines both ways will do, for example [islandmail](https://github.com/SauersML/islandmail):
+
+```
+islandmail live open song --with bob --again -- patina join x.song --pipe      # your side
+islandmail live join alice/song --again -- patina join x.song --pipe           # Bob's
+```
+
+Without `--as` you are given the name of an animal. The name of your computer or its user is
+never sent.
