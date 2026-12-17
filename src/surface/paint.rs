@@ -8,6 +8,7 @@ use super::band::{blur, loudest, Band, Body, Score};
 use crate::metal::{clouds, lerp, mix, rgb, speck, Rgb};
 use eframe::egui::{epaint::Vertex, pos2, vec2, Color32, Mesh, Pos2, Rect, TextureId};
 use std::f32::consts::FRAC_PI_2;
+use std::sync::Arc;
 
 /// A metal in shade, in light and in glare.
 pub(super) type Metal = [u32; 3];
@@ -393,6 +394,23 @@ impl Shine {
     fn on(&self, color: Rgb, there: f32) -> Color32 {
         paint(std::array::from_fn(|c| color[c] * self.room + self.lamps[c] * (color[c] + 0.035)), there)
     }
+}
+
+/// What was painted in the room's light, under a hand's light too.
+pub(super) fn lit(mesh: &Arc<Mesh>, light: &Light) -> Arc<Mesh> {
+    let near = |v: &Vertex| light.lamps.iter().any(|lamp| (v.pos - lamp.at).length_sq() < 4.0 * lamp.reach * lamp.reach);
+    let Some(first) = mesh.vertices.iter().position(near) else { return Arc::clone(mesh) };
+    let mut mesh = Mesh::clone(mesh);
+    for v in mesh.vertices[first..].iter_mut().filter(|v| near(v)) {
+        let [r, g, b, a] = v.color.to_array();
+        // (black is a shadow, and what covers nothing is light itself)
+        if a > 0 && r.max(g).max(b) > 0 {
+            let shine = light.at(v.pos);
+            let color = [r, g, b].map(|c| c as f32 / (a as f32 * shine.room));
+            v.color = shine.on(color, a as f32 / 255.0);
+        }
+    }
+    Arc::new(mesh)
 }
 
 fn paint(color: Rgb, there: f32) -> Color32 {
