@@ -698,19 +698,33 @@ impl Page {
         }
     }
 
-    /// Space: the song from the bar before the phrase in hand, or silence again.
     fn space(&mut self, ui: &egui::Ui) {
-        if self.drag.is_some() || !space_struck(ui, Modifiers::NONE) {
-            return;
+        if self.drag.is_none() && space_struck(ui, Modifiers::NONE) {
+            self.strike();
         }
+    }
+
+    /// Can Space play the song here? (Not together with `--osc`.)
+    pub(crate) fn has_a_line(&self) -> bool {
+        self.line.is_some()
+    }
+
+    /// Space: the song from the bar before the phrase in hand, or silence again. (The
+    /// panel comes here too while the page is closed, and then to `send`.)
+    pub(crate) fn strike(&mut self) {
         if self.line.is_none() {
             self.said = "Space can't play the song together with --osc.".to_string();
             return;
         }
         self.booth.stop();
         self.told = false;
-        let heard = self.coming.is_some() || self.booth.song().is_some();
-        if heard && matches!(self.coming.unwrap_or(self.course), Course::From { .. }) {
+        let now = self.booth.song();
+        let plays = match self.coming.unwrap_or(self.course) {
+            Course::Own => now.is_some_and(|now| now < self.splicer.is_over_at()),
+            Course::From { .. } => self.coming.is_some() || now.is_some(),
+            Course::Silent => false,
+        };
+        if plays {
             self.coming = Some(Course::Silent);
             self.said.clear();
             return;
@@ -728,7 +742,7 @@ impl Page {
     }
 
     /// Tell the thread what Space wants, and hear what became of it.
-    fn send(&mut self) {
+    pub(crate) fn send(&mut self) {
         let over = |now: f64| matches!(self.course, Course::From { ends, .. } if now >= ends);
         if self.coming.is_none() && self.booth.song().is_some_and(over) {
             self.course = Course::Own;
@@ -1332,7 +1346,7 @@ pub(crate) mod tests {
         fn page_on(&self, booth: Arc<Booth>) -> Page {
             self.page_of(booth, None)
         }
-        fn page_of(&self, booth: Arc<Booth>, line: Option<Line>) -> Page {
+        pub(crate) fn page_of(&self, booth: Arc<Booth>, line: Option<Line>) -> Page {
             let song = load_song(&self.path()).unwrap();
             let page = Page::open(&self.path(), song, booth, line).unwrap().unwrap();
             assert_eq!(page.takes[0].plans.len(), 3, "{:?}", page.takes[0].an.notes);
@@ -1894,6 +1908,10 @@ pub(crate) mod tests {
             player.press(Modifiers::NONE, Key::Space);
             wished(player)
         };
+        // It plays by itself (`--play`)
+        player.page.booth.song_is_at(3.0);
+        assert_eq!(space(&mut player), Some(None), "it plays on");
+        became(&mut player, Ok(()));
         // Nothing was touched yet: the first note in view. The page says so at once
         let first = space(&mut player);
         assert!(near(first, from(8.0)), "{first:?}");
