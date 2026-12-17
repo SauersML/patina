@@ -1,4 +1,9 @@
-synth midair                  # a pluck that stops in mid-air while its key is held
+# A dry pluck stops in mid-air while its key is held. Let go, and it falls the
+# rest of its way.
+#
+# tags: morph pluck pad
+# wheel: stop
+synth midair
   stop   = 1 0..1             # how hard time brakes: 0 not at all, 1 to a standstill
   long   = 140ms 50ms..500ms  # how long the pluck is; it stops about halfway down
   shine  = 0.5 0..1           # how bright

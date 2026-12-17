@@ -1,5 +1,9 @@
-# Stormglass: a riff turns into a storm of its own notes, and one key turns
-# the storm back into the riff. Hold what you play: it goes round by itself.
+# A riff turns into a storm of its own notes, and one key turns the storm back
+# into the riff. Hold what you play: it goes round by itself.
+#
+# tags: morph riff storm
+# wheel: storm
+#
 #   storm  0: the storm comes by itself while no key is struck; up to 1 by hand
 #   lap    beats until a held note strikes again
 #   laps   how many laps without a key until it is all storm
