@@ -32,10 +32,10 @@ it (in the Mac app: Show Package Contents, then Contents/Resources).
 
 ### A song with the app
 
-A song is started from a terminal, in any folder; the README has
+Double-click a song on a Mac, or drop it on Patina's window; the README has
 [a first one](../README.md#-a-song-is-a-text-file). The sounds that come with Patina
-are in the app, and a song looks for its recordings next to itself first. With the
-app in Applications on a Mac:
+are in the app, and a song looks for its recordings next to itself first. From a
+terminal, in any folder, with the app in Applications on a Mac:
 
 ```
 /Applications/Patina.app/Contents/MacOS/Patina first.song
