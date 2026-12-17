@@ -419,8 +419,9 @@ impl Song {
     /// the closest text that was in the file since it was last changed that
     /// way, and with what it was changed to: an older copy doesn't take back
     /// what others have done meanwhile, and saved again as it was it changes
-    /// nothing (None, though `save` then has something to write). Another song
-    /// altogether replaces what is there now.
+    /// nothing (None, though `save` then has something to write). If it was set
+    /// aside, though, it is made `again`. Another song altogether replaces what is
+    /// there now.
     pub fn outside(&mut self, file: &str) -> Result<Option<usize>, Refused> {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
@@ -432,6 +433,12 @@ impl Song {
         let ((version, mut also), old) = self.past.closest(file).unwrap_or_else(now);
         let made = self.edit_in(version, &also, &[Splice { at: 0, old, new: file.to_string() }])?;
         self.file = file.to_string();
+        let made = match (made, also.last()) {
+            (None, Some(last)) if matches!(self.page.1.fate.get(*last), Some(Some(Fate::Aside(..)))) => {
+                self.again(*last).unwrap_or(None)
+            }
+            (made, _) => made,
+        };
         if let Some(made) = made {
             also.push(made);
             self.past = Past::default();

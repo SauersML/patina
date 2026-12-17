@@ -139,6 +139,15 @@ pub(super) fn differences(old: &str, new: &str) -> Vec<Change> {
 
 /// The words of a line that changed. If most of it did, it's one change.
 fn in_a_line(at: usize, old: &str, new: &str, all: &mut Vec<Change>) {
+    let mut found = by_words(at, old, new);
+    let changed: usize = found.iter().map(size).sum();
+    if changed * 2 > old.len() + new.len() {
+        found = vec![trimmed(at, old, new)];
+    }
+    all.append(&mut found);
+}
+
+fn by_words(at: usize, old: &str, new: &str) -> Vec<Change> {
     let (a, b) = (words(old), words(new));
     let mut found: Vec<Change> = Vec::new();
     for (x, y) in compare(&a, &b) {
@@ -152,16 +161,30 @@ fn in_a_line(at: usize, old: &str, new: &str, all: &mut Vec<Change>) {
             found.push(trimmed(start, &was, &is));
         }
     }
-    let changed: usize = found.iter().map(size).sum();
-    if changed * 2 > old.len() + new.len() {
-        found = vec![trimmed(at, old, new)];
-    }
-    all.append(&mut found);
+    found
 }
 
 /// How much a change changes.
 pub(super) fn size((range, new): &Change) -> usize {
     range.len() + new.len()
+}
+
+/// How many words are others in the second text, however many letters of them. (In
+/// a drum row it's the steps that count.)
+pub(super) fn apart(old: &str, new: &str) -> usize {
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
+    let many = |s: &str| words(s).iter().filter(|word| word.starts_with(letter)).count();
+    let within = |old: &str, new: &str| -> usize {
+        by_words(0, old, new).iter().map(|(range, new)| many(&old[range.clone()]).max(many(new)).max(1)).sum()
+    };
+    let between = |(x, y): (Range<usize>, Range<usize>)| -> usize {
+        if x.len() == y.len() {
+            a[x].iter().zip(&b[y]).map(|(old, new)| within(old, new)).sum()
+        } else {
+            within(&a[x].concat(), &b[y].concat())
+        }
+    };
+    compare(&a, &b).into_iter().map(between).sum()
 }
 
 fn length(parts: &[&str]) -> usize {

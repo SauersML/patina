@@ -17,7 +17,7 @@ use super::{called, new_name};
 use crate::hand::Hand;
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -107,7 +107,7 @@ fn join(song: &Path, name: Option<&str>) -> Result<(), String> {
     let others = if others.is_empty() { "nobody else yet".to_string() } else { others.join(", ") };
     said.say(&format!("You are {} in {song_name}. Here: {others}.", called(&news.me)));
     said.say(&format!("Your file is {}. Edit it and save: everyone hears it a moment later.", own.display()));
-    said.say("What the others do appears in it, so read it again before you write. docs/songs.md explains the notes.");
+    said.say("What the others do appears in it, so read it again before you write. `patina songs` explains the notes.");
     told.tell(house.news(version)).iter().for_each(|line| said.say(line));
     while !STOP.load(Ordering::Relaxed) {
         if rang.recv_timeout(NOW_AND_THEN).is_ok() {
@@ -141,11 +141,13 @@ impl Said {
     }
 
     fn keep(&self, line: &str) -> io::Result<()> {
-        let mut file = File::options().append(true).open(&self.0)?;
+        // (Windows neither locks nor shortens a file that is only open to append)
+        let mut file = File::options().read(true).write(true).open(&self.0)?;
         file.lock()?;
         if file.metadata()?.len() > MOST_SAID {
             file.set_len(0)?;
         }
+        file.seek(SeekFrom::End(0))?;
         writeln!(file, "{line}")
     }
 
@@ -202,6 +204,7 @@ struct Told<'a> {
     aside: BTreeSet<usize>,
     broken: Option<String>,
     trouble: Option<String>,
+    stale: usize,
     /// The song as it could be read last, to see whether all that everybody wrote
     /// can be read together.
     hand: Option<Hand>,
@@ -221,6 +224,7 @@ impl<'a> Told<'a> {
             aside: news.aside.iter().map(|aside| aside.edit).collect(),
             broken: None,
             trouble: None,
+            stale: news.stale,
             hand: None,
             unread: None,
             wishes: BTreeSet::new(),
@@ -292,6 +296,11 @@ impl<'a> Told<'a> {
             say.push(format!("set aside, line {n}: {}. It says  {now}  now, and {wrote}{again}", aside.why));
         }
         self.aside = news.aside.iter().map(|aside| aside.edit).collect();
+        if news.stale > self.stale {
+            let why = "what you saved is what the song said before others changed it, so it does nothing";
+            say.push(format!("{why}. If you want it back that way, save it once more"));
+            self.stale = news.stale;
+        }
 
         if news.broken != self.broken {
             say.extend(news.broken.as_ref().map(|why| {

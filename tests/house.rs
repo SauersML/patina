@@ -106,6 +106,11 @@ fn the_window_and_the_file_are_two_who_have_the_song_open() {
     assert!(undone.yours && undone.edit == back && back > mine);
     assert_eq!(&news.text[undone.at[0].clone()], "C4");
     wait("the step back in the file", || file.text() == news.text);
+
+    // Somebody reads that and changes the same note: nobody was faster
+    file.save(&news.text.replace("C4", "A3"));
+    wait("the editor's note in the window", || house.news(0).text == news.text.replace("C4", "A3"));
+    assert!(house.news(0).aside.is_empty());
 }
 
 #[test]
@@ -244,6 +249,17 @@ fn an_agent_has_a_file_of_its_own_and_is_next() {
     change(&window, "C4", "E4");
     let both = BASS.replace("C4", "E4").replace("D4", "F4");
     wait("both in both files", || file.text() == both && says(&own) == both);
+
+    // What it said before may be an old copy. Saved twice, lark wants it back
+    let old = both.replace("E4", "C4");
+    std::fs::write(&own, &old).unwrap();
+    wait("word that this is old", || lark.news(0).stale == 1 && says(&own) == both);
+    assert_eq!(window.news(0).text, both);
+    std::fs::write(&own, &old).unwrap();
+    wait("the older note", || file.text() == old && window.news(0).text == old);
+    assert_eq!((lark.news(0).stale, window.news(0).stale), (1, 0));
+    window.edit(window.version(), &[Splice { at: 0, old, new: both.clone() }]).unwrap().unwrap();
+    wait("both again", || file.text() == both && says(&own) == both);
 
     // What can't be read, only lark is told
     let before = window.version();

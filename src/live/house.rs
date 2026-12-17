@@ -33,6 +33,8 @@ const STEP: Duration = Duration::from_millis(8);
 const LAST: Duration = Duration::from_secs(1);
 /// How long somebody who comes waits for the song.
 const COMES: Duration = Duration::from_secs(5);
+/// How long somebody may still be here who was killed.
+const GHOST: Duration = Duration::from_millis(500);
 /// If the file says something that nobody has said, how long to wait for a guest
 /// who knows about it. (The one that had the file may have gone just then.)
 const KNOWS_MORE: Duration = Duration::from_millis(400);
@@ -88,6 +90,9 @@ pub struct News {
     pub broken: Option<String>,
     /// Why the song isn't in its file now, or the others don't hear me.
     pub trouble: Option<String>,
+    /// How often my own file was saved as the song was before others changed it.
+    /// That does nothing, unless it's saved once more.
+    pub stale: usize,
 }
 
 struct Inner {
@@ -103,6 +108,7 @@ struct Room {
     ways: Vec<(usize, Sender<String>)>,
     /// There is a file of one's own.
     own: bool,
+    stale: usize,
     broken: Option<String>,
     trouble: Option<String>,
     /// The way to the one that has the file.
@@ -209,7 +215,13 @@ impl House {
             // (who else is here is said right after the song)
             std::thread::sleep(LOOK_EVERY);
             let me = house.name();
-            if !house.news(0).here.iter().any(|who| called(who) == called(&me)) {
+            let is_taken = || house.news(0).here.iter().any(|who| called(who) == called(&me));
+            // (whoever was killed is still here for an instant)
+            let since = Instant::now();
+            while name.is_some() && is_taken() && since.elapsed() < GHOST {
+                std::thread::sleep(LOOK_EVERY / 2);
+            }
+            if !is_taken() {
                 return Ok(house);
             }
             if name.is_some() {
@@ -273,6 +285,7 @@ impl House {
             song,
             ways: Vec::new(),
             own: false,
+            stale: 0,
             broken: None,
             trouble: None,
             home: None,
@@ -294,6 +307,7 @@ impl House {
             has_song: false,
             hand: None,
             owed: None,
+            old: None,
             doubt: None,
             tried: Instant::now(),
             portion: 10,
@@ -374,6 +388,7 @@ impl House {
             here: song.here().into_iter().filter(is_somebody).collect(),
             broken: room.broken.clone().or(broken),
             trouble,
+            stale: room.stale,
         }
     }
 
@@ -490,6 +505,8 @@ struct Host {
     hand: Option<Hand>,
     /// What still has to go into the file.
     owed: Option<String>,
+    /// An older text that was saved in one's own file last.
+    old: Option<String>,
     /// Since when the file's text can't be read, and when that was last tried.
     doubt: Option<Instant>,
     tried: Instant,
@@ -617,7 +634,7 @@ impl Host {
             let mut room = self.inner.room.lock();
             let before = room.broken.take();
             room.broken = match text {
-                Ok(text) => room.song.outside(&text).err().map(|refused| refused.to_string()),
+                Ok(text) => take(&mut room, &mut self.old, text).err().map(|refused| refused.to_string()),
                 Err(why) => Some(why),
             };
             let is_told = before.is_some() && before == room.broken;
@@ -799,6 +816,22 @@ impl Host {
             }
         }
     }
+}
+
+/// Take what somebody has written in the file. An older text may be an old copy, so
+/// it does nothing. But whoever saves it in their own file twice wants it back.
+fn take(room: &mut Room, old: &mut Option<String>, text: String) -> Result<(), Refused> {
+    let song = &mut room.song;
+    let made = if old.as_ref() == Some(&text) {
+        let all = Splice { at: 0, old: song.text().to_string(), new: text.clone() };
+        song.edit(song.version(), &[all])?
+    } else {
+        song.outside(&text)?
+    };
+    let is_old = room.own && made.is_none() && text != song.text();
+    room.stale += usize::from(is_old);
+    *old = is_old.then_some(text);
+    Ok(())
 }
 
 /// Is the song what its file says? Only if nobody has it: not the guest whose

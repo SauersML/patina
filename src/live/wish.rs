@@ -19,6 +19,7 @@
 // Whoever does it does all of it, takes the line out and puts the new notes in, in one
 // change: with the line gone nobody sees that something is missing. Of two who do, the
 // second finds the line gone, and the rule of live.rs sets all of that change aside.
+// A file that only lacks the line is an older copy, and the wish stays (past.rs).
 
 use crate::hand::{put, Splice};
 use crate::song::{strip_comment, DIRECTIVES};
@@ -89,13 +90,53 @@ fn read(line: &str) -> Option<(Option<(u32, u32)>, &str)> {
     }
 }
 
+/// Goes through a song's lines, from the first on.
+#[derive(Default)]
+struct Reader {
+    /// Whose notes a line of notes is.
+    block: About,
+    /// The last track, for a lane without a name.
+    track: About,
+}
+
+impl Reader {
+    /// What the next line is about. None: the song reader finds nothing there.
+    fn about(&mut self, line: &str) -> Option<About> {
+        let mut words = strip_comment(line).split_whitespace();
+        let first = words.next()?;
+        let mut name = || words.next().unwrap_or("").to_string();
+        match first {
+            "track" => {
+                self.track = About::Track(name());
+                self.block = self.track.clone();
+            }
+            "phrase" => self.block = About::Phrase(name()),
+            "automate" => {
+                self.block = match name().split_once('.') {
+                    Some((of, _)) => About::Track(of.to_string()),
+                    None => self.track.clone(),
+                };
+            }
+            "section" => return Some(About::Part(name())),
+            _ if DIRECTIVES.contains(&first) => {
+                // (their own lines come after these)
+                if matches!(first, "bounce" | "bus" | "synth") {
+                    self.block = About::Song;
+                }
+                return Some(About::Song);
+            }
+            _ => {}
+        }
+        Some(self.block.clone())
+    }
+}
+
 /// The wishes in a song's text, from top to bottom.
 pub fn wishes(text: &str) -> Vec<Wish> {
     let mut found: Vec<Wish> = Vec::new();
     // Those from here on have not come to their line yet
     let mut open = 0;
-    // Whose notes a line of notes is, and the last track, for a lane without a name
-    let (mut block, mut track) = (About::Song, About::Song);
+    let mut reader = Reader::default();
     let mut end = 0;
     for line in text.split_inclusive('\n') {
         let at = end..end + line.len();
@@ -105,40 +146,11 @@ pub fn wishes(text: &str) -> Vec<Wish> {
             found.push(Wish { at, bars, words, about: About::Song, under: end..end });
             continue;
         }
-        let mut words = strip_comment(line).split_whitespace();
-        let Some(first) = words.next() else {
+        let Some(about) = reader.about(line) else {
             if line.trim().is_empty() {
                 open = found.len();
             }
             continue;
-        };
-        let mut name = || words.next().unwrap_or("").to_string();
-        let about = match first {
-            "track" => {
-                track = About::Track(name());
-                block = track.clone();
-                block.clone()
-            }
-            "phrase" => {
-                block = About::Phrase(name());
-                block.clone()
-            }
-            "automate" => {
-                block = match name().split_once('.') {
-                    Some((of, _)) => About::Track(of.to_string()),
-                    None => track.clone(),
-                };
-                block.clone()
-            }
-            "section" => About::Part(name()),
-            _ if DIRECTIVES.contains(&first) => {
-                // (their own lines come after these)
-                if matches!(first, "bounce" | "bus" | "synth") {
-                    block = About::Song;
-                }
-                About::Song
-            }
-            _ => block.clone(),
         };
         for wish in &mut found[open..] {
             (wish.about, wish.under) = (about.clone(), at.clone());
@@ -175,6 +187,37 @@ pub fn reword(text: &str, wish: &Wish, bars: (u32, u32), words: &str) -> Option<
 pub fn unsay(text: &str, wish: &Wish) -> Option<Splice> {
     let old = text.get(wish.at.clone())?.to_string();
     Some(Splice { at: wish.at.start, old, new: String::new() })
+}
+
+pub(super) fn is_wish(line: &str) -> bool {
+    read(line).is_some()
+}
+
+/// `text` without the wishes that `file` has done: their lines are gone there, and what
+/// each of them is about is another. None: it has done none, or one is only missing.
+pub(super) fn done(text: &str, file: &str) -> Option<String> {
+    let line = |wish: &Wish| text[wish.at.clone()].trim_end_matches(['\r', '\n']);
+    let mut gone = wishes(text);
+    gone.retain(|wish| !file.lines().any(|there| there == line(wish)));
+    let is_done = |wish: &Wish| matter(text, &wish.about) != matter(file, &wish.about);
+    if gone.is_empty() || !gone.iter().all(is_done) {
+        return None;
+    }
+    let out: Vec<Splice> = gone.iter().filter_map(|wish| unsay(text, wish)).collect();
+    put(text, &out)
+}
+
+/// The lines that decide how this sounds. A track may play any phrase, and to a part or
+/// the whole song everything belongs.
+fn matter<'a>(text: &'a str, what: &About) -> Vec<&'a str> {
+    let mut reader = Reader::default();
+    let belongs = |about: About| match what {
+        About::Song | About::Part(_) => true,
+        About::Track(_) => about == *what || matches!(about, About::Phrase(_)),
+        About::Phrase(_) => about == *what,
+    };
+    let lines = text.lines().filter(|line| reader.about(line).is_some_and(belongs));
+    lines.map(|line| strip_comment(line).trim()).collect()
 }
 
 /// Do two texts differ only in what the song reader doesn't read? Then whatever plays
@@ -256,7 +299,8 @@ mod tests {
     /// under it leaves it alone.
     #[test]
     fn the_song_reader_and_the_hand_pass_it_by() {
-        let events = |text: &str| format!("{:?}", parse_song_text(text).unwrap_or_else(|e| panic!("{e}\n{text}")).events);
+        let read = |text: &str| parse_song_text(text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let events = |text: &str| format!("{:?}", read(text).events);
         let plain = events(SONG);
         let starts = SONG.match_indices('\n').map(|(i, _)| i + 1);
         for at in std::iter::once(0).chain(starts) {
@@ -342,6 +386,42 @@ mod tests {
             talk(&mut songs, links);
             assert_eq!(songs[0].text(), wished);
         }
+    }
+
+    /// Somebody has only the file. With the line gone and other notes there, it is done; a
+    /// copy from before it was said takes nothing away, whatever else is new in it.
+    #[test]
+    fn whoever_takes_it_out_of_the_file_has_done_it() {
+        let wished = |above: &str, about: &str| {
+            let mut song = Song::open("lark.1", SONG).unwrap();
+            let wish = wish(SONG, SONG.find(above).unwrap(), (1, 1), "less busy", &About::Track(about.into()));
+            song.edit(song.version(), &[wish]).unwrap().unwrap();
+            let file = song.save().unwrap().to_string();
+            assert_eq!(one(&file).to_string(), format!("1 less busy (track {about})"));
+            (song, file)
+        };
+        for (above, about, old, new) in [
+            ("C2:2", "bass", "C2:2 G2\n", "C2:4\n"),
+            ("C2:2", "bass", "C#2:2 G2", "C#2:4"),
+            // what the track plays there is a phrase
+            ("riff riff", "keys", "E4:1 G4", "E4:2"),
+        ] {
+            let (mut song, _) = wished(above, about);
+            let done = SONG.replace(old, new);
+            let made = song.outside(&done).unwrap().unwrap();
+            assert_eq!(song.text(), done);
+            // and thrown back, both are there again
+            song.take_back(made).unwrap();
+            assert_eq!(song.text(), over(above, "#? 1 less busy"));
+        }
+
+        let (mut song, file) = wished("C2:2", "bass");
+        let keys = |text: &str| text.replace("D4 E4 F4", "D4:3");
+        song.outside(&keys(SONG)).unwrap().unwrap();
+        assert_eq!(song.text(), keys(&file));
+        let (mut song, file) = wished("C2:2", "bass");
+        assert_eq!(song.outside(SONG).unwrap(), None);
+        assert_eq!(song.text(), file);
     }
 
     /// It stays with its line while somebody writes above it, and can still be done.
