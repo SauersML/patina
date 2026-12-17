@@ -1,0 +1,41 @@
+# Lab only, not for main. The surface as an app for a first try, beside the released one.
+name: lab first try
+on:
+  push:
+    branches: ["lab/first-try*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  COMMIT: 7e548afaaadd397cd3a721851a7812a68b1ff94b
+jobs:
+  first-try:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The app
+        run: |
+          mkdir -p "$RUNNER_TEMP/lab" "$RUNNER_TEMP/out"
+          for f in first_try.py first_try.sh mac_ear.py mac_touch.sh touching.sh aim.py ear.py hand.swift; do git show ${{ github.sha }}:lab/$f > "$RUNNER_TEMP/lab/$f"; done
+          python3 -I "$RUNNER_TEMP/lab/first_try.py"
+          bash "$RUNNER_TEMP/lab/first_try.sh" "$RUNNER_TEMP/out" "$RUNNER_TEMP/lab"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: first-try
+          path: |
+            ${{ runner.temp }}/out/patina-first-try.zip
+            ${{ runner.temp }}/out/*.png
+            ${{ runner.temp }}/out/*.txt
+            ${{ runner.temp }}/out/touched
