@@ -129,11 +129,7 @@ fn was(path: &Path, last: u64, stood: u64, new: u64) -> (u64, PathBuf) {
 /// then like any other. What had been read there is a text that the song `remembers`, or
 /// else the one that came there last. If it had been quiet nothing says which that was, and
 /// the song has to find out (`read_by`).
-pub(super) fn make_way(
-    path: &Path,
-    text: &str,
-    remembers: impl Fn(u64) -> bool,
-) -> io::Result<()> {
+pub(super) fn make_way(path: &Path, text: &str, remembers: impl Fn(u64) -> bool) -> io::Result<()> {
     let says = patiently(|| std::fs::read(path))?;
     let is = hash(&says);
     let all = were(path);
