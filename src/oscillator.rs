@@ -731,6 +731,13 @@ impl Oscillator {
         self.output(ready.t, ready.high) + round[0]
     }
 
+    /// Under hard sync: the sample ONE before the last step, for FM, which
+    /// can't wait for two. In FM nothing that comes later still adds to it.
+    pub fn one_late(&self) -> f32 {
+        let last = self.held[0];
+        self.output(last.t, last.high) + last.round
+    }
+
     /// The converters, the mixer and the output stage behind the ramp at `t`,
     /// with the pulse up or down. Nothing is rounded in here: a wave rounded
     /// in front of a bend comes out bent.
@@ -1262,6 +1269,24 @@ mod tests {
                     }
                 }
                 assert!(furthest < reach && furthest > reach - 0.4, "{wave:?}, FM {in_fm}: {furthest} samples away");
+            }
+        }
+    }
+
+    /// What FM gets under hard sync is what is handed out one step later.
+    #[test]
+    fn in_fm_one_late_is_the_next_sample_handed_out() {
+        for wave in [Waveform::Sawtooth, Waveform::Square, Waveform::Triangle] {
+            let mut master = digital(Waveform::Sawtooth, 3000.3);
+            let mut slave = digital(wave, 3000.3 * 1.498);
+            slave.set_in_fm(true);
+            slave.hold(0.5);
+            let mut early = None;
+            for n in 0..4800 {
+                master.next_sample(0.0, 1.0, 0.5);
+                let y = slave.step_synced(0.0, 1.0, 0.5, master.wrap_frac(), true);
+                assert!(early.is_none_or(|early| early == y), "{wave:?}, sample {n}: {early:?} V early, then {y} V");
+                early = Some(slave.one_late());
             }
         }
     }

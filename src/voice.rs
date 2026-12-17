@@ -1182,7 +1182,7 @@ impl Voice {
         // the FM coupling into osc 1 therefore uses osc 2's previous
         // sample — the one-sample transport of the sync/FM pair, chosen so
         // the sync reset lands at its exact sub-sample position. (Under
-        // sync osc 2 comes two steps late itself, so there it is three.)
+        // sync that one isn't finished yet, so there it is two.)
         let fm_mult = if self.fm_amount > 1e-4 {
             let raw = (self.fm_amount * self.prev_osc2 * 2.0).exp2();
             // Exponential FM is not pitch-neutral: any DC in the modulator
@@ -1248,7 +1248,8 @@ impl Voice {
             now = ready;
         }
         let [o1, o3, sub] = now;
-        self.prev_osc2 = (o2 / (0.9 * PROGRAM_V)).clamp(-1.0, 1.0);
+        let source = if self.sync_on && self.fm_amount > 1e-4 { self.oscs[1].one_late() } else { o2 };
+        self.prev_osc2 = (source / (0.9 * PROGRAM_V)).clamp(-1.0, 1.0);
 
         // Ring modulator (ARP: "the product of the two input voltages
         // divided by 5" — PROGRAM_V, since we carry volts), with this
