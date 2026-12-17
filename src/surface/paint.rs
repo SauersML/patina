@@ -11,12 +11,11 @@ use std::f32::consts::FRAC_PI_2;
 
 /// A metal in shade, in light and in glare.
 pub(super) type Metal = [u32; 3];
-const COPPER: Metal = [0x482618, 0xA9643A, 0xF0A066];
-/// A note at rest, in your hand, changed by somebody else just now, and while it
-/// sounds. (Pale green light is always sound on this panel, and warm light a hand.)
+pub(super) const COPPER: Metal = [0x482618, 0xA9643A, 0xF0A066];
+/// A note at rest, in your hand, and while it sounds. (Pale green light is always sound on
+/// this panel, and warm light your hand. The others' colours are in others.rs.)
 pub(super) const REST: Metal = [0x8F7142, 0xE4D09F, 0xFFFDF2];
 pub(super) const BRASS: Metal = [0xC8861F, 0xFFC94F, 0xFFF3C4];
-pub(super) const BLUE: Metal = [0x4FA9D6, 0xA3E1FF, 0xF0FBFF];
 pub(super) const SOUND: Metal = [0x5FA98C, 0xB6F5DA, 0xF4FFFA];
 /// The green that has grown up to the copper's edge.
 const RIM: u32 = 0x7DB5A2;

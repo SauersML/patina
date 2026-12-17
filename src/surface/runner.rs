@@ -64,6 +64,9 @@ pub(super) struct Came {
     pub torn: Option<usize>,
     /// The hand's own errand: what is there to say about it, or why it was not done.
     pub said: Option<Result<Option<String>, String>>,
+    /// It was to take my last change back, and that can't be: who has changed it since, and
+    /// where it is.
+    pub stays: Option<(String, Range<usize>)>,
     /// It was about the note that the hand let go of.
     pub landed: bool,
 }
@@ -180,7 +183,7 @@ impl Legs {
     fn run(&mut self, errand: Errand) -> Came {
         let why = |refused: Refused| refused.to_string();
         let landed = matches!(errand, Errand::Edit { .. });
-        let mut read = None;
+        let (mut read, mut stays) = (None, None);
         let said = match errand {
             Errand::Look => None,
             Errand::Edit { of, step, edit } => Some(self.edit(&of, step, edit, &mut read)),
@@ -191,6 +194,10 @@ impl Legs {
                     Ok(None)
                 }
                 Err(Refused::Nothing) => Ok(None),
+                Err(Refused::Changed(by, at)) => {
+                    stays = Some((by, at));
+                    Ok(None)
+                }
                 Err(refused) => Err(why(refused)),
             }),
             Errand::Redo => Some(match self.undone.pop() {
@@ -200,7 +207,7 @@ impl Legs {
             Errand::TakeBack(edit) => Some(self.house.take_back(edit).map(|_| None).map_err(why)),
             Errand::Again(edit) => Some(self.house.again(edit).map(|_| None).map_err(why)),
         };
-        Came { said, landed, ..self.look(read) }
+        Came { said, landed, stays, ..self.look(read) }
     }
 
     /// Change a step as it was in this version. `read` gets the song with that change.
@@ -254,6 +261,7 @@ impl Legs {
             broken: news.broken.map(|why| format!("The file can't be read right now: {why}")),
             torn: None,
             said: None,
+            stays: None,
             landed: false,
         };
         match hand {
@@ -274,7 +282,7 @@ impl Legs {
                 let who = news.changes.iter().rev().find(|change| !change.yours).or(news.changes.last());
                 came.torn = who.map(|change| change.edit);
                 let who = who.map_or("Somebody", |change| called(&change.who));
-                came.broken = Some(format!("{who} wrote something that can't be read together with the rest: {why}"));
+                came.broken = Some(format!("{who} wrote something that can't be read with the rest. Enter takes it back. ({why})"));
             }
         }
         came.aside.clone_from(&self.aside);
