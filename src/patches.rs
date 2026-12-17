@@ -16,6 +16,7 @@
 use crate::patch::{BUILT_IN, FACTORY};
 use crate::render::{render_with, RenderOptions};
 use crate::song::{note_from_text, params_from_patch, parse_song_text, patch_lines, Param, PARAM_DEFS};
+use std::sync::OnceLock;
 
 pub const USAGE: &str = "\
 patina patches                          every patch, by family
@@ -77,8 +78,8 @@ pub fn card<'a>(name: &'a str, text: &'a str) -> Option<Card<'a>> {
     Some(card)
 }
 
-/// The families, in the order the list and the page show them.
-const FAMILIES: [&str; 11] =
+/// The families, in the order the list, the page and the shelf show them.
+pub const FAMILIES: [&str; 11] =
     ["bass", "lead", "pluck", "bell", "pad", "strings", "keys", "brass", "drum", "riser", "texture"];
 
 /// The library: every patch with a phrase, by family. Within one it keeps the
@@ -89,6 +90,22 @@ pub fn library() -> impl Iterator<Item = (Card<'static>, &'static str)> {
     all.retain(|(c, _)| c.play.is_some());
     all.sort_by_key(|(c, _)| FAMILIES.iter().position(|f| *f == c.tags[0]));
     all.into_iter()
+}
+
+/// What the shelf says about each patch of the bank, place by place: its
+/// family and a sentence. Init has no family there and stands alone.
+pub fn menu() -> &'static [(&'static str, String)] {
+    static MENU: OnceLock<Vec<(&str, String)>> = OnceLock::new();
+    MENU.get_or_init(|| {
+        let says = |&(name, text): &(&'static str, &'static str)| {
+            let card = card(name, text).unwrap_or_default();
+            let family = card.tags.first().copied().filter(|&family| family != "start");
+            let mut words = opening(&card.about).chars();
+            let first = words.next().into_iter().flat_map(char::to_uppercase);
+            (family.unwrap_or(""), first.chain(words).chain(['.']).collect())
+        };
+        FACTORY.iter().map(says).collect()
+    })
 }
 
 /// A patch's text by the name songs use.
