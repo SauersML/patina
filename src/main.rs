@@ -296,8 +296,7 @@ impl Output {
 /// and nobody has said yet whether Patina may listen.
 #[cfg(target_os = "macos")]
 fn is_asked_about() -> bool {
-    use patina::sing::leave::{to_listen, Leave};
-    to_listen() == Leave::Open && ports::hears()
+    patina::sing::leave::is_open() && ports::hears()
 }
 
 #[cfg(not(target_os = "macos"))]
