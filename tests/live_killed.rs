@@ -184,6 +184,36 @@ fn a_line_that_was_read_after_one_that_is_gone_does_not_come_back() {
     }
 }
 
+/// wren changes something. crow hasn't heard of that yet, saves something else in the same place,
+/// and is killed. wren's stands, and crow's lies beside it for everybody to see, also if both
+/// chose some of the same words. If crow had heard of wren's and went on from there, crow's
+/// comes in.
+#[test]
+fn who_changed_the_same_place_before_a_kill_had_not_read_the_new_one() {
+    let two = [("C4", "E4", "G4"), ("# two", "# x y", "# x z"), ("C4:1 D4", "E4:1 F4", "E4:1 G4")];
+    let mut wrong = Vec::new();
+    for ((place, wrens, crows), had_heard) in two.iter().flat_map(|it| [(*it, false), (*it, true)]) {
+        let mut three = Three::new(SONG);
+        says(&mut three.songs[CROW], "# one\n", "# crow\n");
+        three.meet(&EVERYBODY);
+        let new = three.songs[WREN].text().replace(place, wrens);
+        writes(&mut three.songs[WREN], new);
+        if had_heard {
+            three.meet(&EVERYBODY);
+        }
+        let left = three.songs[CROW].text().replace(if had_heard { wrens } else { place }, crows);
+        let left = with(&left, "# three\n", "# more\n");
+        let mut next = three.next("crow.bbbbb");
+        let now = next.text().to_string();
+        assert!(finds(&mut next, "crow", &left));
+        let is = (next.text() == now, next.text() == left, next.aside().len());
+        if is != (!had_heard, had_heard, usize::from(!had_heard)) {
+            wrong.push((place, wrens, crows, had_heard, next.text().to_string(), next.aside().len()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// 1. crow writes a line, and everybody hears it.
 /// 2. wren changes a note and writes a line. In everyone's order that comes before most of
 ///    lark's, but it's long on its way.
