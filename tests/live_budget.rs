@@ -343,6 +343,49 @@ fn a_song_sent_elsewhere_takes_over_without_allocating() {
     }
 }
 
+/// New tracks join the engine that plays, change their sound and go again, and the
+/// audio callback asks for no memory: not for them, nor for their first notes.
+#[test]
+fn new_tracks_join_without_allocating() {
+    const TEXT: &str = "bpm 120\ntail 1\ntrack organ additive\n(A2:4)x40\n";
+    let first = parse_song_text(TEXT).unwrap();
+    let mut relay = watch::follow("", None, None, &first, &[], 48_000.0, 10);
+    let line = relay.line();
+    let mut vm = VoiceManager::new(48_000.0, 10);
+    let mut player = Player::new(&mut vm, first);
+    player.cue().store(true, Ordering::Relaxed);
+    let bass = "track bass gain=0.5 reverb=0.2\n(A1:0.25)x640\n";
+    let more = "track beat kit=909 comp=-12\n(BD:0.25)x640\ntrack bar modal=bar duck=0.5 duck_from=bass\n(A4:0.25)x640\n";
+    let texts = [
+        format!("{TEXT}{bass}"),
+        format!("{TEXT}{bass}{more}"),
+        format!("{TEXT}{}{more}bus low tracks=bass,beat gain=0.8\n", bass.replace("track bass", "track bass drive=3")),
+        TEXT.to_string(),
+    ];
+    for text in texts {
+        line.say(text.clone(), None);
+        let (began, mut allocations, mut blocks_left) = (Instant::now(), 0, usize::MAX);
+        while blocks_left > 0 {
+            let before = ALLOCATIONS.get();
+            for _ in 0..480 {
+                player.step(&mut vm);
+                let out = vm.render_next();
+                black_box(relay.cross(&mut player, &mut vm, out));
+            }
+            allocations += ALLOCATIONS.get() - before;
+            blocks_left -= 1;
+            if let Some(answer) = line.answer() {
+                assert_eq!(answer, Ok(()));
+                // (long enough for each of them to play)
+                blocks_left = 30;
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "it never came");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(allocations, 0, "{text}");
+    }
+}
+
 /// Notes land on every key of a piano while its knobs turn: each key at the
 /// farthest pitches a song can ask of it, with the tuner's stretch at either
 /// end. (Close pitches in one chord take the nearest free keys, a dozen away

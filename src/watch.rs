@@ -2,7 +2,10 @@
 // the place it is at, with the new text.
 //
 // A thread of its own looks at the song's file, not at the patches and
-// recordings it names. When the text has changed it builds a
+// recordings it names. The engine that plays goes on with the new notes and knobs,
+// and new tracks join it (watch/turn.rs): one hears nothing but the change.
+//
+// Where that can't be, the thread builds a
 // second engine, starts it a few seconds before the place that is playing
 // (audition.rs, as `--range` does) and runs it, faster than time, until it is
 // AHEAD_S in front of the music. Then it hands engine and player to the audio
@@ -10,6 +13,9 @@
 // engine up to the very sample where the new one stands, crosses over and
 // swaps the two. So it never runs two engines at once, and asks for no memory
 // and waits for no lock; the old engine goes back to the thread to be freed.
+//
+// Texts may come faster than engines can be built. What is under way is finished
+// then, and the last text comes next: so none waits for ever.
 //
 // The place is a beat, not a second: a new tempo does not jump. A text that
 // does not parse is reported, and the song plays on as it was. What `--range`
@@ -37,14 +43,21 @@ use crate::drums::kit_for_channel;
 use crate::keys::{self, HeldKey, Offer, Wheels};
 use crate::physical::{instrument_for_channel, InstrumentKind};
 use crate::sampler::slot_for_channel;
-use crate::song::{end_seconds, load_song_with_patch, read_song, EventKind, Param, Player, Song, SongClock, PARAM_DEFS};
+use crate::song::recordings::Recordings;
+use crate::song::{
+    end_seconds, load_song_with_patch, read_song_on, EventKind, Param, Player, Song, SongClock, PARAM_DEFS,
+};
 use crate::voice_manager::{ParamValues, VoiceManager};
 use parking_lot::{Condvar, Mutex};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
+use turn::Turn;
+
+mod numbers;
+mod turn;
 
 /// How often the file is looked at. A text counts once two looks agree.
 const LOOK_EVERY: Duration = Duration::from_millis(40);
@@ -53,6 +66,9 @@ const REST: Duration = Duration::from_secs(1);
 /// How far in front of the music a new engine is when it is handed over: more
 /// than a buffer of the sound card and the time FADE_S takes to render.
 const AHEAD_S: f64 = 0.12;
+/// The same for a song that goes on in the engine that plays, where nothing is
+/// rendered: a buffer or two.
+const TURN_AHEAD_S: f64 = 0.02;
 const FADE_S: f64 = 0.03;
 /// The pre-roll where the window sends a song: somebody waits for it, and with a
 /// second less it is as close to the whole song (docs/performance.md).
@@ -129,8 +145,6 @@ struct Take {
     /// once), and what it plays from there while the other fades out.
     at: Option<u64>,
     fade: Vec<(f32, f32)>,
-    /// It arrived after that sample and has not been heard.
-    late: bool,
     keys: Named,
     reach: Vec<Reach>,
     /// The knobs that neither text sets: they are the player's.
@@ -210,6 +224,22 @@ impl Take {
     }
 }
 
+/// What puts another song in the place of the one that plays.
+enum Change {
+    Take(Box<Take>),
+    Turn(Box<Turn>),
+}
+
+impl Change {
+    /// It came after its moment, and nobody has heard it.
+    fn is_late(&self, played: u64) -> bool {
+        match self {
+            Change::Take(take) => take.at.is_some_and(|at| at < played),
+            Change::Turn(turn) => turn.at <= played,
+        }
+    }
+}
+
 /// What the thread and the audio callback hand each other.
 #[derive(Default)]
 struct Handover {
@@ -218,8 +248,9 @@ struct Handover {
     /// Nobody plays any more.
     over: AtomicBool,
     grip: Mutex<Grip>,
-    to_callback: Mutex<Option<Box<Take>>>,
-    to_thread: Mutex<Option<Box<Take>>>,
+    to_callback: Mutex<Option<Change>>,
+    /// What is done with, and whether it was heard.
+    to_thread: Mutex<Option<(Change, bool)>>,
     /// The song goes on with new texts: its file's, or the window's.
     follows: AtomicBool,
     /// The text that took over last and its song, until somebody fetches them.
@@ -227,6 +258,8 @@ struct Handover {
     /// Between the window and the thread; the bell rings for a new wish.
     asked: Mutex<Asked>,
     bell: Condvar,
+    /// `Line::channel`.
+    numbers: Mutex<HashMap<u16, u16>>,
 }
 
 /// What the window wants to hear, and what became of it.
@@ -245,6 +278,8 @@ struct Asked {
 struct Wish {
     what: What,
     place: Place,
+    /// It goes elsewhere. (A text alone goes on where the song is, or is on its way to.)
+    sent: bool,
 }
 
 enum What {
@@ -317,10 +352,19 @@ impl Line {
 
     fn ask(&self, what: What, place: Option<Place>) {
         let mut asked = self.0.asked.lock();
+        // (a text for where the song is on its way to changes nothing about the way; and
+        // a wish that nobody has begun with yet still says where)
+        let elsewhere = place.is_some_and(|place| matches!(what, What::Song(_)) || place != asked.place);
+        let sent = elsewhere || asked.wish.as_ref().is_some_and(|wish| wish.sent);
         let place = place.unwrap_or(asked.place);
-        (asked.wish, asked.place, asked.answer) = (Some(Wish { what, place }), place, None);
+        (asked.wish, asked.place, asked.answer) = (Some(Wish { what, place, sent }), place, None);
         drop(asked);
         self.0.bell.notify_one();
+    }
+
+    /// Where the engine has the track that is on this channel of the text it plays.
+    pub fn channel(&self, channel: u16) -> u16 {
+        self.0.numbers.lock().get(&channel).copied().unwrap_or(channel)
     }
 
     /// What became of the last wish, once: it is heard now, or why it isn't.
@@ -341,14 +385,14 @@ impl Line {
     }
     /// What was asked for, once, and what became of it.
     pub(crate) fn wished(&self) -> Option<(Song, Option<f64>)> {
-        let Wish { what, place } = self.0.asked.lock().wish.take()?;
+        let Wish { what, place, .. } = self.0.asked.lock().wish.take()?;
         match what {
             What::Song(song) => Some((*song, place.second())),
             What::Text(text) => panic!("a text: {text}"),
         }
     }
     pub(crate) fn said(&self) -> Option<(String, Option<f64>)> {
-        let Wish { what, place } = self.0.asked.lock().wish.take()?;
+        let Wish { what, place, .. } = self.0.asked.lock().wish.take()?;
         match what {
             What::Text(text) => Some((text, place.second())),
             What::Song(_) => panic!("a song, from {:?}", place.second()),
@@ -366,8 +410,8 @@ impl Line {
 /// The callback's side.
 pub struct Relay {
     handover: Arc<Handover>,
-    coming: Option<Box<Take>>,
-    done: Option<Box<Take>>,
+    coming: Option<Change>,
+    done: Option<(Change, bool)>,
     /// Samples since the sound was switched on, which of them the last take came
     /// on, and what the hands do at the moment of a change.
     now: i64,
@@ -471,12 +515,14 @@ fn find(path: &str) -> Option<Found> {
 pub fn at_rest(song: &mut Song) {
     song.events.retain(|e| e.time <= 0.0 && keys::is_a_setting(&e.kind));
     song.tail_seconds = 0.0;
+    song.clock.round = None;
 }
 
 /// Follow the song at `path`, which was `seen`, then read as `song`, and is
 /// about to be played on an engine with `voices` voices and these sounds of it
 /// on the keyboard. Without `seen` its file is left alone, and only the window
-/// changes what plays.
+/// changes what plays. (A song that goes round comes here as it was read, and is laid out
+/// for its player for at least `GOES_ROUND_S`.)
 pub fn follow(
     path: &str,
     seen: Option<Seen>,
@@ -490,8 +536,10 @@ pub fn follow(
     let watcher = Watcher {
         path: path.to_string(),
         patch: patch.map(str::to_string),
-        plays: Text::of(song),
+        // (the keyboard's copies are there already)
+        plays: Text::of(song).laid_out(0.0, &Named::new()),
         kept: None,
+        recordings: Recordings::default(),
         only: Vec::new(),
         keys: keys.iter().map(|o| (o.name.clone(), Some(o.channel))).collect(),
         sample_rate,
@@ -541,7 +589,18 @@ impl Relay {
             }
             return out;
         }
-        let Some(take) = &mut self.coming else { return out };
+        let take = match &mut self.coming {
+            Some(Change::Take(take)) => take,
+            Some(Change::Turn(turn)) => {
+                if played == turn.at {
+                    turn.take_over(player, vm);
+                    self.changes += 1;
+                    self.done = self.coming.take().map(|turn| (turn, true));
+                }
+                return out;
+            }
+            None => return out,
+        };
         // (this sample is number `played - 1`, and before a song that stands still)
         let k = take.at.map_or(self.now - self.came, |at| played as i64 - at as i64) - 1;
         let Ok(k) = usize::try_from(k) else { return out };
@@ -556,7 +615,7 @@ impl Relay {
             std::mem::swap(vm, &mut take.vm);
             std::mem::swap(player, &mut take.player);
             self.still = false;
-            self.done = self.coming.take();
+            self.done = self.coming.take().map(|take| (take, true));
         }
         mixed
     }
@@ -573,11 +632,13 @@ impl Relay {
             }
             return;
         }
-        let Some(mut take) = self.handover.to_callback.try_lock().and_then(|mut from| from.take()) else { return };
-        take.late = take.at.is_some_and(|at| at < played);
+        let Some(change) = self.handover.to_callback.try_lock().and_then(|mut from| from.take()) else { return };
         self.came = self.now;
-        let place = if take.late { &mut self.done } else { &mut self.coming };
-        *place = Some(take);
+        if change.is_late(played) {
+            self.done = Some((change, false));
+        } else {
+            self.coming = Some(change);
+        }
     }
 }
 
@@ -587,8 +648,13 @@ struct Text {
     text: Option<String>,
     /// `Line::only`.
     only: Vec<String>,
-    clock: SongClock,
-    score: Score,
+    /// As the engine has it: with the keyboard's copies of its tracks, and the rounds
+    /// laid out if it goes round.
+    song: Song,
+    /// One that goes round, as it was read; and the second at which more rounds are laid
+    /// out.
+    once: Option<Box<Song>>,
+    lay_on_at: f64,
     /// `knobs_set`.
     sets: HashSet<Param>,
     /// When it is over, seconds.
@@ -597,8 +663,28 @@ struct Text {
 
 impl Text {
     fn of(song: &Song) -> Self {
-        let (clock, score, sets, ends) = (song.clock.clone(), score(song), knobs_set(song), song.is_over_at());
-        Self { text: None, only: Vec::new(), clock, score, sets, ends }
+        Self {
+            text: None,
+            only: Vec::new(),
+            song: song.clone(),
+            once: song.clock.round.map(|_| Box::new(song.clone())),
+            lay_on_at: f64::INFINITY,
+            sets: knobs_set(song),
+            ends: song.is_over_at(),
+        }
+    }
+
+    /// The same text, about to be played from this second on, with these tracks on the
+    /// keyboard.
+    fn laid_out(mut self, from: f64, keys: &Named) -> Self {
+        for (name, _) in keys {
+            keys::twin(&mut self.song, name).ok();
+        }
+        self.song.go_round(from, from + GOES_ROUND_S);
+        if self.once.is_some() {
+            self.lay_on_at = from + 0.5 * GOES_ROUND_S;
+        }
+        self
     }
 }
 
@@ -632,8 +718,8 @@ struct Kept {
     told: bool,
 }
 
-/// How long a song that goes round does so after the last change to it.
-pub const GOES_ROUND_S: f64 = 3600.0;
+/// How far ahead a song that goes round is laid out. More is added in time.
+const GOES_ROUND_S: f64 = 600.0;
 
 struct Watcher {
     path: String,
@@ -641,6 +727,8 @@ struct Watcher {
     /// The song that plays.
     plays: Text,
     kept: Option<Kept>,
+    /// Those of the text that was read last.
+    recordings: Recordings,
     /// `Line::only`, for what plays next.
     only: Vec<String>,
     keys: Named,
@@ -657,17 +745,24 @@ impl Watcher {
         let (mut settled, mut missed) = (true, false);
         while !self.over() {
             if let Some(wish) = self.wish(if file.is_some() { LOOK_EVERY } else { REST }) {
+                let place = wish.place;
                 let answer = self.grant(wish);
                 let mut asked = self.handover.asked.lock();
-                if asked.wish.is_none() {
-                    asked.place = Place::Here;
-                    asked.answer = Some(answer);
+                let there = answer.is_ok() && matches!(place, Place::From(_));
+                match &mut asked.wish {
+                    None => (asked.place, asked.answer) = (Place::Here, Some(answer)),
+                    // (a text that came on the way there goes on from there)
+                    Some(next) if there && !next.sent => (next.place, asked.place) = (Place::Here, Place::Here),
+                    Some(_) => {}
                 }
                 drop(asked);
                 if let Some(file) = file.as_mut().filter(|_| missed && !self.is_over()) {
                     (file.text, settled, missed) = (None, false, false);
                 }
                 continue;
+            }
+            if self.now() > self.plays.lay_on_at {
+                self.lay_on();
             }
             let Some(file) = &mut file else { continue };
             let stamp = stamp(&self.path);
@@ -717,22 +812,39 @@ impl Watcher {
         asked.wish.take()
     }
 
-    /// Does the window want something else by now?
+    /// Does the window want to be somewhere else by now? A newer text alone waits
+    /// until this one is heard, or none would be while they keep coming.
     fn asked(&self) -> bool {
-        self.handover.asked.lock().wish.is_some()
+        self.handover.asked.lock().wish.as_ref().is_some_and(|wish| wish.sent)
     }
 
     fn over(&self) -> bool {
         self.handover.over.load(Ordering::Relaxed)
     }
 
+    /// The song's second.
+    fn now(&self) -> f64 {
+        self.handover.played.load(Ordering::Relaxed) as f64 / self.sample_rate as f64
+    }
+
     /// Has the song played to its end?
     fn is_over(&self) -> bool {
-        self.handover.played.load(Ordering::Relaxed) as f64 / self.sample_rate as f64 >= self.plays.ends
+        self.now() >= self.plays.ends
+    }
+
+    /// The song goes round and has played half of what is laid out: it goes on with as
+    /// much again.
+    fn lay_on(&mut self) {
+        let Some(once) = self.plays.once.clone() else { return };
+        let text = self.plays.text.clone();
+        match self.go_on(*once, NO_OUTPUT) {
+            Ok(_) => self.plays.text = text,
+            Err(_) => self.plays.lay_on_at += 10.0,
+        }
     }
 
     /// Do what the window wants.
-    fn grant(&mut self, Wish { what, place }: Wish) -> Result<(), String> {
+    fn grant(&mut self, Wish { what, place, .. }: Wish) -> Result<(), String> {
         let text = match what {
             What::Song(song) => return self.play(*song, place.second()),
             What::Text(text) => text,
@@ -765,10 +877,11 @@ impl Watcher {
                 self.kept.insert(Kept { text: String::new(), song, told: false }).song.copy_to_play()
             }
         };
-        let changed = self.go_on(song, Duration::MAX)?;
+        let (beat, old) = self.go_on(song, Duration::MAX)?;
         self.plays.text = text;
         self.tell();
-        Ok(changed)
+        let new = &self.plays.song;
+        Ok((beat, differences(&score(&old.song), &score(new), &new.clock)))
     }
 
     /// The song of this text, to play.
@@ -776,7 +889,7 @@ impl Watcher {
         match &mut self.kept {
             Some(kept) if kept.text == text => Ok(kept.song.copy_to_play()),
             kept => {
-                let song = read_song(&self.path, &text)?;
+                let song = read_song_on(&self.path, &text, &mut self.recordings)?;
                 Ok(kept.insert(Kept { text, song, told: false }).song.copy_to_play())
             }
         }
@@ -792,26 +905,53 @@ impl Watcher {
     }
 
     /// Put `song` in the place of the one that plays, where that is, if the audio
-    /// callback fetches it within this time. Says on which beat, and what is new.
-    fn go_on(&mut self, song: Song, patience: Duration) -> Result<(f64, String), String> {
+    /// callback fetches it within this time. Says on which beat, and what played.
+    fn go_on(&mut self, song: Song, patience: Duration) -> Result<(f64, Text), String> {
         if self.is_over() {
             return Err("nothing plays now; the new text is heard when the song is played".into());
         }
-        let new = Text { only: self.only.clone(), ..Text::of(&song) };
-        let what = differences(&self.plays.score, &new.score, &new.clock);
+        let there = same_place(&self.plays.song.clock, &song.clock, self.now());
+        let mut new = Text { only: self.only.clone(), ..Text::of(&song) }.laid_out(there, &self.keys);
         let rate = self.sample_rate as f64;
         let handover = Arc::clone(&self.handover);
         let now = || handover.played.load(Ordering::Relaxed) as f64 / rate;
-        let from = same_place(&self.plays.clock, &new.clock, now());
+        let no_output = "there is no sound output";
+
+        let all = new.only.is_empty() && self.plays.only.is_empty();
+        let mut settled = new.song.clone();
+        if let Some(numbers) = numbers::settle(&self.plays.song, &mut settled).filter(|_| all) {
+            let mut joining = numbers.joining(&settled, self.sample_rate);
+            let mut ahead = TURN_AHEAD_S;
+            loop {
+                let at = ((now() + ahead) * rate) as u64;
+                let Some(turn) = Turn::between(&self.plays.song, &settled, &numbers, joining.take(), at, rate) else { break };
+                let beat = beat_at(&settled.clock, turn.frame as f64 / rate);
+                match self.hand_over(Change::Turn(Box::new(turn)), patience).ok_or(no_output)? {
+                    (_, true) => {
+                        *self.handover.numbers.lock() = numbers.of;
+                        new.song = settled;
+                        return Ok((beat, std::mem::replace(&mut self.plays, new)));
+                    }
+                    (Change::Turn(turn), _) => joining = turn.joining,
+                    _ => {}
+                }
+                ahead *= 2.0;
+            }
+        }
+
+        let clock = new.song.clock.clone();
+        let from = same_place(&self.plays.song.clock, &clock, now());
         let mut take = self.start(song, Some(from), PREROLL_S)?;
         let mut ahead = AHEAD_S;
         loop {
-            self.catch_up(&mut take, &new.clock, || now() + ahead)?;
-            let beat = beat_at(&new.clock, take.player.frame() as f64 / rate);
-            let mut back = self.hand_over(take, patience).ok_or("there is no sound output")?;
-            if !back.late {
-                (self.plays, self.keys) = (new, std::mem::take(&mut back.keys));
-                return Ok((beat, what));
+            self.catch_up(&mut take, &clock, || now() + ahead)?;
+            let beat = beat_at(&clock, take.player.frame() as f64 / rate);
+            let (back, heard) = self.hand_over(Change::Take(take), patience).ok_or(no_output)?;
+            let Change::Take(mut back) = back else { return Err(no_output.into()) };
+            if heard {
+                self.keys = std::mem::take(&mut back.keys);
+                self.handover.numbers.lock().clear();
+                return Ok((beat, std::mem::replace(&mut self.plays, new)));
             }
             (take, ahead) = (back, 2.0 * ahead);
         }
@@ -820,27 +960,31 @@ impl Watcher {
     /// Put `song` in the place of the one that plays, from this second on, or
     /// only its sounds.
     fn play(&mut self, song: Song, from: Option<f64>) -> Result<(), String> {
-        let mut new = Text { only: self.only.clone(), ..Text::of(&song) };
+        let mut new = Text { only: self.only.clone(), ..Text::of(&song) }.laid_out(from.unwrap_or(0.0), &self.keys);
         if from.is_none() {
             // (it is over: a new text in the file doesn't start it again)
-            new.ends = 0.0;
+            (new.ends, new.lay_on_at) = (0.0, f64::INFINITY);
         }
         let mut take = self.start(song, from, BEFORE_S)?;
         let there = self.sample_rate as f64 * from.unwrap_or(0.0);
         // (its pre-roll is the time that ends now)
         self.run_to(&mut take, || there, |here, hands| hands.now - (there - here) as i64, Duration::MAX)?;
-        let mut back = self.hand_over(take, NO_OUTPUT).ok_or("there is no sound output")?;
-        (self.plays, self.keys) = (new, std::mem::take(&mut back.keys));
+        if let (Change::Take(mut back), _) = self.hand_over(Change::Take(take), NO_OUTPUT).ok_or("there is no sound output")? {
+            self.keys = std::mem::take(&mut back.keys);
+        }
+        self.handover.numbers.lock().clear();
+        self.plays = new;
         Ok(())
     }
 
-    /// Give `take` to the audio callback, and get the old engine back. None: it
-    /// was not fetched within this time, or something else is wanted now.
-    fn hand_over(&self, take: Box<Take>, patience: Duration) -> Option<Box<Take>> {
+    /// Give `change` to the audio callback, and get back what is done with, and
+    /// whether the change was heard. None: it was not fetched within this time, or
+    /// something else is wanted now.
+    fn hand_over(&self, change: Change, patience: Duration) -> Option<(Change, bool)> {
         let began = Instant::now();
-        *self.handover.to_callback.lock() = Some(take);
+        *self.handover.to_callback.lock() = Some(change);
         while !self.over() {
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(2));
             let back = self.handover.to_thread.lock().take();
             if back.is_some() {
                 return back;
@@ -913,7 +1057,6 @@ impl Watcher {
             player,
             at: None,
             fade: Vec::new(),
-            late: false,
             keys: named,
             reach,
             free,
@@ -926,8 +1069,8 @@ impl Watcher {
     fn catch_up(&self, take: &mut Take, clock: &SongClock, until: impl Fn() -> f64) -> Result<(), String> {
         let rate = self.sample_rate as f64;
         // (the sample of the song now playing where the new one is `here`)
-        let place = |here: f64| rate * same_place(clock, &self.plays.clock, here / rate);
-        let until = || rate * same_place(&self.plays.clock, clock, until());
+        let place = |here: f64| rate * same_place(clock, &self.plays.song.clock, here / rate);
+        let until = || rate * same_place(&self.plays.song.clock, clock, until());
         let here = self.run_to(take, until, |here, hands| place(here) as i64 - hands.song, GIVE_UP)?;
         take.at = Some(place(here).round() as u64);
         Ok(())
@@ -1085,8 +1228,9 @@ mod tests {
         Watcher {
             path: String::new(),
             patch: None,
-            plays: Text::of(&song(text)),
+            plays: Text::of(&song(text)).laid_out(0.0, &Named::new()),
             kept: None,
+            recordings: Recordings::default(),
             only: Vec::new(),
             keys: Named::new(),
             sample_rate: RATE,
@@ -1127,11 +1271,11 @@ mod tests {
             if let Some(new) = new.filter(|_| i == 5 * RATE as usize) {
                 let new = song(new);
                 let clock = new.clock.clone();
-                let from = same_place(&watcher.plays.clock, &clock, 5.0);
+                let from = same_place(&watcher.plays.song.clock, &clock, 5.0);
                 let mut take = watcher.start(new, Some(from), PREROLL_S).unwrap();
                 watcher.catch_up(&mut take, &clock, || 5.0 + AHEAD_S).unwrap();
                 at = take.at.unwrap();
-                *watcher.handover.to_callback.lock() = Some(take);
+                *watcher.handover.to_callback.lock() = Some(Change::Take(take));
             }
             while let Some((_, act)) = hands.next_if(|h| h.0 <= i as f64 / RATE as f64) {
                 act(&mut vm);
@@ -1376,7 +1520,7 @@ mod tests {
         let around = |x: &[f32]| steepest(&x[at - 100..at + 2000]);
         assert!(around(&crossed) < 1.3 * around(&plain), "{} {}", around(&crossed), around(&plain));
         // it did change over: the old engine went back to be freed
-        assert!(relay.done.is_none() && relay.handover.to_thread.lock().as_ref().is_some_and(|t| !t.late));
+        assert!(relay.done.is_none() && relay.handover.to_thread.lock().as_ref().is_some_and(|t| t.1));
     }
 
     /// A new tempo takes over on the same beat, and new notes are heard.
@@ -1394,15 +1538,15 @@ mod tests {
     #[test]
     fn a_late_take_goes_back() {
         let watcher = watcher(SONG);
-        let clock = watcher.plays.clock.clone();
+        let clock = watcher.plays.song.clock.clone();
         let mut take = watcher.start(song(SONG), Some(0.0), PREROLL_S).unwrap();
         watcher.catch_up(&mut take, &clock, || 0.01).unwrap();
         let mut relay = Relay::new(Arc::clone(&watcher.handover));
-        *watcher.handover.to_callback.lock() = Some(take);
+        *watcher.handover.to_callback.lock() = Some(Change::Take(take));
         let vm = VoiceManager::new(RATE, 10);
         relay.trade(&vm, 48000);
         relay.trade(&vm, 48064);
-        assert!(watcher.handover.to_thread.lock().as_ref().is_some_and(|t| t.late));
+        assert!(watcher.handover.to_thread.lock().as_ref().is_some_and(|t| !t.1));
     }
 
     /// The note page gets the song when the new text plays, and not while it
@@ -1842,5 +1986,24 @@ mod tests {
         for beat in [0.0, 0.5, 7.0, 31.0, 100.0] {
             assert!((beat_at(&clock, time_of(beat)) - beat).abs() < 1e-6, "{beat}");
         }
+    }
+
+    /// A song that goes round is laid out further while it plays, and changes come in in
+    /// a later round as in the first; what nobody touched plays on.
+    #[test]
+    fn a_song_that_goes_round_does_not_end() {
+        const ROUND: &str = "bpm 240\nround 1 bar\ntrack a modal=bar\nA3:1 R:3\ntrack pad additive gain=0.3\nC3:4\nautomate reverb_wet\n0\n";
+        let mut first = song(ROUND);
+        let relay = follow("", None, None, &first, &[], RATE, 10);
+        first.go_round(0.0, GOES_ROUND_S);
+        let mut vm = VoiceManager::new(RATE, 10);
+        let player = Player::new(&mut vm, first);
+        let mut live = Live { line: relay.line(), vm, player, relay };
+        live.hear(20.0);
+        live.line.say(ROUND.replace("R:3", "R:1 E4:1 R:1"), None);
+        assert_eq!(live.hear_until(Line::answer), Ok(()));
+        let laid_out = |live: &Live| live.player.ends_at() - live.player.place();
+        assert!((590.0..615.0).contains(&laid_out(&live)), "{} s", laid_out(&live));
+        assert!(level(&live.hear(2.0)) > -50.0);
     }
 }

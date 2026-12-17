@@ -136,7 +136,7 @@ pub enum PlayMode {
 
 /// A slot's transport settings. Everything here is live — automation
 /// mutates it mid-song and playing heads read it every sample.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct SlotConfig {
     /// The key that plays the reel at natural speed (MIDI note).
     pub root: u8,
@@ -886,6 +886,17 @@ impl SamplerBank {
         };
         self.slots[index] = Some(slot);
         self.use_slot(index);
+    }
+
+    /// Take over the slots that are loaded there (`VoiceManager::take_in`).
+    pub(crate) fn take_in(&mut self, with: &mut SamplerBank) {
+        for i in 0..MAX_SLOTS {
+            if with.slots[i].is_some() {
+                std::mem::swap(&mut self.slots[i], &mut with.slots[i]);
+                std::mem::swap(&mut self.epochs[i], &mut with.epochs[i]);
+                self.use_slot(i);
+            }
+        }
     }
 
     /// Something is set up for a slot (below MAX_SLOTS): the desk asks after
