@@ -77,9 +77,9 @@ const PRESS: f32 = 0.3;
 const Y_TOR: f32 = 0.22;
 
 macro_rules! each {
-    ($l:ident => $e:expr) => {{
+    ($w:ident, $l:ident => $e:expr) => {{
         let mut r = Z;
-        for $l in 0..L {
+        for $l in 0..$w {
             r[$l] = $e;
         }
         r
@@ -386,10 +386,10 @@ impl Block {
 
     /// Four-point Lagrange read, each lane at its own delay.
     #[inline(always)]
-    fn read(buf: &[V], mask: usize, w: usize, d: &V) -> V {
+    fn read<const W: usize>(buf: &[V], mask: usize, w: usize, d: &V) -> V {
         let mut a = [Z; 4];
         let mut fr = Z;
-        for l in 0..L {
+        for l in 0..W {
             let i = d[l] as usize;
             fr[l] = d[l] - i as f32;
             let p = w.wrapping_sub(i);
@@ -398,7 +398,7 @@ impl Block {
             a[2][l] = buf[p.wrapping_sub(1) & mask][l];
             a[3][l] = buf[p.wrapping_sub(2) & mask][l];
         }
-        each!(l => {
+        each!(W, l => {
             let f = fr[l];
             let (m, n, o) = (f + 1.0, f - 1.0, f - 2.0);
             -a[0][l] * f * n * o * (1.0 / 6.0) + a[1][l] * m * n * o * 0.5
@@ -408,13 +408,13 @@ impl Block {
 
     /// One internal step of the strings: returns the wave arriving at the bridge.
     #[inline(always)]
-    fn string(&mut self, h: &Hands) -> V {
+    fn string<const W: usize>(&mut self, h: &Hands) -> V {
         let w = self.w;
-        let xb = Self::read(&self.to_bridge, self.mask, w, &h.db);
-        let xn = Self::read(&self.to_nut, self.mask, w, &h.dn);
+        let xb = Self::read::<W>(&self.to_bridge, self.mask, w, &h.db);
+        let xn = Self::read::<W>(&self.to_nut, self.mask, w, &h.dn);
         let mut out_b = Z;
         let mut out_n = Z;
-        for l in 0..L {
+        for l in 0..W {
             // the two ends: a one-pole loss and a sign
             self.lp_b[l] = xb[l] + self.pole_b[l] * (self.lp_b[l] - xb[l]);
             self.lp_n[l] = xn[l] + self.pole_n[l] * (self.lp_n[l] - xn[l]);
@@ -449,7 +449,7 @@ impl Block {
         }
         // The player's ear: the string's fundamental against a rotor that turns
         // at the pitch meant. If the product turns, the note is out of tune
-        for l in 0..L {
+        for l in 0..W {
             let (c, s) = (self.rc[l], self.rs[l]);
             self.rc[l] = c * self.tc[l] - s * self.ts[l];
             self.rs[l] = s * self.tc[l] + c * self.ts[l];
@@ -466,25 +466,26 @@ impl Block {
     }
 
     /// Render `n` host samples toward `goal`, calling `out` with each player's left and right.
-    fn run<F: FnMut(usize, &V, &V)>(&mut self, goal: &Hands, n: usize, mut out: F) {
+    /// Only the first `W` lanes play.
+    fn run<const W: usize>(&mut self, goal: &Hands, n: usize, mut out: impl FnMut(usize, &V, &V)) {
         let steps = (n * self.os) as f32;
         let inc = Hands {
-            db: each!(l => (goal.db[l] - self.now.db[l]) / steps),
-            dn: each!(l => (goal.dn[l] - self.now.dn[l]) / steps),
-            vb: each!(l => (goal.vb[l] - self.now.vb[l]) / steps),
-            fb: each!(l => (goal.fb[l] - self.now.fb[l]) / steps),
+            db: each!(W, l => (goal.db[l] - self.now.db[l]) / steps),
+            dn: each!(W, l => (goal.dn[l] - self.now.dn[l]) / steps),
+            vb: each!(W, l => (goal.vb[l] - self.now.vb[l]) / steps),
+            fb: each!(W, l => (goal.fb[l] - self.now.fb[l]) / steps),
         };
         let mut h = self.now;
         for i in 0..n {
             let mut x = Z;
             for _ in 0..self.os {
-                for l in 0..L {
+                for l in 0..W {
                     h.db[l] += inc.db[l];
                     h.dn[l] += inc.dn[l];
                     h.vb[l] += inc.vb[l];
                     h.fb[l] += inc.fb[l];
                 }
-                x = self.string(&h);
+                x = self.string::<W>(&h);
                 if self.os == 2 {
                     self.hist[self.hpos & 15] = x;
                     self.hpos = self.hpos.wrapping_add(1);
@@ -494,7 +495,7 @@ impl Block {
                 let c = self.hpos.wrapping_sub(8);
                 let t = |k: usize| (&self.hist[c.wrapping_sub(k) & 15], &self.hist[c.wrapping_add(k) & 15]);
                 let (m, a, b, d, e) = (&self.hist[c & 15], t(1), t(3), t(5), t(7));
-                x = each!(l => 0.5 * m[l]
+                x = each!(W, l => 0.5 * m[l]
                     + self.taps[0] * (a.0[l] + a.1[l])
                     + self.taps[1] * (b.0[l] + b.1[l])
                     + self.taps[2] * (d.0[l] + d.1[l])
@@ -503,7 +504,7 @@ impl Block {
             // The bow's steady pull is not sound, and when the bow turns the pull
             // changes sides: a thump that a box this small does not radiate
             let mut u = Z;
-            for l in 0..L {
+            for l in 0..W {
                 self.gain[l] += 0.004 * (self.force_gain[l] - self.gain[l]);
                 let x = x[l] * self.gain[l];
                 self.hx[l] += self.hp * (x - self.hx[l]);
@@ -520,7 +521,7 @@ impl Block {
             }
             let (mut ol, mut or) = (Z, Z);
             for m in self.modes.iter_mut() {
-                for l in 0..L {
+                for l in 0..W {
                     let (x, y) = (m.x[l], m.y[l]);
                     let nx = m.c[l] * x - m.s[l] * y + m.ar[l] * u[l];
                     m.y[l] = m.s[l] * x + m.c[l] * y + m.ai[l] * u[l];
@@ -1020,12 +1021,19 @@ impl Section {
             let players = &self.players[b * L..b * L + lanes];
             let ring = &mut self.ring;
             let norm = self.norm;
-            block.run(&goal, CTL, |i, ol, or| {
+            let out = |i: usize, ol: &V, or: &V| {
                 for (l, p) in players.iter().enumerate() {
                     ring[(base + i + p.delay[0]) & mask][0] += ol[l] * p.gain[0] * norm;
                     ring[(base + i + p.delay[1]) & mask][1] += or[l] * p.gain[1] * norm;
                 }
-            });
+            };
+            // (a soloist's four strings, or the last few players of a section,
+            // fill half a block, and half a block is all they cost)
+            if lanes <= L / 2 {
+                block.run::<{ L / 2 }>(&goal, CTL, out);
+            } else {
+                block.run::<L>(&goal, CTL, out);
+            }
         }
         let mut peak = 0.0f32;
         for i in 0..CTL {
@@ -1480,6 +1488,39 @@ mod tests {
     use crate::strings::violin::DeskNote;
 
     const SR: f32 = 48_000.0;
+
+    /// Lanes never read one another: four players sound the same whether four
+    /// others play beside them or are left out.
+    #[test]
+    fn half_a_block_is_the_first_half_of_a_whole_one() {
+        let play = |whole: bool| -> Vec<u32> {
+            let mut b = section(Family::Violin, L).blocks.remove(0);
+            let mut goal = b.now;
+            for l in 0..L {
+                (goal.db[l], goal.dn[l]) = (20.3 + l as f32, 170.7 - 9.0 * l as f32);
+                (goal.vb[l], goal.fb[l]) = (0.2, 0.3);
+                (b.pole_b[l], b.pole_n[l], b.loss_b[l], b.loss_n[l]) = (0.3, 0.2, 0.01, 0.01);
+                (b.heat[l], b.cool[l], b.noise_amt[l], b.roll_k[l]) = (0.5, 0.99, 0.1, 0.4);
+                (b.ear_k[l], b.slow[l], b.force_gain[l]) = (0.01, 0.001, 1.0);
+                (b.bg[l], b.ba[l], b.leak[l]) = (0.2, 0.8, 0.3);
+            }
+            let mut heard = Vec::new();
+            for _ in 0..200 {
+                let out = |_: usize, ol: &V, or: &V| {
+                    heard.extend(ol[..L / 2].iter().chain(&or[..L / 2]).map(|x| x.to_bits()));
+                };
+                if whole {
+                    b.run::<L>(&goal, CTL, out);
+                } else {
+                    b.run::<{ L / 2 }>(&goal, CTL, out);
+                }
+            }
+            heard
+        };
+        let half = play(false);
+        assert!(half.iter().any(|&x| f32::from_bits(x).abs() > 1e-3), "nobody plays");
+        assert!(half == play(true));
+    }
 
     fn section(family: Family, players: usize) -> Section {
         Section::new(
