@@ -1,0 +1,46 @@
+# Lab only, not for main. Somebody alone with a file of their own, many hundred times on Windows.
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song-*"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: bundle-app-and-tests
+          save-if: "false"
+      - name: Build
+        timeout-minutes: 14
+        run: cargo test --no-run --test live_processes 2>&1 | tee built.txt | tail -5
+      - name: Alone, again and again
+        timeout-minutes: 9
+        run: |
+          exe=$(grep -E 'Executable.*live_processes' built.txt | sed 's/.*(\(.*\)).*/\1/' | tr '\\' '/')
+          echo "$exe"; mkdir -p out red
+          cat > one.sh <<'EOF'
+          LIVE_SEED=$2 timeout 60 "$1" alone_with --include-ignored --nocapture > out/$2.txt 2>&1 && echo $2 >> green.txt || { echo $2 >> red.txt; cp out/$2.txt red/; }
+          EOF
+          { echo 96; echo 109; echo 137; printf "%s\n" 1019 1058 1088 1113 1275 1305 1309 1363 1382 1399 1436 1527 1536 1579 1615 1636 1700 1752 1767 1785 1879 1937 1983 2060 2087 2102 2156 2158 2169 2194 2272 2276 2280 2310 2326 2407 2419 2438 2583 2592 2648 2673 1019 1058 1088 1113 1275 1305 1309 1363 1382 1399 1436 1527 1536 1579 1615 1636 1700 1752 1767 1785 1879 1937 1983 2060 2087 2102 2156 2158 2169 2194 2272 2276 2280 2310 2326 2407 2419 2438 2583 2592 2648 2673; seq 3001 3400; } | timeout 420 xargs -P 6 -I{} bash one.sh "$exe" {} || true
+          touch green.txt red.txt
+          echo "GREEN $(wc -l < green.txt) RED $(wc -l < red.txt)"
+          for f in $(ls red | head -4); do echo "== $f"; grep -A14 -E "^ASIDE|panicked" red/$f | cut -c1-600 | head -60; done
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: alone-after
+          path: |
+            red
+            red.txt
+            green.txt

@@ -374,6 +374,33 @@ fn who_works_alone_loses_nothing() {
 }
 
 #[test]
+#[ignore = "lab"]
+fn alone_with_a_file_of_their_own() {
+    let folder = Folder::new("alone");
+    let song = folder.0.join("x.song");
+    std::fs::write(&song, BASS).unwrap();
+    let mut lark = person("lark", &song);
+    lark.program = Some(Program::start(&song, &["--as", "lark"]).0);
+    soon("lark's file", || read(&lark.file).as_deref() == Some(BASS) && lark.program.as_ref().unwrap().is_ready());
+    let mut table = table(&song, &song, vec![lark], 3);
+    for _ in 0..number("LIVE_STEPS", 120) {
+        table.save(0);
+        let ms = table.below(60);
+        table.rest(ms);
+    }
+    let text = table.settle();
+    let aside = table.watcher.song.aside();
+    if !aside.is_empty() {
+        println!("ASIDE {aside:#?}");
+        table.watcher.edits.iter().for_each(|(i, line)| println!("EDIT {i} {line}"));
+        table.saves.iter().for_each(|save| println!("SAVE {save:?}"));
+        println!("SAID {}", table.people[0].program.as_ref().unwrap().said.lock().unwrap());
+        panic!("{} set aside", aside.len());
+    }
+    table.count(&text);
+}
+
+#[test]
 #[ignore = "not green everywhere yet, as docs/live.md says"]
 fn programs_come_and_go_and_nothing_is_lost() {
     let folder = Folder::new("here");

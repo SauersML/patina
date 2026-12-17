@@ -649,6 +649,9 @@ impl Host {
         }
         let late = self.late.take().map(|(text, stood)| (Ok(text), Some(stood)));
         if let Some((text, stood)) = late.or_else(|| sheet.look()) {
+            let own = self.inner.room.lock().own;
+            let version = self.inner.room.lock().song.version();
+            eprintln!("{} LOOK own={own} v{version} stood={stood:?} {text:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_millis()));
             if let (Ok(text), Some(stood)) = (&text, stood) {
                 let room = self.inner.room.lock();
                 // (it never got into the file, but the song has it from who made it)
@@ -716,6 +719,8 @@ impl Host {
         };
         // (what can't be written now is tried again at the next look)
         let done = sheet.write(&text);
+        let own = self.inner.room.lock().own;
+        eprintln!("{} WRITE own={own} v{version} {done:?} {text:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_millis()));
         if done == Ok(true) {
             self.inner.room.lock().song.saved(version, text);
         }
