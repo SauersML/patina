@@ -237,7 +237,7 @@ fn what_only_asked_in_between_makes_no_old_file_newer() {
 }
 
 /// crow takes out wren's line, and is killed before anybody has heard of that. Nothing says
-/// that crow had read it, so it stands again.
+/// that crow had read it, so it stands again, and crow can be told that it does.
 #[test]
 fn a_line_taken_out_just_before_a_kill_stands_again() {
     let mut three = Three::new(SONG);
@@ -249,4 +249,5 @@ fn a_line_taken_out_just_before_a_kill_stands_again() {
     let mut next = three.next("crow.bbbbb");
     assert!(finds(&mut next, "crow", &saved));
     all_there(&next, &["# crow\n", "# wren\n", "# more\n"]);
+    assert_eq!(next.lacks(&saved), [("wren.aaaaa".to_string(), "# wren".to_string())]);
 }

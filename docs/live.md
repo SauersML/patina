@@ -44,9 +44,9 @@ An agent that can't keep a command open while it works asks with
 If the program is killed, start it again under the same name. What had been saved in `x.lark.song`
 and heard by nobody comes in then. If Patina can't tell what it was meant to change, it is put
 beside the song as `x.lark.before.song`, and the command says so, at every start until that file
-is gone. If that last save had only gone back to something the song said before, or had only taken
-out what somebody else had just written, it looks like an old copy then: it changes nothing, and
-nobody is told.
+is gone. What others had written stays in the song, even if the last save had taken it out: that
+looks like a file it had never come to. The command lists the lines `x.lark.song` didn't have, so
+whoever had taken one out can do it again.
 If nobody of that name comes back, look into `x.lark.song` for what was saved last.
 
 Everybody needs a file of their own, and `patina join` gives them one. Two who open x.song
