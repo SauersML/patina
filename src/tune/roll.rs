@@ -1921,8 +1921,8 @@ pub(crate) mod tests {
         player.frame(vec![]);
         assert_eq!(player.page.said, "");
         assert!(near(space(&mut player), from(12.0)));
-        became(&mut player, Err("there is no sound output".into()));
-        assert_eq!(player.page.said, "Space: there is no sound output.");
+        became(&mut player, Err("there is no sound output yet".into()));
+        assert_eq!(player.page.said, "Space: there is no sound output yet.");
     }
 
     #[test]
