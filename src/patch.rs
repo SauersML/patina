@@ -60,7 +60,7 @@ macro_rules! built_in {
 pub const BUILT_IN: &[(&str, &str)] = built_in![
     "909-kit" "acidline" "aerial-bass" "aerial-pad" "anneal" "arpeggio" "arpwash" "aurora" "beacon"
     "big-band-of-one" "bocuma" "break-kit" "cassette-choir" "cathedral-glass" "claude-drive" "clavier"
-    "cloud" "commonrail" "deepsine" "depthcharge" "doorchime" "dreampad" "drone" "dusty-break-kit"
+    "cloud" "cloudburst" "commonrail" "deepsine" "depthcharge" "doorchime" "dreampad" "drone" "dusty-break-kit"
     "ember" "farvoice" "fathom" "feltkeys" "floor" "ghostpads" "glass-anemone" "glassdyad" "glasshigh"
     "glasslead" "glasswing" "glintbell" "gritlow" "growler" "hard-909-kit" "hardkick" "heartbass"
     "heliograph" "hollowpad" "hull" "hush" "init" "kaini" "kaini-b" "kick808" "kitchen-light" "kite-string" "lantern"

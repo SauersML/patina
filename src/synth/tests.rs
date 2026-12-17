@@ -533,6 +533,124 @@ fn leaning_lets_go_of_what_was_stored() {
     assert!(x[0].abs() < 0.02, "{}", x[0]);
 }
 
+/// `drops`: one stroke in one instant, or rain that stays in tune with it; and
+/// a dry stroke comes down when the knob is turned long after.
+#[test]
+fn a_stroke_falls_apart_into_rain() {
+    const RAIN: &str = "burst = 0 0..1\nout = drops(pitch, burst, 2s, 3khz)\nrelease = 9s";
+    let sr = SR as usize;
+    let one = |burst: f32| {
+        let mut s = synth(RAIN);
+        s.set_knob(0, burst);
+        play(&mut s, 110.0, 0.1, 3.0)
+    };
+    let left = |x: &[[f64; 2]]| x.iter().map(|x| x[0]).collect::<Vec<_>>();
+    let (dry, wet) = (one(0.0), one(1.0));
+    let power = |x: &[[f64; 2]]| x.iter().map(|[l, r]| l * l + r * r).sum::<f64>();
+    let early = |x: &[[f64; 2]]| power(&x[..sr / 5]) / power(x);
+    assert!(early(&dry) > 0.8 && early(&wet) < 0.4, "{} {}", early(&dry), early(&wet));
+    assert!(dry.iter().all(|[l, r]| l == r) && wet.iter().any(|[l, r]| l != r));
+    // the rain neither swells nor sags in its first two seconds. The key is
+    // held, because a release fades, and the stroke's own drops are over by
+    // then. (The mean of 32 strokes: where a drop falls is chance.)
+    let mut s = synth(&RAIN.replace("9s", "10ms"));
+    s.set_knob(0, 1.0);
+    let many: Vec<_> = (0..32).map(|_| play(&mut s, 110.0, 2.4, 2.5)).collect();
+    let half = |i: usize| many.iter().map(|x| power(&x[sr / 4 + i * sr / 2..sr / 4 + (i + 1) * sr / 2])).sum::<f64>();
+    let all: Vec<f64> = (0..4).map(|i| 10.0 * half(i).log10()).collect();
+    let (low, high) = all.iter().fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+    assert!(high - low < 5.0, "{all:?}");
+    // root, fifth and ninth, and next to nothing between them
+    let rain: Vec<_> = many.iter().map(|x| left(&x[sr / 2..2 * sr])).collect();
+    let at = |semitones: f64| {
+        let hz = |o: i32| 110.0 * 2f64.powf(o as f64 + semitones / 12.0);
+        rain.iter().flat_map(|x| (2..5).map(move |o| level(x, hz(o)).powi(2))).sum::<f64>()
+    };
+    assert!(at(0.0) + at(7.02) > 20.0 * (at(1.0) + at(6.0)), "{} {} {} {}", at(0.0), at(7.02), at(1.0), at(6.0));
+    // struck dry, silent, and then the knob
+    let mut s = synth(RAIN);
+    play(&mut s, 110.0, 0.1, 1.5);
+    let silent = (0..sr / 10).map(|_| s.render().0.abs()).fold(0.0, f32::max);
+    s.set_knob(0, 1.0);
+    let after = (0..sr / 2).map(|_| s.render().0.abs()).fold(0.0, f32::max);
+    assert!(silent < 0.02 * after && after > 0.0, "{silent} {after}");
+}
+
+/// A drop may be heard, but none is louder than the stroke it came from,
+/// wherever the knobs are.
+#[test]
+fn no_drop_is_louder_than_its_stroke() {
+    let text = crate::patch::BUILT_IN.iter().find(|(n, _)| *n == "cloudburst").unwrap().1;
+    // the drum without its drops, and the drops alone
+    let (rest, drops) = ("+ slap\n", "*tops + slap\n");
+    assert_eq!(text.matches(drops).count(), 1);
+    let line = text.lines().find(|l| l.trim_start().starts_with("out ")).unwrap();
+    let (stroke, rain) = line.trim_end_matches("*tops + slap").rsplit_once(" + (").unwrap();
+    let part = |out: String| {
+        let text = text.replace(line, &out);
+        let mut s = Blocks::read(&format!("{text}\ntrack a\n"), &["track"]).unwrap().synths.remove(0);
+        Arc::get_mut(&mut s).unwrap().level = 1.0;
+        s
+    };
+    let parts = [part(format!("{stroke} {}", rest.trim_end())), part(format!("  out = ({rain}*tops"))];
+    let knob = |name: &str| parts[0].knobs.iter().position(|k| k.name == name).unwrap();
+    let (burst, tone) = (knob("burst"), knob("tone"));
+    // as heard: the two filters of BS.1770, at 48 kHz
+    let heard = |x: &mut [f64]| {
+        for (b, a) in [
+            ([1.53512485958697, -2.69169618940638, 1.19839281085285], [-1.69065929318241, 0.73248077421585]),
+            ([1.0, -2.0, 1.0], [-1.99004745483398, 0.99007225036621]),
+        ] {
+            let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+            for v in x.iter_mut() {
+                let y = b[0] * *v + b[1] * x1 + b[2] * x2 - a[0] * y1 - a[1] * y2;
+                (x2, x1, y2, y1) = (x1, *v, y1, y);
+                *v = y;
+            }
+        }
+    };
+    let hundredth = SR as usize / 100;
+    let mut worst = (f64::MIN, String::new());
+    for (b, t) in [(0.25, 1.0), (0.5, 1.0), (0.75, 1.0), (1.0, 1.0), (1.0, 0.5), (1.0, 0.0)] {
+        for hz in [32.7, 41.2, 55.0, 73.4] {
+            // the loudest quarter of a second that begins after `from` hundredths
+            let loudest = |part: &Arc<Synth>, from: usize| {
+                let mut s = SynthInstrument::new(part.clone(), SR);
+                s.set_knob(burst, b);
+                s.set_knob(tone, t);
+                let x = play(&mut s, hz, 0.1, 4.0);
+                let mut e = vec![0.0; x.len() / hundredth];
+                for ear in 0..2 {
+                    let mut x: Vec<f64> = x.iter().map(|x| x[ear]).collect();
+                    heard(&mut x);
+                    e.iter_mut().zip(x.chunks(hundredth)).for_each(|(e, x)| *e += x.iter().map(|v| v * v).sum::<f64>());
+                }
+                let most = e[from..].windows(25).map(|w| w.iter().sum::<f64>()).fold(0.0, f64::max);
+                10.0 * most.log10()
+            };
+            let over = loudest(&parts[1], 15) - loudest(&parts[0], 0);
+            if over > worst.0 {
+                worst = (over, format!("{hz} Hz, burst {b}, tone {t}"));
+            }
+        }
+    }
+    println!("the loudest drop is {:.1} dB over its stroke ({})", worst.0, worst.1);
+    assert!(worst.0 < 0.0, "a drop is {:.1} dB louder than its stroke: {}", worst.0, worst.1);
+}
+
+/// The same key again leaves the last stroke's rain in the air.
+#[test]
+fn a_new_stroke_does_not_end_the_rain() {
+    let voices = |text: &str| {
+        let mut s = synth(text);
+        play(&mut s, 110.0, 0.1, 0.3);
+        play(&mut s, 110.0, 0.1, 0.3);
+        s.active_voices()
+    };
+    assert_eq!(voices("out = drops(pitch, 1, 2s, 3khz)\nrelease = 4s"), 2);
+    assert_eq!(voices("out = sine(pitch)\nrelease = 4s"), 1);
+}
+
 #[test]
 fn errors_name_the_line_and_the_cure() {
     for (lines, line, says) in [
@@ -552,6 +670,7 @@ fn errors_name_the_line_and_the_cure() {
         ("out = saw(pitch) | lowpass()", 2, "lowpass(sound, 800hz, resonance)"),
         ("out = metal(pitch)", 2, "metal(pitch, how far it has locked"),
         ("out = delay(saw(pitch), 2s)", 2, "echo_send="),
+        ("out = drops(pitch, 1)", 2, "how long it rains"),
         ("out saw(pitch)", 2, "`name = sound`"),
         ("gain = 3\nout = saw(pitch)", 2, "every track has"),
         ("pitch = 3\nout = saw(pitch)", 2, "a meaning of its own"),
