@@ -13,7 +13,7 @@
 // and what the song is the new `file` hears from there.
 
 use super::door::{Door, Knock};
-use super::sheet::{patiently, put_away, Sheet, BLINK};
+use super::sheet::{clear_away, patiently, stands_again, Sheet, BLINK};
 use super::{called, fence, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
@@ -176,7 +176,11 @@ impl House {
     /// Open the song at this path together with everyone who has it open.
     /// Without a name one is an animal.
     pub fn open(song: &Path, name: Option<&str>) -> Result<House, String> {
-        patiently(|| std::fs::metadata(song)).map_err(|e| format!("{}: {e}", song.display()))?;
+        if let Err(e) = patiently(|| std::fs::metadata(song)) {
+            if !stands_again(song) {
+                return Err(format!("{}: {e}", song.display()));
+            }
+        }
         Self::enter(song, name, COMES)
     }
 
@@ -765,6 +769,7 @@ impl Host {
                 Ok(sheet) => (found, beginning.gone) = (Some(sheet), None),
                 Err(_) if beginning.gone.get_or_insert_with(Instant::now).elapsed() < BLINK => return Ok(()),
                 Err(why) if self.song.exists() => return Err(why),
+                Err(_) if stands_again(&self.song) => return Ok(()),
                 Err(_) => {}
             }
             if let Some(guest) = beginning.guest.upgrade() {
@@ -806,7 +811,7 @@ impl Host {
             }
             Paper::Own(path) => {
                 if path.exists() {
-                    put_away(path, path)?;
+                    clear_away(path)?;
                 }
                 let sheet = Sheet::new(path, room.song.text())?;
                 room.song.save_anew();
