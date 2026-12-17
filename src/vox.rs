@@ -684,13 +684,13 @@ impl VoxSource {
             };
             let gain = 0.4 + 0.6 * vel;
             self.build_syllable(phones, gain);
-            // A new syllable interrupts whatever was still queued (fast
-            // passages drop their codas, like a hurried singer)
+            // A new syllable interrupts whatever still sounds or waits
+            // (fast passages drop their codas, like a hurried singer).
+            // An offglide or a coda has a length of its own and would play
+            // it out first, and this vowel would miss its beat by the rest
             self.queue.clear();
             if let Some(cur) = &mut self.cur {
-                if cur.dur == SUSTAIN {
-                    cur.dur = self.pos; // end the old vowel now
-                }
+                cur.dur = cur.dur.min(self.pos);
             }
             // Geminate junction ("pale light"): the articulator must let
             // go and re-attack, or the two L's fuse into one
@@ -1789,6 +1789,70 @@ mod tests {
             vowel > 0.03,
             "the new nucleus must still be sounding after the old note's lift, rms={vowel}"
         );
+    }
+
+    /// How late the vowel of `S-AA` comes, s after its note, when `first`
+    /// was let go `gap` s before that note.
+    fn next_vowel_late(first: &str, gap: f32) -> f32 {
+        let sr = 48000.0;
+        let mut v = VoxSource::new(sr);
+        v.set_vibrato(0.0);
+        v.set_syllable(parse_lyric(first).unwrap());
+        v.note_on(45, 0.9);
+        render_secs(&mut v, 0.4, sr);
+        v.note_off(45);
+        let next = parse_lyric("S-AA").unwrap();
+        let lead = onset_lead_ms(&next) * 0.001;
+        render_secs(&mut v, gap - lead, sr);
+        v.speak(&next.phones, next.boundary, 45, 0.9);
+        let mut out = render_secs(&mut v, lead, sr);
+        v.note_on(45, 0.9);
+        out.extend(render_secs(&mut v, 0.5, sr));
+        // Under 700 Hz the hiss is gone and the vowel is left. It begins
+        // after the last quiet moment
+        let k = 1.0 - (-TAU * 700.0 / sr).exp();
+        let (mut a, mut b) = (0.0, 0.0);
+        for x in &mut out {
+            a += k * (*x - a);
+            b += k * (a - b);
+            *x = b;
+        }
+        let w = rms_windows(&out, sr, 0.005);
+        let vowel = w[w.len() - 30..].iter().sum::<f32>() / 30.0;
+        let quiet = w.iter().rposition(|&r| r < 0.4 * vowel);
+        quiet.map_or(0.0, |i| (i + 1) as f32 * 0.005) - lead
+    }
+
+    /// "Go, sir": the glide that ends an OW gives way to the next word, so
+    /// that word is as punctual as after a plain vowel.
+    #[test]
+    fn an_offglide_does_not_hold_up_the_next_vowel() {
+        for gap in [0.11, 0.13, 0.15, 0.18, 0.22, 0.3] {
+            let plain = next_vowel_late("AA", gap);
+            assert!(plain.abs() < 0.04, "after AA, gap {gap}: {plain} s late");
+            for first in ["OW", "AY", "AW-T"] {
+                let late = next_vowel_late(first, gap);
+                assert!(
+                    (late - plain).abs() < 0.011,
+                    "after {first}, gap {gap}: {late} s late, after AA {plain}"
+                );
+            }
+        }
+    }
+
+    /// Nor does a last consonant, however long it would like to be.
+    #[test]
+    fn a_coda_does_not_hold_up_the_next_vowel() {
+        for gap in [0.11, 0.15, 0.2, 0.25] {
+            let plain = next_vowel_late("AA", gap);
+            for first in ["AA-N", "AA-F", "AA-NG.", "AA-T"] {
+                let late = next_vowel_late(first, gap);
+                assert!(
+                    (late - plain).abs() < 0.011,
+                    "after {first}, gap {gap}: {late} s late, after AA {plain}"
+                );
+            }
+        }
     }
 
     /// "pale light": a syllable opening on the consonant the last one
