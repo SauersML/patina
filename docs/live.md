@@ -8,8 +8,6 @@ that is saved at the very moment somebody else's change arrives can still vanish
 word. In our hardest trial, six of them with about twenty saves a second, that was none on
 Linux, fewer than one save in a hundred on a Mac and on Windows, and up to four in a hundred
 on network drives. So look once at the end whether what you saved is there.
-If two people change the same note at the same moment, the line can be unreadable until one
-of them mends it; what was there before goes on playing.
 
 ## You
 
@@ -39,7 +37,7 @@ An agent that can't keep a command open while it works asks with
 
 - A wish is a line in the song: `#? 17-18 less busy`. The bars come first, counted from 1. The line right under it says whose it is: a track's line means that track alone, a `section` line that part, and an empty line the whole song, notes by others included. Whoever does it does all of it and takes the line out in the same save.
 - To say anything else, write it the same way: `#? 7 is the D5 meant to be here?` Whoever has answered takes it out.
-- Two at the same note: the first stands. The other one is told, and can write it again.
+- Two at the same note: the first stands. The other one is told, and can write it again. One may change its pitch and the other its length, but two never leave a word between them that no song can have, such as `E2A2` or `C4:1:2`. Put in again, a change takes only what it is about, the pitch, the length or the velocity, and leaves the note the rest that others gave it. If the note isn't there any more, nothing goes in, and whoever still wants the change has to write it again.
 - What is saved at once goes in whole or not at all. If one of its places was taken, you are told of every one of them, line by line.
 - A text that can't be read isn't sent to anybody. Its writer is told the line and the reason.
 - `patina listen x.lark.song` says in numbers how it sounds.
