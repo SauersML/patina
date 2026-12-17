@@ -132,7 +132,7 @@ impl Post {
                 return self.keep(listener, keeper);
             }
             let came = Instant::now();
-            if let Ok((ear, mouth)) = socket::connect(&self.place.socket).and_then(|stream| ends(stream, Some(self))) {
+            if let Ok((ear, mouth)) = self.place.knock().and_then(|stream| ends(stream, Some(self))) {
                 self.state.lock().linked = true;
                 (self.on)(Knock::Came(ear, mouth));
                 self.changed.wait_while(&mut self.state.lock(), |state| state.linked && !state.closed);
@@ -173,7 +173,7 @@ impl Post {
                 Err(_) => thread::sleep(SOON),
             }
         }
-        let _ = remove(&self.place.socket);
+        self.place.shut(listener);
     }
 }
 
@@ -264,6 +264,19 @@ impl Place {
         // what a crash left
         remove(&self.socket)?;
         Ok(Some((socket::bind(&self.socket)?, keeper)))
+    }
+
+    /// To whoever keeps the door. Never while it's being made or taken away: on
+    /// Windows somebody could come in then whom nobody ever hears of.
+    fn knock(&self) -> io::Result<Stream> {
+        let _moment = self.a_moment()?;
+        socket::connect(&self.socket)
+    }
+
+    fn shut(&self, listener: Listener) {
+        let _moment = self.a_moment();
+        let _ = remove(&self.socket);
+        drop(listener);
     }
 
     fn have(&self) -> io::Result<File> {
