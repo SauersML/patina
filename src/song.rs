@@ -1289,7 +1289,13 @@ pub fn load_song_with_patch(path: &str, patch: Option<&str>) -> Result<Song, Str
     }
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("could not read song file '{}': {}", path, e))?;
-    let song = parse_song_in(&text, std::path::Path::new(path).parent())?;
+    read_song(&text, std::path::Path::new(path).parent())
+}
+
+/// The song this text says. What had to be clamped in it is printed. The
+/// files it names are looked for in `folder` first.
+pub fn read_song(text: &str, folder: Option<&std::path::Path>) -> Result<Song, String> {
+    let song = parse_song_in(text, folder)?;
     // A generator's systematic slip can clamp thousands of values: the
     // first ones say what and where, the count says how many
     const SHOWN: usize = 20;
