@@ -15,6 +15,8 @@
 # floor (low cutoff, light key tracking, tape_age 0.9); harmonics
 # smeared by chorus II, spring and a long room; ~6 cents of wow; and
 # a narrow image (width 0.45), since the smear is not wide.
+#
+# tags: keys saw tape
 waveform 2
 mix_saw 0
 mix_pulse 0
