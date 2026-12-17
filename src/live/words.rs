@@ -16,6 +16,7 @@
 
 use crate::hand::Splice;
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 /// A stretch of the text, and what stands there instead.
@@ -337,6 +338,49 @@ fn paired(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
         }
     }
     all
+}
+
+/// Does `file` go on from `there`, which has lines that `before` hasn't? Each of those is
+/// still in it or has become another, and that one is new: no line of `before` has become
+/// it. And all that `file` has of `before` is in `there` too.
+pub(super) fn went_on(before: &str, there: &str, file: &str) -> bool {
+    let mut many: BTreeMap<&str, [usize; 3]> = BTreeMap::new();
+    for (i, text) in [before, there, file].into_iter().enumerate() {
+        lines(text).into_iter().for_each(|line| many.entry(line).or_default()[i] += 1);
+    }
+    if many.values().any(|[a, b, c]| a.min(c) > b) {
+        return false;
+    }
+    let (mut came, mut new) = (Vec::new(), Vec::new());
+    for (line, [a, b, c]) in many {
+        came.extend(std::iter::repeat(line).take(b.saturating_sub(a.max(c))));
+        new.extend(std::iter::repeat(line).take(c.saturating_sub(a.max(b))));
+    }
+    let (a, c) = (lines(before), lines(file));
+    for (x, y) in compare(&a, &c) {
+        for (p, q) in paired(&a[x.clone()], &c[y.clone()]) {
+            let (old, line) = (a[x.start + p], c[y.start + q]);
+            if let Some(i) = new.iter().position(|new| *new == line).filter(|_| is_still(old, line)) {
+                new.remove(i);
+            }
+        }
+    }
+    let mut became = |old: &&str| new.iter().position(|line| is_still(old, line)).map(|i| new.remove(i)).is_some();
+    !came.is_empty() && came.iter().all(&mut became)
+}
+
+/// Whether a line is still that one, with something put behind it or less than half of its
+/// words changed: of two new lines in one place neither is the other.
+fn is_still(old: &str, new: &str) -> bool {
+    let [old, new] = [old, new].map(|line| line.trim_end_matches(['\n', '\r']));
+    if old.is_empty() {
+        return false;
+    }
+    let many = |s: &str| words(s).iter().filter(|word| says(word)).count();
+    // (a row is one word, whichever of its steps are others)
+    let others = by_words(0, old, new).into_iter().filter(|(range, new)| !steps(old, range, new));
+    let others: usize = others.map(|(range, new)| many(&old[range]).max(many(&new))).sum();
+    new.strip_prefix(old).is_some_and(|more| !more.starts_with(letter)) || 2 * others < many(old).max(many(new))
 }
 
 /// The words of a line, sorted.

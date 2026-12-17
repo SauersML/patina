@@ -880,6 +880,31 @@ mod tests {
         assert_eq!(said[2], "bass: bar 1 is different");
     }
 
+    /// Two write nearly the same line in the same place, and the second hasn't read the first.
+    /// It stands there once, and whoever was first hears what it says now. In a drum row the
+    /// steps can all be others.
+    #[test]
+    fn whose_new_line_says_something_else_is_told() {
+        for (text, first, second, above) in [
+            (BASS, "C4:1 D4 E4 F4", "C4:1 D4 E4 G4", "C4:1 D4"),
+            ("bpm 120\ntrack kit\nHH=x.x.x.x.\n", "BD=x...x...", "BD=..x...x.", "HH=x.x.x.x."),
+        ] {
+            let mut lark = Song::open("lark.1", text).unwrap();
+            let mut wren = Song::join("wren.2");
+            talk(&mut lark, &mut wren);
+            let mut told = Told::new(&news(&lark, 0, HERE), "x.song", None);
+            change(&mut lark, &format!("{above}\n"), &format!("{above}\n{first}\n"));
+            talk(&mut lark, &mut wren);
+            assert!(wren.save().is_some());
+            told.tell(news(&lark, told.version, HERE));
+            wren.outside(&format!("{text}{second}\n")).unwrap().unwrap();
+            talk(&mut lark, &mut wren);
+            assert_eq!(lark.text(), format!("{text}{second}\n"));
+            let said = told.tell(news(&lark, told.version, HERE));
+            assert_eq!(said[0], format!("wren: line 4 is now\n    3  {above}\n  > 4  {second}"));
+        }
+    }
+
     /// Three places in one save, and one of them was just taken: none of them is in, and
     /// all three are said. Without that one the other two are in.
     #[test]
