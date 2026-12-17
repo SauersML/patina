@@ -1157,8 +1157,8 @@ fn a_person_can_read_the_lines() {
     otter.edit(1, &[swap(BASS, "C4", "E4"), splice(27, "", "R:2\n")]).unwrap();
     let (to, from) = (otter.connect(), lark.connect());
     let hello = lark.lines(from);
-    assert_eq!(hello, ["patina 2 lark.9q2a has nothing"]);
-    assert!(otter.lines(to)[0].starts_with("patina 2 otter.k3x9 has 27 "));
+    assert_eq!(hello, ["patina 3 lark.9q2a has nothing"]);
+    assert!(otter.lines(to)[0].starts_with("patina 3 otter.k3x9 has 27 "));
     otter.hear(to, &hello[0]).unwrap();
     assert_eq!(otter.lines(to), [r#"song "bpm 120\ntrack bass\nC4:1 D4\n""#, "ready"]);
     otter.hear(to, "ready").unwrap();
@@ -1232,11 +1232,11 @@ fn broken_and_lying_lines_are_refused() {
     }
     for (line, why) in [
         ("patina 1 c.1 has nothing", OtherVersion),
-        ("patina 3 c.1 has nothing", OtherVersion),
-        ("patina 2 a.1 has nothing", SameName),
-        ("patina 2 c/1 has nothing", Unclear),
-        ("patina 2 c.1", Unclear),
-        ("patina 2 c.1 has 27 0", OtherSong),
+        ("patina 99 c.1 has nothing", OtherVersion),
+        ("patina 3 a.1 has nothing", SameName),
+        ("patina 3 c/1 has nothing", Unclear),
+        ("patina 3 c.1", Unclear),
+        ("patina 3 c.1 has 27 0", OtherSong),
         (r#"edit 2 b.1/2 | start@22 "1" => "2""#, Unclear),
     ] {
         let link = song.connect();
@@ -1259,7 +1259,7 @@ fn another_version_hears_nothing_of_the_song() {
     let mut song = open("a.1", BASS);
     let link = song.connect();
     let hello = song.lines(link);
-    assert!(hello.len() == 1 && hello[0].starts_with("patina 2 a.1 has 27 "), "{hello:?}");
+    assert!(hello.len() == 1 && hello[0].starts_with("patina 3 a.1 has 27 "), "{hello:?}");
     assert_eq!(song.hear(link, "patina 1 b.1 has nothing"), Err(Refused::OtherVersion));
     song.edit(1, &[swap(BASS, "C4", "E4")]).unwrap();
     assert_eq!((song.lines(link), song.is_linked(link)), (vec![], false));
@@ -1277,7 +1277,7 @@ fn lines_broken_at_random_do_no_harm() {
     session.end();
     let writer = &mut session.room.songs[0];
     let link = writer.connect();
-    writer.hear(link, "patina 2 x.1 has nothing").unwrap();
+    writer.hear(link, "patina 3 x.1 has nothing").unwrap();
     let lines = writer.lines(link);
     assert!(lines.len() > 50);
     let mut rng = Rng::new(seed(3));
@@ -1302,7 +1302,7 @@ fn lines_broken_at_random_do_no_harm() {
         }
         let mut song = Song::join("y.1");
         let link = song.connect();
-        song.hear(link, "patina 2 x.1 has nothing").unwrap();
+        song.hear(link, "patina 3 x.1 has nothing").unwrap();
         song.hear(link, &lines[1..line].join("\n")).unwrap();
         let before = song.text().to_string();
         if song.hear(link, &words.join(" ")).is_err() {
