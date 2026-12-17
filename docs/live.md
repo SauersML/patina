@@ -52,6 +52,7 @@ window or from somebody's own file stays, even if an editor saves x.song without
 - Two at the same note: the first stands. The other one is told, and can write it again. One may change its pitch and the other its length, but two never leave a word between them that no song can have, such as `E2A2` or `C4:1:2`. Put in again, a change takes only what it is about, the pitch, the length or the velocity, and leaves the note the rest that others gave it. If the note isn't there any more, nothing goes in, and whoever still wants the change has to write it again.
 - What is saved at once goes in whole or not at all. If one of its places was taken, you are told of every one of them, line by line.
 - A text that can't be read isn't sent to anybody. Its writer is told the line and the reason.
+- A save that leaves nothing of the song is set aside first, because an editor that trips does the same. Whoever means it saves it once more. Alone in a song you can write another over it at once; only an empty file has to be saved twice.
 - `patina listen x.lark.song` says in numbers how it sounds.
 
 For a song that is still being written, `round 8 bars` makes its first eight bars go round

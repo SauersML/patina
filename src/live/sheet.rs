@@ -37,6 +37,8 @@ pub(super) struct Sheet {
     sure: bool,
     /// The last look found another file than the one before.
     moved: bool,
+    /// It is empty, and nobody has been told yet.
+    blank: bool,
     /// What it said last, whoever wrote it.
     says: String,
     /// What stood in its place before, the oldest first.
@@ -205,8 +207,8 @@ impl Sheet {
 
     fn with(path: &Path, seen: Stamp, says: String) -> Self {
         let (path, since, were, told) = (path.to_path_buf(), Instant::now(), Vec::new(), PathBuf::new());
-        let (sure, moved, gone) = (false, false, false);
-        Self { path, seen, since, sure, moved, says, were, number: 0, told, gone, stuck: None }
+        let (sure, moved, blank, gone) = (false, false, false, false);
+        Self { path, seen, since, sure, moved, blank, says, were, number: 0, told, gone, stuck: None }
     }
 
     /// A new one with this text. A file that is there already stays as it is.
@@ -307,6 +309,11 @@ impl Sheet {
         self.were.iter().any(|before| before.news)
     }
 
+    /// Has it been emptied, and may that only be the beginning of a save?
+    pub fn is_blank(&self) -> bool {
+        self.blank
+    }
+
     /// What somebody has written, once two looks in a row find the same file. If the
     /// file has given its place since they opened it, also what had been read there.
     pub fn look(&mut self) -> Option<(Result<String, String>, Option<u64>)> {
@@ -363,7 +370,7 @@ impl Sheet {
         let seen = stamp(&self.path.to_string_lossy());
         self.moved = seen != self.seen;
         if self.moved {
-            (self.seen, self.since, self.sure) = (seen, Instant::now(), false);
+            (self.seen, self.since, self.sure, self.blank) = (seen, Instant::now(), false, false);
             return None;
         }
         if self.sure {
@@ -380,7 +387,8 @@ impl Sheet {
             Err(_) => return None,
         };
         // (one that is empty has only just been opened to be written)
-        if text == self.says || text.trim().is_empty() && !self.sure {
+        self.blank = text != self.says && text.trim().is_empty() && !self.sure;
+        if text == self.says || self.blank {
             return None;
         }
         self.says.clone_from(&text);
