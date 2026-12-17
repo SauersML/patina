@@ -830,6 +830,24 @@ fn a_text_that_was_never_in_the_file_is_no_old_copy() {
     assert_eq!(room.songs[0].aside().iter().map(|a| a.edit).collect::<Vec<_>>(), [edit]);
 }
 
+/// Newt's file is as far from what Newt had read as from what Ada has made of it since, for
+/// both have changed the same note. It counts as made from the older one, so Newt takes
+/// nothing of Ada's back without a word.
+#[test]
+fn whoever_wrote_from_one_of_two_had_read_the_older() {
+    let mut room = Room::new(vec![open("newt.1", BASS), open("ada.1", BASS)], 1);
+    room.meet();
+    change(&mut room.songs[0], "D4", "A2");
+    room.meet();
+    let read = room.songs[1].text().to_string();
+    change(&mut room.songs[1], "C4", "E4");
+    let song = &room.songs[1];
+    let made_from = |name: &str, file: &str| song.read_by(name, file);
+    assert_eq!(made_from("newt", &read.replace("C4", "F4")), Some(hash(read.as_bytes())));
+    assert_eq!(made_from("newt", &song.text().replace("120", "90")), Some(hash(song.text().as_bytes())));
+    assert_eq!(made_from("crow", &read), None);
+}
+
 /// The hand's note wasn't in the file yet when somebody wrote there. So they can't
 /// have read it: both took the same note, and one of them is told.
 #[test]

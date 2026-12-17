@@ -192,8 +192,8 @@ pub(super) fn clear_up(
         let begins = || std::fs::read(song).is_ok_and(|song| song.starts_with(&text));
         let own = song.with_extension(format!("{name}.song"));
         if stood == Some(is) || remembers(is) || is_half() && begins() {
-            // (if nobody has heard what the file itself says, this name tells what that was
-            // made from)
+            // (if nobody has heard what the file itself says, the names of these tell what that
+            // was made from)
             if !std::fs::read(&own).is_ok_and(|own| !remembers(hash(&own))) {
                 let _ = std::fs::remove_file(&left);
             }
@@ -972,23 +972,31 @@ mod tests {
         std::fs::write(begun("x.newt.song", 3000, "bpm 90\n"), "bpm 90\n").unwrap();
         std::fs::write(begun("x.newt.song", 4000, "bpm 91\n"), "bp").unwrap();
         std::fs::write(begun("x.crow.song", 3000, "bpm 66\n"), "bpm 66\n").unwrap();
-        // (nobody has heard what Moth's file says)
+        // (nobody has heard what Moth's file says, and it takes both to tell what that was
+        // made from)
         leave("x.moth.song", 1000, "bpm 120\n");
+        let moths = begun("x.moth.song", 3000, "bpm 121\n");
+        std::fs::write(&moths, "bpm 121\n").unwrap();
         std::fs::write(dir.join("x.moth.song"), "bpm 55\n").unwrap();
         let larks = begun("x.lark.song", 3000, "bpm 66\n");
         std::fs::write(&larks, "bpm 66\n").unwrap();
 
-        let (is_here, remembers) = (|name: &str| name == "lark", |text: u64| text == hash(b"bpm 90\n"));
+        let known = [hash(b"bpm 90\n"), new];
+        let (is_here, remembers) = (|name: &str| name == "lark", |text: u64| known.contains(&text));
         let clear = || clear_up(&dir.join("x.song"), is_here, remembers);
         let crows = ["x.crow.before.song", "x.crow.before-2.song"].map(|name| dir.join(name));
         assert_eq!(clear(), crows);
         assert_eq!(crows.map(|path| std::fs::read_to_string(path).unwrap()), ["bpm 77\n", "bpm 66\n"]);
-        let larks = larks.file_name().unwrap().to_string_lossy().into_owned();
-        let mut left = [name("x.lark.song", 1000), larks, name("x.moth.song", 1000), name("x.song", 1000)].to_vec();
-        left.push(name("x.wren.song", just_now));
+        let [larks, moths] = [larks, moths].map(|path| path.file_name().unwrap().to_string_lossy().into_owned());
+        let mut left = [name("x.lark.song", 1000), larks, name("x.moth.song", 1000), moths].to_vec();
+        left.extend([name("x.song", 1000), name("x.wren.song", just_now)]);
         left.extend(["x.crow.before-2.song", "x.crow.before.song", "x.moth.song", "x.song"].map(String::from));
         assert_eq!(names(&dir), left);
         assert!(clear().is_empty());
+        let moth = dir.join("x.moth.song");
+        make_way(&moth, "bpm 121\n", remembers, |_| None).unwrap();
+        let last = were(&moth).pop().unwrap();
+        assert_eq!((last.1, last.2, std::fs::read_to_string(last.3).unwrap()), (had, new, "bpm 55\n".to_string()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
