@@ -1,0 +1,39 @@
+name: one writer alone
+
+on:
+  push:
+    branches: [lab/alone]
+
+concurrency:
+  group: one-writer-alone
+  cancel-in-progress: true
+
+jobs:
+  alone:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ${{ matrix.os }}
+          save-if: false
+      - run: cargo test --features editor --test live_processes --no-run
+      - name: Five seeds, 400 saves each in both ways
+        run: |
+          bad=0
+          for S in 1 2 3 4 5; do
+            LIVE_STEPS=400 LIVE_SEED=$S cargo test --features editor --test live_processes who_works_alone -- --nocapture > seed$S.txt 2>&1 || bad=1
+            echo "seed $S:"; grep -E "saves, |lost|panicked|test result" seed$S.txt | cut -c1-600 | head -8
+          done
+          exit $bad
