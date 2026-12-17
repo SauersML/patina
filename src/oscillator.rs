@@ -118,9 +118,9 @@ pub struct Oscillator {
     /// SH-101 mixer) — so mixed waveforms are phase-locked by
     /// construction. All zeros = classic selector mode (`waveform`).
     mix: [f32; 4],
-    /// Whether the saw, the pulse, the triangle and the Moog sine sound
-    /// (`rough`).
-    rough: [bool; 4],
+    /// Whether the saw, the pulse, the triangle and the sine sound
+    /// (`sounding`).
+    sounds: [bool; 4],
     /// Where in a cycle the Moog sine's second diode pair starts and stops
     /// conducting (`diode_knees`).
     knees: [f32; 4],
@@ -205,11 +205,10 @@ fn diode_knees(skew: f32) -> [f32; 4] {
 #[derive(Clone, Copy, Default)]
 struct Held {
     t: f32,
-    hz: f32,
     duty: f32,
     /// The pulse is up.
     high: bool,
-    /// What its edges add to it so far.
+    /// What its edges and corners add to it so far.
     round: f32,
 }
 
@@ -222,6 +221,15 @@ impl Held {
         round[1] += height * lacking(1.0 - x);
         round[2] -= height * lacking(x);
         round[3] -= height * lacking(1.0 + x);
+    }
+
+    /// The same for a corner where the slope rises by `turn` a sample.
+    #[inline]
+    fn corner(turn: f32, x: f32, round: &mut [f32; 4]) {
+        round[0] += turn * corner(2.0 - x);
+        round[1] += turn * corner(1.0 - x);
+        round[2] += turn * corner(x);
+        round[3] += turn * corner(1.0 + x);
     }
 }
 
@@ -262,7 +270,7 @@ impl Oscillator {
             curvature,
             hz_offset,
             mix: [0.0; 4],
-            rough: [true, false, false, false],
+            sounds: [true, false, false, false],
             knees: diode_knees(skew),
             last_hz: frequency,
             held: [Held::default(); 2],
@@ -285,7 +293,7 @@ impl Oscillator {
     /// it to the classic selector.
     pub fn set_mix(&mut self, mix: [f32; 4]) {
         self.mix = mix.map(|m| m.clamp(0.0, 1.0));
-        self.rough = self.rough();
+        self.sounds = self.sounding();
     }
 
     /// Trim culture differs by maker: the 4027-1 converter boards carry a
@@ -382,7 +390,7 @@ impl Oscillator {
         let dt = if dt > 0.5 { 0.25 / dt } else { dt };
         let high = t < self.duty;
         let mut y = self.convert(t, high);
-        let [saw, pulse, triangle, moog_sine] = self.rough;
+        let [saw, pulse, triangle, sine] = self.sounds;
         if saw || pulse {
             let wrap = self.polyblep(t, dt);
             if wrap != 0.0 {
@@ -397,23 +405,21 @@ impl Oscillator {
                 y += fall * self.jump((self.duty, true), (self.duty, false));
             }
         }
-        if triangle || moog_sine {
+        if triangle || sine {
             y += self.corners(t, dt);
         }
         y
     }
 
-    /// Whether the saw, the pulse, the triangle and the Moog sine sound: the
-    /// waves with edges or corners of their own. The other sines have
-    /// neither, and only a saw or a pulse jumps without hard sync.
-    fn rough(&self) -> [bool; 4] {
+    /// Which waves sound: saw, pulse, triangle, sine. Only the first two have
+    /// edges of their own, and only the triangle and the Moog sine corners.
+    fn sounding(&self) -> [bool; 4] {
         use Waveform::*;
-        let [saw, pulse, triangle, sine] = if self.mix.iter().any(|&m| m > 0.0) {
+        if self.mix.iter().any(|&m| m > 0.0) {
             self.mix.map(|m| m > 0.0)
         } else {
             [Sawtooth, Square, Triangle, Sine].map(|w| w == self.waveform)
-        };
-        [saw, pulse, triangle, sine && self.model == CircuitModel::Moog]
+        }
     }
 
     /// What rounds off the corners of the triangle and the Moog sine, in
@@ -427,13 +433,13 @@ impl Oscillator {
                 y += (corner(far / dt) + corner((1.0 - far) / dt)) * dt * self.turn(before, after);
             }
         };
-        let [.., triangle, moog_sine] = self.rough;
+        let [.., triangle, sine] = self.sounds;
         if triangle {
             round(0.0, (1.0, false), (0.0, true));
             let half = (0.5, 0.5 < self.duty);
             round(0.5, half, half);
         }
-        if moog_sine {
+        if sine && self.model == CircuitModel::Moog {
             for at in self.knees {
                 let knee = (at, at < self.duty);
                 round(at, knee, knee);
@@ -502,16 +508,15 @@ impl Oscillator {
     pub fn hold(&mut self, pulse_width: f32) {
         self.duty = self.threshold(pulse_width);
         let t = self.phase as f32;
-        self.held = [Held { t, hz: self.last_hz, duty: self.duty, high: t < self.duty, round: 0.0 }; 2];
+        self.held = [Held { t, duty: self.duty, high: t < self.duty, round: 0.0 }; 2];
         self.owed = 0.0;
     }
 
     /// `step` for a core that another one resets (the 2600's VCO1->VCO2
     /// sync): `sync` is the master's `wrap_frac`. It returns the sample TWO
-    /// BEFORE this one, whose edges are all known by now, so every edge is
-    /// rounded on both sides, at its own height, and none that a reset
+    /// BEFORE this one, whose edges and corners are all known by now, so each
+    /// is rounded on both sides, at its own height, and none that a reset
     /// prevented. The first call follows `hold`.
-    /// (A triangle's corners don't know about the reset: mild, rarely synced.)
     pub fn step_synced(
         &mut self,
         common_drift: f32,
@@ -523,7 +528,6 @@ impl Oscillator {
         // (over a cycle a sample there is nothing left to round)
         let dt = self.tune(common_drift, pitch_mult).min(0.999);
         self.duty = self.threshold(pulse_width);
-        let hz = self.last_hz;
         let [ready, last] = self.held;
         // what the edges add to those two, to this sample and to the next
         let mut round = [ready.round, last.round, self.owed, 0.0];
@@ -533,6 +537,9 @@ impl Oscillator {
         let mut reset = sync.filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0) as f64);
         let (from, to) = (last.duty as f64, self.duty as f64);
         let past_duty = |phase: f64, left: f64| phase - (to + (from - to) * left);
+        let [_, pulse, triangle, sine] = self.sounds;
+        let tip: &[f32] = if triangle { &[0.5] } else { &[] };
+        let knees: &[f32] = if sine && self.model == CircuitModel::Moog { &self.knees } else { &[] };
         let high = loop {
             let wrap = left - (1.0 - self.phase) / dt;
             let stop = reset.unwrap_or(0.0);
@@ -541,10 +548,17 @@ impl Oscillator {
             // The comparator flips where ramp and threshold cross
             let (a, b) = (past_duty(self.phase, left), past_duty(phase, end));
             let (was, high) = (a < 0.0, b < 0.0);
-            if was != high && self.rough[1] {
+            if was != high && pulse {
                 let x = end + (left - end) * b / (b - a);
                 let t = (self.phase + (left - x) * dt) as f32;
                 Held::edge(self.jump((t, was), (t, high)), x as f32, &mut round);
+            }
+            for &at in tip.iter().chain(knees) {
+                let far = at as f64 - self.phase;
+                if far > 0.0 && at as f64 <= phase {
+                    let here = (at, at < self.duty);
+                    Held::corner(self.turn(here, here) * dt as f32, (left - far / dt) as f32, &mut round);
+                }
             }
             if wrap < stop && reset.take().is_none() {
                 self.phase = phase;
@@ -552,23 +566,22 @@ impl Oscillator {
             }
             // Down to 0 from wherever the ramp stood; the pulse goes up,
             // unless it was
-            let height = self.jump((phase as f32, high), (0.0, true));
-            Held::edge(height, end as f32, &mut round);
+            let (before, after) = ((phase as f32, high), (0.0, true));
+            Held::edge(self.jump(before, after), end as f32, &mut round);
+            if triangle || sine {
+                Held::corner(self.turn(before, after) * dt as f32, end as f32, &mut round);
+            }
             self.phase = 0.0;
             left = end;
         };
         self.last_wrap_frac = (left < 1.0).then_some(left as f32);
-        let now = Held { t: self.phase as f32, hz, duty: self.duty, high, round: round[2] };
+        let now = Held { t: self.phase as f32, duty: self.duty, high, round: round[2] };
         self.held = [Held { round: round[1], ..last }, now];
         self.owed = round[3];
         if !wave {
             return 0.0;
         }
-        let mut y = self.convert(ready.t, ready.high) + round[0];
-        if self.rough[2] || self.rough[3] {
-            y += self.corners(ready.t, ready.hz / self.sample_rate);
-        }
-        y
+        self.convert(ready.t, ready.high) + round[0]
     }
 
     /// The converters, the mixer and the output stage behind the ramp at `t`,
@@ -684,7 +697,6 @@ impl Oscillator {
 
     pub fn set_model(&mut self, model: CircuitModel) {
         self.model = model;
-        self.rough = self.rough();
     }
 
     /// What rounds off a jump by 1 at phase 0 (polyBLEP; Valimaki and
@@ -792,7 +804,7 @@ impl Oscillator {
 
     pub fn set_waveform(&mut self, waveform: Waveform) {
         self.waveform = waveform;
-        self.rough = self.rough();
+        self.sounds = self.sounding();
     }
 
     pub fn note_to_frequency(note: u8) -> f32 {
@@ -875,14 +887,14 @@ mod tests {
         use CircuitModel::*;
         // the most that may fold, in dB under the harmonics, C5 to C8
         let cases = [
-            ("saw", Digital, Waveform::Sawtooth, 0.5, [32.0, 30.0, 26.0, 21.0]),
-            ("pulse", Digital, Waveform::Square, 0.5, [34.0, 32.0, 29.0, 26.0]),
-            ("narrow pulse", Digital, Waveform::Square, 0.2, [31.0, 30.0, 24.0, 21.0]),
-            ("triangle", Digital, Waveform::Triangle, 0.5, [67.0, 60.0, 51.0, 43.0]),
-            ("sub", Digital, Waveform::Sawtooth, 0.5, [37.0, 34.0, 30.0, 29.0]),
-            ("Moog triangle", Moog, Waveform::Triangle, 0.5, [20.0; 4]),
-            ("Moog sine", Moog, Waveform::Sine, 0.5, [20.0; 4]),
-            ("ARP sine", Arp, Waveform::Sine, 0.5, [20.0; 4]),
+            ("saw", Digital, Waveform::Sawtooth, 0.5, [37.0, 34.5, 30.5, 25.5]),
+            ("pulse", Digital, Waveform::Square, 0.5, [39.0, 37.5, 35.0, 32.5]),
+            ("narrow pulse", Digital, Waveform::Square, 0.2, [36.0, 36.0, 28.5, 26.0]),
+            ("triangle", Digital, Waveform::Triangle, 0.5, [72.0, 65.0, 56.5, 49.5]),
+            ("sub", Digital, Waveform::Sawtooth, 0.5, [42.0, 38.5, 34.0, 34.5]),
+            ("Moog triangle", Moog, Waveform::Triangle, 0.5, [75.5, 68.5, 60.0, 52.0]),
+            ("Moog sine", Moog, Waveform::Sine, 0.5, [81.0, 77.0, 68.0, 54.0]),
+            ("ARP sine", Arp, Waveform::Sine, 0.5, [122.0, 103.0, 82.0, 65.5]),
         ];
         for (name, circuit, wave, width, limits) in cases {
             for (cycles, limit) in FOLD_CYCLES.into_iter().zip(limits) {
@@ -996,7 +1008,7 @@ mod tests {
                         osc.set_mix(mix);
                         let wrap = osc.jump((1.0, false), (0.0, true));
                         let fall = osc.jump((0.37, true), (0.37, false));
-                        let [saw, pulse, ..] = osc.rough;
+                        let [saw, pulse, ..] = osc.sounds;
                         assert_eq!(wrap != 0.0, saw || pulse, "{model:?} {wave:?} {mix:?} {hz} Hz, wrap: {wrap} V");
                         assert_eq!(fall != 0.0, pulse, "{model:?} {wave:?} {mix:?} {hz} Hz, fall: {fall} V");
                     }
@@ -1012,12 +1024,14 @@ mod tests {
     #[test]
     fn hard_sync_rounds_every_edge_on_both_sides() {
         for (wave, ratio, limits) in [
-            (Waveform::Sawtooth, 1.0005, [33.0, 31.0, 27.0, 22.0]),
-            (Waveform::Sawtooth, 1.498, [32.0, 29.0, 24.5, 19.0]),
-            (Waveform::Sawtooth, 2.002, [30.0, 27.0, 22.5, 16.0]),
-            (Waveform::Square, 1.0005, [35.0, 33.0, 30.0, 27.5]),
-            (Waveform::Square, 1.498, [34.0, 33.0, 30.0, 27.5]),
-            (Waveform::Square, 2.747, [29.5, 26.5, 24.5, 21.0]),
+            (Waveform::Sawtooth, 1.0005, [37.0, 34.5, 30.5, 25.5]),
+            (Waveform::Sawtooth, 1.498, [35.5, 32.5, 28.0, 22.0]),
+            (Waveform::Sawtooth, 2.002, [33.0, 30.5, 25.5, 19.0]),
+            (Waveform::Square, 1.0005, [39.0, 37.5, 35.0, 32.5]),
+            (Waveform::Square, 1.498, [37.5, 37.0, 34.5, 33.0]),
+            (Waveform::Square, 2.747, [32.5, 30.0, 29.0, 26.0]),
+            (Waveform::Triangle, 1.498, [15.0; 4]),
+            (Waveform::Sine, 1.498, [15.0; 4]),
         ] {
             for (cycles, limit) in FOLD_CYCLES.into_iter().zip(limits) {
                 let hz = 48000.0 * cycles as f32 / FOLD_N as f32;
