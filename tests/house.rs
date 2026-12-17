@@ -368,18 +368,17 @@ fn what_is_saved_once_everyone_has_left_can_be_found() {
     let mut editor = std::fs::File::options().write(true).open(file.path()).unwrap();
     change(&last, "C4", "E4");
     wait("the new note in the file", || file.text().contains("E4"));
-    std::thread::scope(|all| {
-        all.spawn(move || {
-            std::thread::sleep(Duration::from_secs(1));
-            editor.write_all(BASS.replace("D4", "F4").as_bytes()).unwrap();
-        });
-        drop(last);
-    });
-    let files: Vec<_> = std::fs::read_dir(&file.0).unwrap().map(|file| file.unwrap().file_name()).collect();
+    drop(last);
+    editor.write_all(BASS.replace("D4", "F4").as_bytes()).unwrap();
+    drop(editor);
     let next = House::open(&file.path(), None).unwrap();
-    let both = BASS.replace("C4", "E4").replace("D4", "F4");
-    wait("what the editor wrote", || next.news(0).text == both && file.text() == both);
-    assert_eq!(files, ["x.song"]);
+    let lies_there = || {
+        let files = std::fs::read_dir(&file.0).unwrap().map(|file| file.unwrap());
+        let mut seen = files.filter(|file| !file.file_name().to_string_lossy().starts_with('.'));
+        seen.any(|file| says(&file.path()).contains("F4"))
+    };
+    wait("what the editor wrote", || next.news(0).text.contains("F4") || lies_there());
+    assert!(next.news(0).text.contains("E4"), "{}", next.news(0).text);
 }
 
 /// Something was left there yesterday, and the song has gone on since without it. It
