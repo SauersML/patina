@@ -54,6 +54,9 @@ pub(super) struct Sheet {
     told: PathBuf,
     /// The file has given its place to none.
     gone: bool,
+    /// The file has given its place, and the new one couldn't come yet. Until it has, the
+    /// last of `were` is all there is of the song on this disk.
+    half: bool,
     /// Since when nothing can be written there.
     stuck: Option<Instant>,
 }
@@ -239,8 +242,8 @@ impl Sheet {
 
     fn with(path: &Path, seen: Stamp, says: String) -> Self {
         let (path, since, were, told) = (path.to_path_buf(), Instant::now(), Vec::new(), PathBuf::new());
-        let (sure, moved, blank, gone) = (false, false, false, false);
-        Self { path, seen, since, sure, moved, blank, says, were, number: 0, told, gone, stuck: None }
+        let (sure, moved, blank, gone, half) = (false, false, false, false, false);
+        Self { path, seen, since, sure, moved, blank, says, were, number: 0, told, gone, half, stuck: None }
     }
 
     /// A new one with this text. A file that is there already stays as it is.
@@ -349,6 +352,7 @@ impl Sheet {
     /// What somebody has written, once two looks in a row find the same file. If the
     /// file has given its place since they opened it, also what had been read there.
     pub fn look(&mut self) -> Option<(Result<String, String>, Option<u64>)> {
+        let needed = self.were.last().filter(|_| self.half).map(|before| before.path.clone());
         let mut i = 0;
         while let Some(before) = self.were.get_mut(i) {
             i += 1;
@@ -364,6 +368,10 @@ impl Sheet {
             let says = std::fs::read(&before.path);
             let is_there = !says.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
             let read = says.as_ref().map_or(before.stood, |text| hash(text));
+            if needed.as_ref() == Some(&before.path) && (says.is_err() || read == before.read) {
+                before.news = false;
+                continue;
+            }
             if !is_there || says.is_ok() && read == before.read {
                 before.news = false;
                 if is_there && (still < STAYS || before.only) {
@@ -470,16 +478,30 @@ impl Sheet {
     }
 
     fn put(&mut self, text: &str) -> io::Result<bool> {
-        // (a link stays a link: what it points to is replaced)
-        let path = std::fs::canonicalize(&self.path)?;
+        // (a link stays a link: what it points to is replaced. If the new one couldn't come
+        // the last time there is nothing to replace, unless somebody has put one there)
+        self.half &= !self.path.exists();
+        let path = if self.half { end_of(&self.path) } else { std::fs::canonicalize(&self.path)? };
         let was = self.was(&path, text);
+        let old = self.were.last().filter(|_| self.half).map_or(&path, |before| &before.path);
+        let half = std::cell::Cell::new(self.half);
         let new = coming(&path);
         let fill = || -> io::Result<bool> {
             // (one that was left there may be the song's file under a second name)
             let _ = std::fs::remove_file(&new);
             std::fs::write(&new, text)?;
-            std::fs::set_permissions(&new, std::fs::metadata(&path)?.permissions())?;
-            match change_places(&new, &path, &was) {
+            match std::fs::metadata(old) {
+                Ok(old) => std::fs::set_permissions(&new, old.permissions())?,
+                // (if the old one is lost as well, this is all there is of the song)
+                Err(_) if half.get() => {}
+                Err(e) => return Err(e),
+            }
+            if half.get() {
+                come(&new, &path)?;
+                half.set(false);
+                return Ok(true);
+            }
+            match change_places(&new, &path, &was, &half) {
                 // (this disk can't: a save in the same instant as ours can be lost)
                 Err(e) if e.kind() == io::ErrorKind::Unsupported => {
                     if std::fs::read(&path)? != self.says.as_bytes() {
@@ -492,9 +514,10 @@ impl Sheet {
         };
         let done = fill();
         // (it may have left its place, and then somebody was quicker than the new one)
-        if was.exists() {
+        if !self.half && (half.get() || was.exists()) {
             self.gave_way(was, text, Instant::now());
         }
+        self.half = half.get();
         if matches!(done, Ok(true)) {
             self.says = text.to_string();
             (self.seen, self.since, self.sure) = (stamp(&self.path.to_string_lossy()), Instant::now(), false);
@@ -591,8 +614,8 @@ fn swap(_: &Path, _: &Path, _: &Path) -> io::Result<()> {
 /// Put the new file in this one's place, which is called `was` from then on: in one step
 /// if this disk can, and else in two. After an error the old one is there, or what
 /// somebody else has put there. If that is `Unsupported` nothing has happened, and this
-/// disk can do neither.
-fn change_places(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
+/// disk can do neither. If there is no file at all then, it's `half` done.
+fn change_places(new: &Path, path: &Path, was: &Path, half: &std::cell::Cell<bool>) -> io::Result<()> {
     #[cfg(test)]
     let swap = tests::swap_or_hold;
     match swap(new, path, was) {
@@ -600,7 +623,9 @@ fn change_places(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
             give_way(new, path, was)?;
             #[cfg(test)]
             tests::hold(path);
-            take_place(new, path, was)
+            let done = take_place(new, path, was);
+            half.set(matches!(&done, Err(e) if e.kind() != io::ErrorKind::AlreadyExists) && !path.exists());
+            done
         }
         done => done,
     }
@@ -631,13 +656,18 @@ fn give_way(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
 /// The second: the new one comes, unless somebody has put another one there. That one
 /// stays, and the old one is read where it is.
 fn take_place(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
+    come(new, path).inspect_err(|_| drop(place(was, path)))
+}
+
+/// The new one comes where nothing is. That may fail for an instant.
+fn come(new: &Path, path: &Path) -> io::Result<()> {
     let since = Instant::now();
     loop {
         match place(new, path) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists && since.elapsed() < BLINK => {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            done => return done.inspect_err(|_| drop(place(was, path))),
+            done => return done,
         }
     }
 }
@@ -673,7 +703,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let [path, new, was] = ["x.song", "new", "was"].map(|name| dir.join(name));
         [&path, &new].into_iter().for_each(|file| std::fs::write(file, text).unwrap());
-        if change_places(&new, &path, &was).is_err() {
+        if change_places(&new, &path, &was, &Default::default()).is_err() {
             eprintln!("NOT TESTED: on this disk two files can't change places");
             std::fs::remove_dir_all(&dir).unwrap();
             return None;
@@ -691,7 +721,8 @@ mod tests {
     fn heard(sheet: &mut Sheet) -> (Result<String, String>, Option<u64>) {
         let since = Instant::now();
         loop {
-            assert!(since.elapsed() < Duration::from_secs(2), "nobody heard it");
+            // (where a disk doesn't say that something has changed, it's read after `STAYS`)
+            assert!(since.elapsed() < 2 * STAYS, "nobody heard it");
             if let Some(heard) = sheet.look() {
                 return heard;
             }
@@ -865,6 +896,49 @@ mod tests {
         }
     }
 
+    /// The old file has gone, and then the disk was away: the new one couldn't come, and the
+    /// old one couldn't go back. It isn't thrown away, and the new one comes later. What
+    /// somebody else has put there meanwhile stays.
+    #[test]
+    fn a_second_step_that_failed_is_made_later() {
+        for (theirs, is_lost) in [(None, false), (Some("bpm 99\n"), false), (None, true)] {
+            let Some((dir, path)) = folder("half", "bpm 120\n") else { return };
+            let path = std::fs::canonicalize(path).unwrap();
+            let (mut sheet, _) = Sheet::open(&path).unwrap();
+            put(&mut sheet, "bpm 119\n");
+            put(&mut sheet, "bpm 120\n");
+            let (new, was) = (dir.join("new"), sheet.was(&path, "bpm 121\n"));
+            std::fs::write(&new, "bpm 121\n").unwrap();
+            if give_way(&new, &path, &was).is_err() {
+                eprintln!("NOT TESTED: on this disk a file has only one name");
+                return std::fs::remove_dir_all(&dir).unwrap();
+            }
+            std::fs::remove_file(&new).unwrap();
+            sheet.gave_way(was.clone(), "bpm 121\n", Instant::now());
+            sheet.half = true;
+            if is_lost {
+                std::fs::remove_file(&was).unwrap();
+            }
+            let since = Instant::now();
+            while since.elapsed() < STAYS + 2 * BLINK {
+                assert_eq!(sheet.look(), None);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let there = std::fs::read_to_string(&was).ok();
+            assert_eq!((path.exists(), there.as_deref()), (false, Some("bpm 120\n").filter(|_| !is_lost)));
+            assert_eq!(names(&dir).len(), usize::from(!is_lost), "the older ones have gone");
+            if let Some(theirs) = theirs {
+                std::fs::write(&path, theirs).unwrap();
+                assert_eq!(heard(&mut sheet), (Ok(theirs.to_string()), None));
+            }
+            put(&mut sheet, "bpm 122\n");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "bpm 122\n");
+            until_the_old_ones_go(&mut sheet);
+            assert_eq!(names(&dir), ["x.song"]);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
     /// Somebody opens the song while its file is gone, on a disk that is slow. Whoever has
     /// it is still there and puts the new one there, and what they hadn't written yet
     /// comes in once.
@@ -899,7 +973,8 @@ mod tests {
         for house in [&first, &second] {
             assert_eq!((house.news(0).text.as_str(), house.news(0).aside.len()), (all, 0));
         }
-        (drop(first), drop(second));
+        // (whoever has the file goes last, and leaves nothing beside it)
+        (drop(second), drop(first));
         assert_eq!(names(&dir), ["x.song"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
