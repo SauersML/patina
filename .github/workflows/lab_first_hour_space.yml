@@ -1,0 +1,56 @@
+# Lab only, not for main. Space over a song or a MIDI file on the panel.
+name: lab first hour space
+on:
+  push:
+    branches: ["lab/first-hour-space"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  ALL: "1c927e5e6ce8d847bbcb654d8736438d32a1063c"
+jobs:
+  # (named like main's job, so that it finds main's cache)
+  test-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      WGPU_BACKEND: vulkan
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ALL }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: ALSA headers (cpal) and a software Vulkan driver
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev mesa-vulkan-drivers
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: "false"
+      - name: What this change is about
+        run: cargo test --locked --features editor --bin patina
+      - name: The pages
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked --features editor --lib -- ui:: tune:: surface:: watch::
+      - name: How it looks
+        if: ${{ !cancelled() }}
+        run: |
+          cargo build --locked --features editor --bin patina
+          printf 'bpm 110\ntrack own\n(C3:0.5 E3:0.5 G3:1)x8\ntrack pad patch=aurora\n[A3 C4 E4]:16\ntrack kit kit=909\n(BD:1 SD:1)x8\n' > "$RUNNER_TEMP/small.song"
+          target/debug/patina --play "$RUNNER_TEMP/small.song" --export-midi "$RUNNER_TEMP/small.mid"
+          git show "${{ github.sha }}:lab/waits.py" > "$RUNNER_TEMP/waits.py"
+          python3 "$RUNNER_TEMP/waits.py" examples/looking_glass.rs
+          WAITS="$RUNNER_TEMP/small.mid" cargo run --locked --features editor --example looking_glass -- "$PWD/pictures"
+          git checkout -q -- examples/looking_glass.rs
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: waits
+          path: pictures/
+      - name: Everything
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast --features editor
