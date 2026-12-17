@@ -270,6 +270,8 @@ impl Page {
     /// As if Tab had been pressed over this track, and the microphone had heard this.
     pub(super) fn is_sung(&mut self, ear: Ear, track: &str) {
         self.hears(ear, Into { track: track.into(), row: None, thread: Vec::new() });
+        // (however slow the machine is, the next Tab is a tap)
+        self.voice.iter_mut().for_each(|voice| voice.since += Duration::from_secs(60));
     }
 
     /// Wait until the line is worked out.
