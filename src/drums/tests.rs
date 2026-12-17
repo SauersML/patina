@@ -501,7 +501,7 @@ fn voice_levels_reach_twelve_db_over_full() {
 #[test]
 fn a_non_finite_knob_cannot_poison_the_board() {
     type Knob = fn(&mut DrumMachine, f32);
-    let knobs: [(&str, Knob); 32] = [
+    let knobs: [(&str, Knob); 33] = [
         ("bd_level", DrumMachine::set_bd_level),
         ("bd_tune", DrumMachine::set_bd_tune),
         ("bd_attack", DrumMachine::set_bd_attack),
@@ -532,6 +532,7 @@ fn a_non_finite_knob_cannot_poison_the_board() {
         ("drive", DrumMachine::set_drive),
         ("tone", DrumMachine::set_tone),
         ("kit", DrumMachine::set_kit),
+        ("909", DrumMachine::set_909),
         ("br_room", DrumMachine::set_br_room),
         ("br_dust", DrumMachine::set_br_dust),
     ];

@@ -251,6 +251,8 @@ const PAGES: &[Page] = &[
             Place("rd_level", "Level", 350.0, 632.0, M),
             Place("rd_tune", "Tune", 442.0, 632.0, M),
             Place("rd_decay", "Decay", 534.0, 632.0, M),
+            // (at the end of the heading's line)
+            Place("dr_909", "", 1016.0, 458.0, Look::Keys(host_params::DRUM_909_NAMES, 104.0)),
             Place("dr_kit", "Kit", 626.0, 618.0, Look::Keys(&["909", "Break"], 60.0)),
             Place("dr_drive", "Drive", 815.0, 632.0, M),
             Place("dr_tone", "Tone", 909.0, 632.0, M),
@@ -1597,6 +1599,7 @@ fn help(id: &str) -> &'static str {
         "cr_decay" => "How long the crash rings.",
         "rd_decay" => "How long the ride rings, and its bell.",
         "dr_kit" => "The 909, or a small acoustic kit for breaks. The next hit plays it.",
+        "dr_909" => "Today's 909, the same with the kick of Patina's first one, or all of the first one. The next hit plays it.",
         "dr_keys" => "What your keys play: the synth, or the drums, each on its usual MIDI note. Keys without a drum stay silent.",
         "br_room" => "How much of the room you hear around the break kit.",
         "br_dust" => "How dirty the break kit is: an old tape in an old sampler.",
@@ -1638,6 +1641,7 @@ fn uses(kit: Kit, id: &str) -> bool {
                 | "bd_sweep_time"
                 | "bd_sweep_curve"
                 | "bd_drive"
+                | "dr_909"
                 | "hh_metal"
         ),
     }

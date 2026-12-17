@@ -250,6 +250,9 @@ param_table! {
     DrumKit:         "dr_kit",         None,      (0.0, 1.0, Step);
     BreakRoom:       "br_room",        None,      (0.0, 1.0, Lin);
     BreakDust:       "br_dust",        None,      (0.0, 1.0, Lin);
+    // Which 909: 0 today's, 1 today's with the first one's kick, 2 the first
+    // one (drums/first.rs)
+    Drum909:         "dr_909",         None,      (0.0, 2.0, Step);
     // What the player's keys play: 0 the panel's sound, 1 the drums, each
     // on its General MIDI note (the kit patches)
     DrumKeys:        "dr_keys",        None,      (0.0, 1.0, Step);
@@ -884,6 +887,7 @@ impl Param {
             Param::DrumKit => v.dr_kit,
             Param::BreakRoom => v.br_room,
             Param::BreakDust => v.br_dust,
+            Param::Drum909 => v.dr_909,
             Param::DrumKeys => v.dr_keys,
             Param::VoxLevel => v.vox_level,
             Param::VoxDry => v.vox_dry,
@@ -1148,7 +1152,8 @@ impl Param {
             | Param::DrumTone
             | Param::DrumKit
             | Param::BreakRoom
-            | Param::BreakDust => vm.set_drum_knob(self, value),
+            | Param::BreakDust
+            | Param::Drum909 => vm.set_drum_knob(self, value),
             Param::DrumKeys => vm.set_drum_keys(value),
             Param::VoxLevel => vm.set_vox_level(value),
             Param::VoxDry => vm.set_vox_dry(value),
@@ -1386,7 +1391,8 @@ impl Param {
             | P::DrumTone
             | P::DrumKit
             | P::BreakRoom
-            | P::BreakDust => crate::drums::kit_for_channel(channel).is_some(),
+            | P::BreakDust
+            | P::Drum909 => crate::drums::kit_for_channel(channel).is_some(),
             P::VoxLevel
             | P::VoxDry
             | P::VoxBreath
