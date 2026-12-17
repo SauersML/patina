@@ -863,8 +863,16 @@ mod tests {
     use super::{place, put_away, take_place, Sheet, BLINK, STAYS, TICK};
     use crate::hand::Splice;
     use crate::live::house::House;
+    use std::cell::RefCell;
+    use std::fs::File;
     use std::path::{Path, PathBuf};
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
+
+    thread_local! {
+        /// What somebody does between our two steps. With this there are two on every disk.
+        static BETWEEN: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
 
     /// The songs that change in two steps on every disk, with a second in between.
     static HELD: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
@@ -874,7 +882,7 @@ mod tests {
     }
 
     pub(super) fn swap_or_hold(new: &Path, path: &Path, was: &Path) -> std::io::Result<()> {
-        if is_held(path) {
+        if is_held(path) || BETWEEN.with_borrow(|between| between.is_some()) {
             return Err(std::io::ErrorKind::Unsupported.into());
         }
         super::swap(new, path, was)
@@ -884,6 +892,9 @@ mod tests {
     static HELD_NEW: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
     pub(super) fn hold(path: &Path) {
+        if let Some(between) = BETWEEN.take() {
+            between();
+        }
         if is_held(path) || HELD_NEW.lock().unwrap().as_deref() == Some(path) {
             std::thread::sleep(Duration::from_secs(1));
         }
@@ -1388,6 +1399,104 @@ mod tests {
         assert_eq!((read(&theirs).as_str(), read(&path).as_str()), ("theirs", "new"));
         assert_eq!(names(&dir), ["x.before-2.song", "x.before.song", "x.song"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// How editors save, and in how many steps: into the file, which is emptied first or
+    /// cut to its length at the end (Notepad), a new one over it, the old one aside first
+    /// (vim), or the two change places (programs on a Mac).
+    const EDITORS: [(&str, usize); 5] =
+        [("into it", 2), ("into it, then cut", 3), ("over it", 1), ("aside", 4), ("change places", 2)];
+
+    struct Editor {
+        how: &'static str,
+        dir: PathBuf,
+        file: Option<File>,
+        done: usize,
+    }
+
+    impl Editor {
+        fn go_on(&mut self, up_to: usize) {
+            while self.done < up_to {
+                self.step();
+                self.done += 1;
+            }
+        }
+
+        fn step(&mut self) {
+            let [song, theirs, copy, old] = ["x.song", "theirs", "x.song~", "old"].map(|name| self.dir.join(name));
+            match (self.how, self.done) {
+                ("into it", 0) | ("aside", 1) => self.file = Some(patiently(|| File::create(&song)).unwrap()),
+                ("into it", _) | ("aside", 2) => {
+                    std::io::Write::write_all(&mut self.file.take().unwrap(), b"theirs\n").unwrap();
+                }
+                ("into it, then cut", 0) => {
+                    let open = || File::options().write(true).create(true).truncate(false).open(&song);
+                    self.file = Some(patiently(open).unwrap());
+                }
+                ("into it, then cut", 1) => {
+                    std::io::Write::write_all(self.file.as_mut().unwrap(), b"theirs\n").unwrap();
+                }
+                ("into it, then cut", _) => self.file.take().unwrap().set_len(7).unwrap(),
+                // (in between there may be nothing to put aside or to change places with)
+                ("aside", 0) => drop(std::fs::rename(&song, &copy)),
+                ("aside", _) => drop(std::fs::remove_file(&copy)),
+                ("change places", 0) if super::swap(&theirs, &song, &old).is_ok() => {}
+                ("over it" | "change places", 0) => patiently(|| std::fs::rename(&theirs, &song)).unwrap(),
+                _ => drop(std::fs::remove_file(&old)),
+            }
+        }
+    }
+
+    /// The editor takes its `first` steps, then comes our change, and then the rest. If ours
+    /// is in two steps, the editor gets as far as `then` between them.
+    fn is_heard_once(n: usize, how: &'static str, steps: usize, first: usize, then: Option<usize>) {
+        let Some((dir, path)) = folder(&format!("order-{n}"), "old, and longer than theirs\n") else { return };
+        std::fs::write(dir.join("theirs"), "theirs\n").unwrap();
+        let (mut sheet, _) = Sheet::open(&path).unwrap();
+        let editor = Rc::new(RefCell::new(Editor { how, dir: dir.clone(), file: None, done: 0 }));
+        editor.borrow_mut().go_on(first);
+        if let Some(then) = then {
+            let editor = editor.clone();
+            BETWEEN.set(Some(Box::new(move || editor.borrow_mut().go_on(then))));
+        }
+        // (if there is nothing or somebody was faster, ours has to wait for a look)
+        let ours = sheet.write("ours\n");
+        BETWEEN.take();
+        editor.borrow_mut().go_on(steps);
+
+        let order = format!("{how}: {first} steps, ours {ours:?}, {then:?}");
+        let (mut said, since) = (Vec::new(), Instant::now());
+        while said.is_empty() || sheet.has_old() {
+            assert!(since.elapsed() < 5 * STAYS, "{order}: {said:?}");
+            if let Some((text, _)) = sheet.look() {
+                said.push(text);
+                sheet.is_written();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(said, [Ok("theirs\n".to_string())], "{order}");
+        let _ = std::fs::remove_file(dir.join("theirs"));
+        assert_eq!(names(&dir), ["x.song"], "{order}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// One save and one change of ours, in every order that their steps can take, where two
+    /// files can change places and where they can't. What was saved is heard, and once.
+    #[test]
+    fn a_save_and_a_change_in_every_order() {
+        let mut orders = Vec::new();
+        for (how, steps) in EDITORS {
+            for first in 0..=steps {
+                orders.push((how, steps, first, None));
+                orders.extend((first..=steps).map(|then| (how, steps, first, Some(then))));
+            }
+        }
+        assert_eq!(orders.len(), 57);
+        std::thread::scope(|all| {
+            for (n, (how, steps, first, then)) in orders.into_iter().enumerate() {
+                all.spawn(move || is_heard_once(n, how, steps, first, then));
+            }
+        });
     }
 
     /// An editor that writes for longer than anybody waits for an answer doesn't hear that
