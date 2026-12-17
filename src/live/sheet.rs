@@ -27,6 +27,8 @@ pub(super) struct Sheet {
     sure: bool,
     /// The last look found another file than the one before.
     moved: bool,
+    /// Since when somebody has saved here and doesn't know yet what came of it.
+    saved: Option<Instant>,
     /// What it said last, whoever wrote it.
     says: String,
     /// What stood in its place when it was last written, if that was news, and
@@ -53,8 +55,8 @@ impl Sheet {
         let seen = stamp(&path.to_string_lossy());
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let (path, says) = (path.to_path_buf(), text.clone());
-        let sheet = Self { path, seen, since: Instant::now(), sure: false, moved: false, says, was: None, stuck: None };
-        Ok((sheet, text))
+        let (since, was) = (Instant::now(), None);
+        Ok((Self { path, seen, since, sure: false, moved: false, saved: None, says, was, stuck: None }, text))
     }
 
     /// A new one with this text. A file that is there already stays as it is.
@@ -86,6 +88,17 @@ impl Sheet {
         self.moved || self.was.is_some()
     }
 
+    /// Somebody has saved here, and a while later nothing new was found: it was gone
+    /// before it could be read, or it says what is known.
+    pub fn came_to_nothing(&self) -> bool {
+        self.saved.is_some_and(|since| since.elapsed() > TICK)
+    }
+
+    /// Whoever has saved here is told now what came of it. False: nobody has.
+    pub fn answered(&mut self) -> bool {
+        self.saved.take().is_some()
+    }
+
     /// Is there something that stood there before, and `look` hasn't said it yet?
     pub fn has_before(&self) -> bool {
         self.was.is_some()
@@ -113,6 +126,9 @@ impl Sheet {
         self.moved = seen != self.seen;
         if self.moved {
             (self.seen, self.since, self.sure) = (seen, Instant::now(), false);
+            if seen.is_some() {
+                self.saved.get_or_insert(self.since);
+            }
             return None;
         }
         if self.sure {
@@ -155,6 +171,7 @@ impl Sheet {
         let is_ours = std::fs::read(&self.path).is_ok_and(|now| now == self.says.as_bytes());
         if is_ours && matches!(self.put(text), Ok(true)) {
             self.unread();
+            self.saved.get_or_insert(self.since);
         }
     }
 
