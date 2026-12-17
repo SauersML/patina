@@ -189,6 +189,14 @@ fn corner(x: f32) -> f32 {
     }
 }
 
+/// `lacking` over one sample on either side (polyBLEP; Valimaki and
+/// Huovilainen 2007), for FM.
+#[inline]
+fn short_lacking(x: f32) -> f32 {
+    let w = (1.0 - x).max(0.0);
+    0.5 * w * w
+}
+
 /// `corner` over one sample on either side (polyBLAMP), for FM.
 #[inline]
 fn short_corner(x: f32) -> f32 {
@@ -286,9 +294,15 @@ struct Held {
 
 impl Held {
     /// Round a jump by `height` on the four samples around it. It lies
-    /// between the middle two, `x` samples before the later one.
+    /// between the middle two, `x` samples before the later one. `short`: only
+    /// those two (FM).
     #[inline]
-    fn edge(height: f32, x: f32, round: &mut [f32; 4]) {
+    fn edge(height: f32, x: f32, short: bool, round: &mut [f32; 4]) {
+        if short {
+            round[1] += height * short_lacking(1.0 - x);
+            round[2] -= height * short_lacking(x);
+            return;
+        }
         round[0] += height * lacking(2.0 - x);
         round[1] += height * lacking(1.0 - x);
         round[2] -= height * lacking(x);
@@ -297,7 +311,12 @@ impl Held {
 
     /// The same for a corner where the slope rises by `turn` a sample.
     #[inline]
-    fn corner(turn: f32, x: f32, round: &mut [f32; 4]) {
+    fn corner(turn: f32, x: f32, short: bool, round: &mut [f32; 4]) {
+        if short {
+            round[1] += turn * short_corner(1.0 - x);
+            round[2] += turn * short_corner(x);
+            return;
+        }
         round[0] += turn * corner(2.0 - x);
         round[1] += turn * corner(1.0 - x);
         round[2] += turn * corner(x);
@@ -698,14 +717,14 @@ impl Oscillator {
             if was != high && pulse {
                 let x = end + (left - end) * b / (b - a);
                 let t = (self.phase + (left - x) * dt) as f32;
-                Held::edge(self.jump((t, was), (t, high)), x as f32, &mut round);
+                Held::edge(self.jump((t, was), (t, high)), x as f32, self.in_fm, &mut round);
             }
             // (`turns` with the pulse down and up)
             let mut pass = |at: f32, turns: [f32; 2]| {
                 let far = at as f64 - self.phase;
                 if far > 0.0 && at as f64 <= phase {
                     let turn = turns[(at < self.duty) as usize];
-                    Held::corner(turn * dt as f32, (left - far / dt) as f32, &mut round);
+                    Held::corner(turn * dt as f32, (left - far / dt) as f32, self.in_fm, &mut round);
                 }
             };
             if triangle {
@@ -723,9 +742,9 @@ impl Oscillator {
             // Down to 0 from wherever the ramp stood; the pulse goes up,
             // unless it was
             let (jump, turn) = self.reset(phase as f32, high);
-            Held::edge(jump, end as f32, &mut round);
+            Held::edge(jump, end as f32, self.in_fm, &mut round);
             if triangle || sine {
-                Held::corner(turn * dt as f32, end as f32, &mut round);
+                Held::corner(turn * dt as f32, end as f32, self.in_fm, &mut round);
             }
             self.phase = 0.0;
             left = end;
@@ -738,6 +757,13 @@ impl Oscillator {
             return 0.0;
         }
         self.output(ready.t, ready.high) + round[0]
+    }
+
+    /// Under hard sync: the sample ONE before the last step, for FM, which
+    /// can't wait for two. In FM nothing that comes later still adds to it.
+    pub fn one_late(&self) -> f32 {
+        let last = self.held[0];
+        self.output(last.t, last.high) + last.round
     }
 
     /// The converters, the mixer and the output stage behind the ramp at `t`,
@@ -871,16 +897,14 @@ impl Oscillator {
         y
     }
 
-    /// `lacking`, but over one sample on either side in FM (polyBLEP; Valimaki
-    /// and Huovilainen 2007). The one that is bent guesses its next edge from
-    /// the pitch of now, and two samples ahead that is too far off. The edges
-    /// of the one that bends it are part of the FM: spread wider, they make
-    /// it whistle.
+    /// `lacking`, but over one sample on either side in FM. The one that is
+    /// bent guesses its next edge from the pitch of now, and two samples ahead
+    /// that is too far off. The edges of the one that bends it are part of the
+    /// FM: spread wider, they make it whistle.
     #[inline]
     fn lacks(&self, x: f32) -> f32 {
         if self.in_fm {
-            let w = (1.0 - x).max(0.0);
-            0.5 * w * w
+            short_lacking(x)
         } else {
             lacking(x)
         }
@@ -1281,6 +1305,24 @@ mod tests {
                     }
                 }
                 assert!(furthest < reach && furthest > reach - 0.4, "{wave:?}, FM {in_fm}: {furthest} samples away");
+            }
+        }
+    }
+
+    /// What FM gets under hard sync is what is handed out one step later.
+    #[test]
+    fn in_fm_one_late_is_the_next_sample_handed_out() {
+        for wave in [Waveform::Sawtooth, Waveform::Square, Waveform::Triangle] {
+            let mut master = digital(Waveform::Sawtooth, 3000.3);
+            let mut slave = digital(wave, 3000.3 * 1.498);
+            slave.set_in_fm(true);
+            slave.hold(0.5);
+            let mut early = None;
+            for n in 0..4800 {
+                master.next_sample(0.0, 1.0, 0.5);
+                let y = slave.step_synced(0.0, 1.0, 0.5, master.wrap_frac(), true);
+                assert!(early.is_none_or(|early| early == y), "{wave:?}, sample {n}: {early:?} V early, then {y} V");
+                early = Some(slave.one_late());
             }
         }
     }
