@@ -270,6 +270,8 @@ impl Place {
     /// Windows somebody could come in then whom nobody ever hears of.
     fn knock(&self) -> io::Result<Stream> {
         let _moment = self.a_moment()?;
+        // (Windows would look for one that isn't there for half a second)
+        fs::symlink_metadata(&self.socket)?;
         socket::connect(&self.socket)
     }
 
