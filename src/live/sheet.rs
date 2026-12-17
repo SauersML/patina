@@ -2,8 +2,9 @@
 //
 // Whoever saves at the very moment something new is written here must not lose
 // it. So the new file and the old one change places in one step, and then the
-// old one is looked at: if it doesn't say what was last read here, somebody was
-// faster, and that is news like any other.
+// old one is looked at for a while: if it doesn't say what was last read here,
+// somebody was faster, and that is news like any other. Or somebody has only
+// opened it, and writes there now.
 
 use crate::watch::stamp;
 use std::io;
@@ -29,11 +30,30 @@ pub(super) struct Sheet {
     moved: bool,
     /// What it said last, whoever wrote it.
     says: String,
-    /// What stood in its place when it was last written, if that was news, and
-    /// since when.
-    was: Option<(PathBuf, Stamp, Instant)>,
+    /// What stood in its place before, the oldest first.
+    were: Vec<Before>,
+    /// So many have been put there.
+    puts: usize,
     /// Since when nothing can be written there.
     stuck: Option<Instant>,
+}
+
+/// A file that has given its place to a new one. Who had it open by then writes
+/// here, and thinks it's the song's.
+struct Before {
+    path: PathBuf,
+    /// What had been read there.
+    said: String,
+    since: Instant,
+    seen: Stamp,
+    /// It says something else.
+    news: bool,
+}
+
+impl Before {
+    fn text(&self) -> Option<String> {
+        std::fs::read_to_string(&self.path).ok().filter(|text| *text != self.said)
+    }
 }
 
 /// Ask for a file, and again if that fails for an instant only (`BLINK`).
@@ -53,8 +73,8 @@ impl Sheet {
         let seen = stamp(&path.to_string_lossy());
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let (path, says) = (path.to_path_buf(), text.clone());
-        let sheet = Self { path, seen, since: Instant::now(), sure: false, moved: false, says, was: None, stuck: None };
-        Ok((sheet, text))
+        let (since, were) = (Instant::now(), Vec::new());
+        Ok((Self { path, seen, since, sure: false, moved: false, says, were, puts: 0, stuck: None }, text))
     }
 
     /// A new one with this text. A file that is there already stays as it is.
@@ -83,31 +103,32 @@ impl Sheet {
 
     /// Has somebody written something that `look` hasn't said yet?
     pub fn is_unclear(&self) -> bool {
-        self.moved || self.was.is_some()
+        self.moved || self.were.iter().any(|before| before.news)
     }
 
     /// Is there something that stood there before, and `look` hasn't said it yet?
     pub fn has_before(&self) -> bool {
-        self.was.is_some()
+        self.were.iter().any(|before| before.news)
     }
 
     /// What somebody has written, once two looks in a row find the same file. And
     /// whether that was before what the file says now.
     pub fn look(&mut self) -> Option<(Result<String, String>, bool)> {
-        if let Some((path, seen, since)) = &mut self.was {
-            let now = stamp(&path.to_string_lossy());
-            if now != *seen {
-                *seen = now;
-                return None;
-            }
-            let text = std::fs::read_to_string(&*path).ok().filter(|text| !text.trim().is_empty());
+        for i in 0..self.were.len() {
+            let before = &mut self.were[i];
+            let seen = stamp(&before.path.to_string_lossy());
+            let is_still = std::mem::replace(&mut before.seen, seen) == seen;
+            let text = before.text();
+            before.news = text.is_some();
             // (one that is empty has only just been opened to be written)
-            if text.is_none() && since.elapsed() < BLINK {
-                return None;
+            let text = text.filter(|text| is_still && !text.trim().is_empty());
+            if text.is_some() || before.since.elapsed() > BLINK && is_still {
+                let _ = std::fs::remove_file(self.were.remove(i).path);
+                return text.map(|text| (Ok(text), true));
             }
-            let _ = std::fs::remove_file(&*path);
-            self.was = None;
-            return text.map(|text| (Ok(text), true));
+        }
+        if self.were.iter().any(|before| before.news) {
+            return None;
         }
         let seen = stamp(&self.path.to_string_lossy());
         self.moved = seen != self.seen;
@@ -162,28 +183,28 @@ impl Sheet {
         // (a link stays a link: what it points to is replaced)
         let path = std::fs::canonicalize(&self.path)?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let new = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+        let new = path.with_file_name(format!(".{name}.{}-{}.tmp", std::process::id(), self.puts));
         let fill = || -> io::Result<bool> {
             std::fs::write(&new, text)?;
             std::fs::set_permissions(&new, std::fs::metadata(&path)?.permissions())?;
-            if swap(&new, &path) {
-                return Ok(true);
+            match swap(&new, &path) {
+                // (this disk can't: a save in the same instant as ours can be lost)
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                    if std::fs::read(&path)? != self.says.as_bytes() {
+                        return Ok(false);
+                    }
+                    std::fs::rename(&new, &path).map(|()| true)
+                }
+                done => done.map(|()| true),
             }
-            if std::fs::read(&path)? != self.says.as_bytes() {
-                return Ok(false);
-            }
-            std::fs::rename(&new, &path).map(|()| true)
         };
         let done = fill();
         if matches!(done, Ok(true)) {
-            // (nothing is there if this disk can't swap)
-            let before = std::fs::read(&new);
-            if before.is_ok_and(|before| before != self.says.as_bytes()) {
-                self.was = Some((new, None, Instant::now()));
-            } else {
-                let _ = std::fs::remove_file(&new);
-            }
-            self.says = text.to_string();
+            self.puts += 1;
+            let said = std::mem::replace(&mut self.says, text.to_string());
+            let mut before = Before { path: new, said, since: Instant::now(), seen: None, news: false };
+            before.news = before.text().is_some();
+            self.were.push(before);
             (self.seen, self.since, self.sure) = (stamp(&self.path.to_string_lossy()), Instant::now(), false);
         } else {
             let _ = std::fs::remove_file(&new);
@@ -193,10 +214,18 @@ impl Sheet {
     }
 }
 
-/// Let two files change places in one step. False: this disk can't, and nothing
-/// has happened. (There a save in the same instant as ours can be lost.)
+impl Drop for Sheet {
+    fn drop(&mut self) {
+        for before in &self.were {
+            let _ = std::fs::remove_file(&before.path);
+        }
+    }
+}
+
+/// Let two files change places in one step. After an error nothing has happened,
+/// and if that is `Unsupported` this disk never can.
 #[cfg(any(target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
-fn swap(a: &Path, b: &Path) -> bool {
+fn swap(a: &Path, b: &Path) -> io::Result<()> {
     use std::ffi::{c_char, CString};
     use std::os::unix::ffi::OsStrExt;
     /// `RENAME_SWAP` on a Mac, `RENAME_EXCHANGE` on Linux.
@@ -219,14 +248,20 @@ fn swap(a: &Path, b: &Path) -> bool {
         }
         syscall(CALL, HERE, a, HERE, b, SWAP) == 0
     }
+    /// "Not on this disk", and on Linux also "not with such a flag".
+    const NEVER: [i32; 3] = if cfg!(target_os = "macos") { [45, 102, 78] } else { [22, 95, 38] };
     let name = |path: &Path| CString::new(path.as_os_str().as_bytes());
-    let (Ok(a), Ok(b)) = (name(a), name(b)) else { return false };
+    let (a, b) = (name(a)?, name(b)?);
     // SAFETY: both names end with a zero and live until the call is over.
-    unsafe { change(a.as_ptr(), b.as_ptr()) }
+    if unsafe { change(a.as_ptr(), b.as_ptr()) } {
+        return Ok(());
+    }
+    let why = io::Error::last_os_error();
+    Err(if why.raw_os_error().is_some_and(|n| NEVER.contains(&n)) { io::ErrorKind::Unsupported.into() } else { why })
 }
 
 #[cfg(windows)]
-fn swap(a: &Path, b: &Path) -> bool {
+fn swap(a: &Path, b: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" {
@@ -245,13 +280,18 @@ fn swap(a: &Path, b: &Path) -> bool {
     // SAFETY: the three names end with a zero and live until the call is over.
     let done = unsafe { ReplaceFileW(name(b).as_ptr(), name(a).as_ptr(), name(&old).as_ptr(), 0, none, none) != 0 };
     if done {
-        return patiently(|| std::fs::rename(&old, a)).is_ok();
+        // (who has it open may keep it from being named anew, but not for long)
+        return patiently(|| std::fs::rename(&old, a));
     }
-    // (it can stop halfway, and then the file has only its other name)
-    if !b.exists() {
-        let _ = patiently(|| std::fs::rename(&old, b));
+    let why = io::Error::last_os_error();
+    match why.raw_os_error() {
+        // no such function, not supported, not there
+        Some(1 | 50 | 120) => Err(io::ErrorKind::Unsupported.into()),
+        // the old one has gone already and the new one couldn't come
+        Some(1177) => std::fs::rename(&old, b).and(Err(why)),
+        // somebody has it open just now
+        _ => Err(why),
     }
-    false
 }
 
 #[cfg(not(any(
@@ -259,30 +299,51 @@ fn swap(a: &Path, b: &Path) -> bool {
     target_os = "macos",
     all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
 )))]
-fn swap(_: &Path, _: &Path) -> bool {
-    false
+fn swap(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{patiently, swap, Sheet};
+    use super::{swap, Sheet};
     use crate::hand::Splice;
     use crate::live::house::House;
     use std::time::{Duration, Instant};
 
+    /// An editor has opened the file, something new comes there, and only then
+    /// it writes.
     #[test]
-    fn what_cannot_be_read_stands_there_again_unless_somebody_wrote_since() {
-        let path = std::env::temp_dir().join(format!("patina-back-{}.song", std::process::id()));
-        std::fs::write(&path, "one\n").unwrap();
+    fn who_has_the_file_open_when_something_new_comes_is_heard() {
+        let dir = std::env::temp_dir().join(format!("patina-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [path, new] = ["x.song", "new"].map(|name| dir.join(name));
+        [&path, &new].map(|file| std::fs::write(file, "bpm 120\n").unwrap());
+        if swap(&new, &path).is_err() {
+            eprintln!("NOT TESTED: on this disk two files can't change places");
+            return std::fs::remove_dir_all(&dir).unwrap();
+        }
         let (mut sheet, _) = Sheet::open(&path).unwrap();
-        assert_eq!(sheet.write("two\n"), Ok(true));
-        sheet.put_back("one?\n");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one?\n");
-        assert_eq!(sheet.look(), Some((Ok("one?\n".to_string()), false)), "and is news");
-        std::fs::write(&path, "three\n").unwrap();
-        sheet.put_back("one?\n");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "three\n");
-        std::fs::remove_file(&path).unwrap();
+        let mut editor = std::fs::File::options().write(true).open(&path).unwrap();
+        while !sheet.write("bpm 121\n").unwrap() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(sheet.look().is_none());
+        std::io::Write::write_all(&mut editor, b"bpm 122\n").unwrap();
+        drop(editor);
+        let since = Instant::now();
+        let heard = loop {
+            assert!(since.elapsed() < Duration::from_secs(2), "nobody heard it");
+            if let Some(heard) = sheet.look() {
+                break heard;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(heard, (Ok("bpm 122\n".to_string()), true));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "bpm 121\n");
+        drop(sheet);
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap().file_name()).collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Somebody saves the whole file again and again, in both ways editors have,
@@ -295,7 +356,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&new, "").unwrap();
         std::fs::write(&path, "").unwrap();
-        if !swap(&new, &path) {
+        if swap(&new, &path).is_err() {
             eprintln!("NOT TESTED: on this disk two files can't change places");
             return std::fs::remove_dir_all(&dir).unwrap();
         }
