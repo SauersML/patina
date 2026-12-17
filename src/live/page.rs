@@ -325,6 +325,21 @@ impl Page {
         self.runs.iter().filter(|r| r.stands()).map(Run::len).sum()
     }
 
+    /// Do both say the same, with the same characters of the same edits?
+    pub fn is_like(&self, other: &Page) -> bool {
+        let all = |page: &Page| {
+            let mut all: Vec<Chars> = Vec::new();
+            for Run { by, from, to, .. } in page.runs.iter().copied().filter(Run::stands) {
+                match all.last_mut().filter(|last| last.by == by && last.to == from) {
+                    Some(last) => last.to = to,
+                    None => all.push(Chars { by, from, to }),
+                }
+            }
+            all
+        };
+        all(self) == all(other)
+    }
+
     pub fn text(&self, edits: &[Edit]) -> String {
         self.runs.iter().filter(|r| r.stands()).map(|r| &edits[r.by].brings[r.from..r.to]).collect()
     }

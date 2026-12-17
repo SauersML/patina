@@ -55,8 +55,12 @@ impl<'a> Unheard<'a> {
         Self { song, open, early, base: (first, page) }
     }
 
+    fn page(&self, knew: &Knew) -> Page {
+        self.song.page_from(&self.base, |i| knows(knew, i), |_| true)
+    }
+
     fn says(&self, knew: &Knew) -> String {
-        self.song.page_from(&self.base, |i| knows(knew, i), |_| true).text(&self.song.edits)
+        self.page(knew).text(&self.song.edits)
     }
 
     /// What they knew, without these. (Nor what was only asked: if that came last, it would
@@ -72,7 +76,7 @@ impl<'a> Unheard<'a> {
     pub fn less(&self, mut past: Past, file: &str) -> Past {
         for _ in 0..LATELY {
             let Some((best, text)) = past.closest(file).filter(|(_, text)| text != file) else { break };
-            let mut all = Past::default();
+            let (mut all, page) = (Past::default(), self.page(&best));
             all.add(best.clone(), &text);
             for own in self.song.makers.values() {
                 let is_late = |i: &usize| self.open[*i] && !self.early[*i] && knows(&best, *i);
@@ -80,8 +84,11 @@ impl<'a> Unheard<'a> {
                 // (of several that are as close it takes the last, which has the fewest edits)
                 for n in (0..own.len()).rev() {
                     let less = self.without(&best, &own[n..]);
-                    let without = self.says(&less);
-                    if without != text {
+                    let next = self.page(&less);
+                    let without = next.text(&self.song.edits);
+                    // (what was set aside goes too: if two have taken the same line out, it
+                    // only stands again without both)
+                    if without != text || next.is_like(&page) {
                         all.add(less, &without);
                     }
                 }
@@ -111,7 +118,8 @@ impl<'a> Unheard<'a> {
         };
         let shown: Vec<bool> = own.iter().map(shows).collect();
         own.iter().zip(&shown).all(|((older, later), is_shown)| {
-            let is_whole = later.iter().all(|i| knows(&knew, *i));
+            let more = (knew.0..self.song.version()).filter(|i| knows(&knew, *i) || later.contains(i));
+            let is_whole = self.says(&(knew.0, more.collect())) == text;
             let is_later = *is_shown || is_whole && shown.contains(&true);
             older.is_empty() || is_later || self.had_heard(older, (&knew, &text), file)
         })
