@@ -28,6 +28,8 @@ USAGE:
 
 TAKE OPTIONS (the track line's, applied to every note):
     scale=A:minor  correct=0..1  pitch=E4|+1|-30c|keep  drift=0..1
+    scale=auto     the key is found in the take and printed: a guess, better
+                   written down once you know it
     vibrato=0..1  transition=MS  formant=SEMIS  note_gain=DB|off
     leave=0..10    with scale=: how much room a note has before it moves;
                    0 moves every note, 2 is twice the usual room

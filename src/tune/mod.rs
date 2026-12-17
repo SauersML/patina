@@ -62,7 +62,8 @@ use resynth::{Mark, TimeMap};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scale {
     pub name: String,
-    /// Pitch classes 0..12 (C = 0) in the scale.
+    /// Pitch classes 0..12 (C = 0) in the scale. None: `scale=auto`, the
+    /// key is found in the take (`key_of`).
     pub classes: Vec<i32>,
 }
 
@@ -115,6 +116,9 @@ impl Scale {
                 classes: (0..12).collect(),
             });
         }
+        if s == "auto" {
+            return Ok(Scale { name: s.into(), classes: Vec::new() });
+        }
         if s.contains(',') {
             let mut classes = Vec::new();
             for p in s.split(',') {
@@ -132,7 +136,7 @@ impl Scale {
         }
         let (root, mode) = s.split_once(':').ok_or_else(|| {
             format!(
-                "scale={}: write ROOT:MODE (A:minor), chromatic, or notes C,D,E",
+                "scale={}: write ROOT:MODE (A:minor), auto, chromatic, or notes C,D,E",
                 s
             )
         })?;
@@ -168,6 +172,40 @@ impl Scale {
         }
         best_c
     }
+}
+
+/// Seconds sung on each pitch class. A note counts less the further it is
+/// from a semitone: half way between two it says nothing about the key.
+fn sung_classes(notes: &[Note]) -> [f64; 12] {
+    let mut sung = [0.0; 12];
+    for n in notes {
+        let semis = n.center / 100.0;
+        let near = 1.0 - 2.0 * (semis - semis.round()).abs();
+        sung[(semis.round() as i64).rem_euclid(12) as usize] += n.len() * near;
+    }
+    sung
+}
+
+/// The two major keys that hold most of what is sung, the best first, each
+/// with its share. (Their relative minors have the same notes, so for
+/// tuning they are the same.) None when nothing is sung.
+fn key_of(sung: &[f64; 12]) -> Option<[(Scale, f64); 2]> {
+    let all: f64 = sung.iter().sum();
+    if all <= 0.0 {
+        return None;
+    }
+    let mut keys: Vec<(Scale, f64)> =
+        ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+            .iter()
+            .filter_map(|root| Scale::parse(&format!("{}:major", root)).ok())
+            .map(|k| {
+                let held: f64 = k.classes.iter().map(|&c| sung[c as usize]).sum();
+                (k, held / all)
+            })
+            .collect();
+    keys.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut keys = keys.into_iter();
+    Some([keys.next()?, keys.next()?])
 }
 
 /// Where a note's pitch goes.
@@ -604,6 +642,9 @@ pub struct Analysis {
     pub notes: Vec<Note>,
     pub curves: Curves,
     pub runs: Vec<(usize, usize)>,
+    /// Seconds sung on each pitch class, for `scale=auto`. From the notes as
+    /// they were heard, so a border set by hand never changes the key.
+    pub sung: [f64; 12],
     /// Hand-set borders that could not be set.
     pub warnings: Vec<String>,
 }
@@ -627,6 +668,7 @@ pub fn analyze(mono: &[f32], rate: u32) -> Analysis {
     Analysis {
         rate,
         track,
+        sung: sung_classes(&notes),
         notes,
         curves,
         runs,
@@ -746,6 +788,18 @@ pub fn plan(
 ) -> (Vec<Plan>, Vec<String>) {
     let mut warnings = an.warnings.clone();
     let notes = &an.notes;
+    // scale=auto: the key the take is sung in, said aloud, as it is a guess
+    let auto = req.scale.as_ref().is_some_and(|s| s.classes.is_empty());
+    let scale = match key_of(&an.sung).filter(|_| auto) {
+        Some([(key, share), (next, less)]) => {
+            warnings.push(format!(
+                "tune: scale=auto took {} (it holds {:.0}% of what is sung, {} {:.0}%); write scale={} to keep it",
+                key.name, 100.0 * share, next.name, 100.0 * less, key.name
+            ));
+            Some(key)
+        }
+        None => req.scale.clone(),
+    };
     for (sel, _) in &req.edits {
         warnings.extend(sel.missing(notes));
     }
@@ -800,7 +854,7 @@ pub fn plan(
             Some(PitchSet::To(c)) => (c, "set"),
             Some(PitchSet::By(d)) => (n.center + d, "set"),
             Some(PitchSet::Keep) => (n.center, "keep"),
-            None => match (written[k], &req.scale) {
+            None => match (written[k], &scale) {
                 (Some(i), _) => (req.melody[i].cents, "melody"),
                 (None, Some(sc)) => {
                     let to = sc.snap(n.center);
@@ -2056,6 +2110,36 @@ mod tests {
         // a short slurred note rides with its neighbour, near or not
         let slur = [(45.0, 4.0, false), (10.0, 0.08, true)];
         assert_eq!(goes(room, "", false, &slur), [(0.0, "scale"), (-35.0, "glide")]);
+    }
+
+    #[test]
+    fn the_key_is_found_in_what_is_sung() {
+        let one = analyze(&close_pair(24000.0), 24000).notes[0].clone();
+        let sing = |cents: &[f64]| -> Vec<Note> {
+            cents
+                .iter()
+                .enumerate()
+                .map(|(k, &c)| Note { start: k as f64, end: k as f64 + 0.5, center: c, joined: false, ..one.clone() })
+                .collect()
+        };
+        // D major in tune, and one note half way between D and D#
+        let notes = sing(&[6200.0, 6400.0, 6600.0, 6700.0, 6900.0, 7100.0, 7300.0, 6250.0]);
+        let [(key, share), (_, less)] = key_of(&sung_classes(&notes)).unwrap();
+        assert_eq!(key.name, "D:major");
+        assert!((share - 1.0).abs() < 1e-9 && less < 0.9, "{} {}", share, less);
+        assert!(key_of(&sung_classes(&[])).is_none());
+        // the plan goes to that key and says so; F, 40 cents sharp, is not
+        // in it. Where nothing was sung nothing moves
+        let mut an = analyze(&close_pair(24000.0), 24000);
+        an.sung = sung_classes(&notes);
+        an.notes = sing(&[6540.0]);
+        let req = Request { scale: Some(Scale::parse("auto").unwrap()), ..Default::default() };
+        let (plans, warnings) = plan(&an, &req, &|_| 0.5);
+        assert_eq!(plans[0].to, 6600.0);
+        assert!(warnings.len() == 1 && warnings[0].contains("scale=D:major"), "{:?}", warnings);
+        an.sung = [0.0; 12];
+        let (plans, warnings) = plan(&an, &req, &|_| 0.5);
+        assert_eq!((plans[0].to, warnings.len()), (6540.0, 0));
     }
 
     #[test]

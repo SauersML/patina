@@ -11,8 +11,8 @@ use crate::tune::notes::{name_of, Curves, Note};
 use crate::tune::pyin::PitchTrack;
 use crate::tune::resynth::TimeMap;
 use crate::tune::{
-    mono_of, parse_pitch_set, plan, Analysis, Corrected, NoteSettings, Pick, PitchSet, Plan,
-    Request, Select,
+    mono_of, parse_pitch_set, plan, sung_classes, Analysis, Corrected, NoteSettings, Pick, PitchSet,
+    Plan, Request, Select,
 };
 
 /// `chord @1.42s E2,B2,E3`: what sounds after the strum at 1.42 s.
@@ -77,10 +77,12 @@ pub fn tune(take: &SampleData, req: &Request) -> Result<(Analysis, Corrected), S
         level_db: v.level_db,
         joined: false,
     };
+    let notes: Vec<Note> = voices.iter().map(note).collect();
     let an = Analysis {
         rate: take.rate,
         track: PitchTrack::default(),
-        notes: voices.iter().map(note).collect(),
+        sung: sung_classes(&notes),
+        notes,
         curves: Curves::default(),
         runs: Vec::new(),
         warnings: Vec::new(),
