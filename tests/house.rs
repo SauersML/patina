@@ -52,6 +52,13 @@ impl File {
     }
 }
 
+/// What is there beside the song after a program was killed: a file that had this text
+/// and was to be replaced by one with the text `new`.
+fn leave(file: &File, number: usize, had: &str, new: &str, says: &str) {
+    let [had, new] = [had, new].map(|text| hash(text.as_bytes()));
+    std::fs::write(file.0.join(format!(".x.song.{number}-{had:016x}-{new:016x}.was")), says).unwrap();
+}
+
 impl Drop for File {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -356,12 +363,8 @@ fn what_is_saved_while_the_last_one_leaves_is_heard() {
 fn what_was_left_long_ago_is_set_aside_and_said() {
     let file = File::new("yesterday", BASS);
     let old = BASS.replace("120", "90");
-    let left = |number: usize, read: &str, says: &str| {
-        let name = format!(".x.song.{number}-{:016x}.was", hash(read.as_bytes()));
-        std::fs::write(file.0.join(name), says).unwrap();
-    };
-    left(1000, &old, &old);
-    left(2000, &old, &old.replace("D4", "A2"));
+    leave(&file, 1000, &old, BASS, &old);
+    leave(&file, 2000, &old, BASS, &old.replace("D4", "A2"));
     let house = House::open(&file.path(), None).unwrap();
     wait("word of it", || house.news(0).left.is_some());
     let said = house.news(0).left.unwrap();
@@ -370,6 +373,36 @@ fn what_was_left_long_ago_is_set_aside_and_said() {
     let files = || std::fs::read_dir(&file.0).unwrap().count();
     wait("the other one gone", || files() == 2);
     assert_eq!((house.news(0).text.as_str(), file.text().as_str()), (BASS, BASS));
+}
+
+/// Whoever kept the file was killed just before a text got there that has two changes
+/// more. The next one has them already, from those who made them.
+#[test]
+fn what_never_got_into_the_file_comes_once() {
+    let file = File::new("once", BASS);
+    let first = House::open(&file.path(), Some("ada")).unwrap();
+    let next = House::open(&file.path(), Some("lark")).unwrap();
+    change(&next, "C4:1", "# one\nC4:1");
+    change(&next, "track bass\n", "track bass\n# two\n");
+    let two = next.news(0).text;
+    change(&next, "bpm 120\n", "bpm 120\n# three\n");
+    let all = next.news(0).text;
+    wait("all three in the file", || file.text() == all);
+    leave(&file, 1, BASS, &two, &two);
+    drop(first);
+    let files = || std::fs::read_dir(&file.0).unwrap().count();
+    wait("nothing beside the song", || files() == 1);
+    assert!(next.news(0).text == all && file.text() == all, "{}", file.text());
+}
+
+/// The same if nobody else had the song: only that file still has the changes.
+#[test]
+fn what_never_got_into_the_file_is_not_lost() {
+    let file = File::new("alone", BASS);
+    let two = BASS.replace("120", "90").replace("D4", "D4\n# two");
+    leave(&file, 1, BASS, &two, &two);
+    let house = House::open(&file.path(), None).unwrap();
+    wait("both changes", || house.news(0).text == two && file.text() == two);
 }
 
 /// A cable from one to the other, as islandmail lays it.

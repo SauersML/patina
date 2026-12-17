@@ -53,6 +53,9 @@ struct Before {
     /// that has been.
     stood: u64,
     read: u64,
+    /// The text that was to come instead. If it says that, we may have ended before the
+    /// two had changed places.
+    new: u64,
     seen: Stamp,
     /// Since when nothing has happened there.
     since: Instant,
@@ -74,12 +77,14 @@ fn beside(path: &Path, end: &str) -> Vec<(String, PathBuf)> {
 }
 
 /// Those that have given their place to this one and are still there, the oldest
-/// first: the number, what had been read there, and where it is. They are called
-/// `.x.song.NUMBER-HASH.was`, and the number is the time in milliseconds.
-pub(super) fn were(path: &Path) -> Vec<(u64, u64, PathBuf)> {
+/// first: the number, what had been read there, what came instead, and where it is. They
+/// are called `.x.song.NUMBER-HASH-HASH.was`, and the number is the time in milliseconds.
+pub(super) fn were(path: &Path) -> Vec<(u64, u64, u64, PathBuf)> {
     let read = |(what, path): (String, PathBuf)| {
-        let (number, stood) = what.split_once('-')?;
-        Some((number.parse().ok()?, u64::from_str_radix(stood, 16).ok()?, path))
+        let (number, texts) = what.split_once('-')?;
+        let (stood, new) = texts.split_once('-')?;
+        let text = |hash| u64::from_str_radix(hash, 16).ok();
+        Some((number.parse().ok()?, text(stood)?, text(new)?, path))
     };
     let mut all: Vec<_> = beside(path, ".was").into_iter().filter_map(read).collect();
     all.sort();
@@ -136,9 +141,10 @@ impl Sheet {
     /// `look` finds that first.
     pub fn inherit(&mut self) {
         let Ok(path) = std::fs::canonicalize(&self.path) else { return };
-        for (number, stood, path) in were(&path) {
+        for (number, stood, new, path) in were(&path) {
             self.number = self.number.max(number);
-            self.were.push(Before { path, stood, read: stood, seen: None, since: Instant::now(), news: true });
+            let since = Instant::now();
+            self.were.push(Before { path, stood, read: stood, new, seen: None, since, news: true });
         }
         // (a text that never got there, perhaps half of it; an editor's have other names)
         let ours = beside(&path, ".tmp").into_iter().filter(|(what, _)| what.parse::<u32>().is_ok());
@@ -147,7 +153,7 @@ impl Sheet {
 
     /// Take it away, if nobody has written there since.
     pub fn remove(&mut self) {
-        let was = self.was(&self.path.clone());
+        let was = self.was(&self.path.clone(), "");
         if std::fs::rename(&self.path, &was).is_err() {
             return;
         }
@@ -185,6 +191,13 @@ impl Sheet {
         })?;
         self.were.remove(at);
         Ok(to)
+    }
+
+    /// Is this what the song was to say, and not what somebody wrote? Who had the file
+    /// before us may have ended just before it got there.
+    pub fn is_own(&self, text: &str) -> bool {
+        let text = hash(text.as_bytes());
+        self.were.iter().any(|before| before.read == text && before.new == text)
     }
 
     /// Has somebody written something that `look` hasn't said yet?
@@ -286,18 +299,19 @@ impl Sheet {
         is_back
     }
 
-    /// What the file is called once it has given its place.
-    fn was(&mut self, path: &Path) -> PathBuf {
+    /// What the file is called once it has given its place to one with this text.
+    fn was(&mut self, path: &Path, new: &str) -> PathBuf {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
         self.number = now.max(self.number + 1);
-        let (name, stood) = (path.file_name().unwrap_or_default().to_string_lossy(), hash(self.says.as_bytes()));
-        path.with_file_name(format!(".{name}.{}-{stood:016x}.was", self.number))
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let [stood, new] = [&self.says, new].map(|text| hash(text.as_bytes()));
+        path.with_file_name(format!(".{name}.{}-{stood:016x}-{new:016x}.was", self.number))
     }
 
     fn put(&mut self, text: &str) -> io::Result<bool> {
         // (a link stays a link: what it points to is replaced)
         let path = std::fs::canonicalize(&self.path)?;
-        let was = self.was(&path);
+        let was = self.was(&path, text);
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let new = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
         let fill = || -> io::Result<bool> {
@@ -315,12 +329,15 @@ impl Sheet {
             }
         };
         let done = fill();
-        if matches!(done, Ok(true)) {
-            let stood = hash(self.says.as_bytes());
-            // (first the time, then the text: what comes in between is seen later)
-            let seen = stamp(&was.to_string_lossy());
+        // (first the time, then the text: what comes in between is seen later)
+        let seen = stamp(&was.to_string_lossy());
+        // (it may have left its place, and then somebody was quicker than the new one)
+        if matches!(done, Ok(true)) || seen.is_some() {
+            let [stood, new] = [&self.says, text].map(|text| hash(text.as_bytes()));
             let news = std::fs::read(&was).is_ok_and(|text| hash(&text) != stood);
-            self.were.push(Before { path: was, stood, read: stood, seen, since: Instant::now(), news });
+            self.were.push(Before { path: was, stood, read: stood, new, seen, since: Instant::now(), news });
+        }
+        if matches!(done, Ok(true)) {
             self.says = text.to_string();
             (self.seen, self.since, self.sure) = (stamp(&self.path.to_string_lossy()), Instant::now(), false);
         } else {
@@ -373,9 +390,25 @@ fn swap(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
     Err(if why.raw_os_error().is_some_and(|n| NEVER.contains(&n)) { io::ErrorKind::Unsupported.into() } else { why })
 }
 
+/// A file gets this name, unless there is one already.
+#[cfg(windows)]
+fn place(file: &Path, path: &Path) -> io::Result<()> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(file: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+    // SAFETY: both names end with a zero and live until the call is over.
+    let done = unsafe { MoveFileExW(name(file).as_ptr(), name(path).as_ptr(), 0) != 0 };
+    if done { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(windows)]
+fn name(path: &Path) -> Vec<u16> {
+    std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).chain([0]).collect()
+}
+
 #[cfg(windows)]
 fn swap(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" {
         fn ReplaceFileW(
@@ -387,7 +420,6 @@ fn swap(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
             use_: *mut std::ffi::c_void,
         ) -> i32;
     }
-    let name = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
     let none = std::ptr::null_mut();
     // SAFETY: the three names end with a zero and live until the call is over.
     let done = unsafe { ReplaceFileW(name(path).as_ptr(), name(new).as_ptr(), name(was).as_ptr(), 0, none, none) != 0 };
@@ -398,8 +430,13 @@ fn swap(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
     match why.raw_os_error() {
         // no such function, not supported, not there
         Some(1 | 50 | 120) => Err(io::ErrorKind::Unsupported.into()),
-        // the old one has gone already and the new one couldn't come
-        Some(1177) => patiently(|| std::fs::rename(was, path)).and(Err(why)),
+        // the old one has gone already and the new one couldn't come. What somebody else
+        // has put there since stays there, and the old one is read where it is
+        Some(1177) if patiently(|| place(new, path)).is_ok() => Ok(()),
+        Some(1177) => {
+            let _ = place(was, path);
+            Err(why)
+        }
         // somebody has it open just now
         _ => Err(why),
     }
@@ -527,6 +564,20 @@ mod tests {
         std::thread::sleep(BLINK);
         next.clear();
         assert_eq!(names(&dir), [".x.song.save.tmp", "x.before.song", "x.song"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nobody_elses_file_is_replaced() {
+        let Some((dir, path)) = folder("place", "theirs") else { return };
+        let ours = dir.join("ours");
+        std::fs::write(&ours, "ours").unwrap();
+        assert!(super::place(&ours, &path).is_err());
+        assert_eq!([&ours, &path].map(|file| std::fs::read_to_string(file).unwrap()), ["ours", "theirs"]);
+        std::fs::remove_file(&path).unwrap();
+        super::place(&ours, &path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "ours");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
