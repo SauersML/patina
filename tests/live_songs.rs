@@ -841,10 +841,10 @@ fn whoever_wrote_from_one_of_two_had_read_the_older() {
     room.meet();
     let read = room.songs[1].text().to_string();
     change(&mut room.songs[1], "C4", "E4");
-    let song = &room.songs[1];
-    let made_from = |name: &str, file: &str| song.read_by(name, file);
+    let now = room.songs[1].text().to_string();
+    let mut made_from = |name: &str, file: &str| room.songs[1].read_by(name, file);
     assert_eq!(made_from("newt", &read.replace("C4", "F4")), Some(hash(read.as_bytes())));
-    assert_eq!(made_from("newt", &song.text().replace("120", "90")), Some(hash(song.text().as_bytes())));
+    assert_eq!(made_from("newt", &now.replace("120", "90")), Some(hash(now.as_bytes())));
     assert_eq!(made_from("crow", &read), None);
 }
 

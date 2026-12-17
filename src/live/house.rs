@@ -650,15 +650,16 @@ impl Host {
         let late = self.late.take().map(|(text, stood)| (Ok(text), Some(stood)));
         if let Some((text, mut stood)) = late.or_else(|| sheet.look()) {
             if let (Ok(text), Some(what)) = (&text, stood) {
-                let room = self.inner.room.lock();
-                let song = &room.song;
+                let mut room = self.inner.room.lock();
+                let song = &mut room.song;
                 // (it never got into the file, but the song has it from who made it)
                 if sheet.is_own() && song.has_said(text) {
                     return;
                 }
                 if !song.remembers(what) {
                     // (perhaps it knows what somebody can have read who was killed)
-                    stood = song.read_by(called(song.me()), text).filter(|_| sheet.is_left());
+                    let me = called(song.me()).to_string();
+                    stood = if sheet.is_left() { song.read_by(&me, text) } else { None };
                 }
                 drop(room);
                 if stood.is_none() {

@@ -47,6 +47,7 @@ mod lines;
 mod page;
 mod past;
 mod sheet;
+mod unheard;
 pub mod wish;
 mod words;
 
@@ -58,6 +59,7 @@ use past::{Knew, Past};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
+use unheard::Unheard;
 
 /// The longest song, in bytes. All of Patina's own are below 0.25 MB.
 const LONGEST_SONG: usize = 1 << 20;
@@ -509,7 +511,7 @@ impl Song {
             },
         };
         if left {
-            past = self.without_what_was_unheard(past, file);
+            past = Unheard::by(self, called(&self.me)).less(past, file);
         }
         let mut made = Ok(None);
         let (mut knew, text) = past.closest(file).unzip();
@@ -553,40 +555,6 @@ impl Song {
             both.add(best.clone(), &text);
             if both.closest(file).is_some_and(|(knew, _)| knew != best) {
                 past.add((version, also), &more);
-            }
-        }
-        past
-    }
-
-    /// Everybody hears the edits in an order of their own. So whoever wrote this may not have
-    /// heard of one yet, though they had others that are later in ours. Only the text tells:
-    /// if the song without somebody's last edits is as close to it, those hadn't come there. (Or
-    /// they were changed there just now. Then they stay, and what was to come instead is set
-    /// aside: better that than the other way.)
-    fn without_what_was_unheard(&self, mut past: Past, file: &str) -> Past {
-        let first = *self.lately().start();
-        for _ in 0..LATELY {
-            let Some((best, text)) = past.closest(file).filter(|(_, text)| text != file) else { break };
-            let (version, also) = &best;
-            let knew = |i: &usize| i < version || also.binary_search(i).is_ok();
-            let mut all = Past::default();
-            all.add(best.clone(), &text);
-            for (_, own) in self.makers.iter().filter(|(who, _)| !who.is_empty() && called(who) != called(&self.me)) {
-                let own: Vec<usize> = own.iter().copied().filter(knew).collect();
-                // (of several that are as close it takes the last, which has the fewest edits)
-                for n in (own.partition_point(|i| *i < first)..own.len()).rev() {
-                    let version = own[n].min(*version);
-                    let less = (version..self.version()).filter(|i| knew(i) && !own[n..].contains(i));
-                    let less: Vec<usize> = less.collect();
-                    let without = self.page_in(version, &less).text(&self.edits);
-                    if without != text {
-                        all.add((version, less), &without);
-                    }
-                }
-            }
-            match all.closest(file).filter(|(knew, _)| *knew != best) {
-                Some((knew, text)) => past.add(knew, &text),
-                None => break,
             }
         }
         past
@@ -640,12 +608,14 @@ impl Song {
         Ok(Some(made))
     }
 
-    /// Somebody called this has written `file` from a text that nobody knows any more. They
-    /// had read all that was there when they last changed something, so it's the closest of
-    /// those that came since, and the oldest if several are as close: from one that is too old
-    /// they only seem to bring what the song has already, but from one that is too new they
-    /// would take something back. This gives its hash. None: they have changed nothing lately.
-    pub fn read_by(&self, name: &str, file: &str) -> Option<u64> {
+    /// Somebody called this has written `file` from a text that nobody knows any more, for
+    /// their program was killed. They had read all that was there when they last changed
+    /// something, or not even that: it may be one that the song never said (live/unheard.rs).
+    /// So it's the closest of these, and the oldest if several are as close: from one that is
+    /// too old they only seem to bring what the song has already, but from one that is too new
+    /// they would take something back. This gives its hash, for `outside_left`. None: they have
+    /// changed nothing lately, or perhaps they had missed more than this goes back to.
+    pub fn read_by(&mut self, name: &str, file: &str) -> Option<u64> {
         let lately = self.lately();
         let first = lately.clone().rev().find(|version| called(self.who(version - 1)) == name)?;
         let mut past = Past::default();
@@ -653,7 +623,17 @@ impl Song {
         for version in (first..=*lately.end()).rev() {
             past.add((version, Vec::new()), &self.page_in(version, &[]).text(&self.edits));
         }
-        past.closest(file).map(|(_, text)| hash(text.as_bytes()))
+        let unheard = Unheard::by(self, name);
+        let past = unheard.less(past, file);
+        if !unheard.is_sure(&past, file) {
+            return None;
+        }
+        let (knew, text) = past.closest(file)?;
+        let mut read = Past::default();
+        read.add(knew, &text);
+        let stood = hash(text.as_bytes());
+        self.late = Some((stood, read));
+        Some(stood)
     }
 
     fn found(&mut self, file: &str) -> Result<Option<usize>, Refused> {
@@ -775,7 +755,7 @@ impl Song {
     /// never said this: `outside` will compare it with what the song said lately.
     /// False: it's another song.
     pub fn adopt(&mut self, file: &str) -> bool {
-        self.past = self.without_what_was_unheard(self.recalled(), file);
+        self.past = Unheard::by(self, called(&self.me)).less(self.recalled(), file);
         let ours = self.past.closest(file).is_some();
         self.file.clear();
         ours
@@ -1055,9 +1035,18 @@ impl Song {
 
     /// The page with the edits somebody knew, or those of them that `count`.
     fn page_with(&self, knew: impl Fn(usize) -> bool, count: impl Fn(usize) -> bool) -> Page {
+        self.page_from(&self.early, knew, count)
+    }
+
+    /// The same, if this is the page after the first so many of `order`.
+    fn page_from(
+        &self,
+        (done, early): &(usize, Page),
+        knew: impl Fn(usize) -> bool,
+        count: impl Fn(usize) -> bool,
+    ) -> Page {
         // If it's not long ago, most of that page is there. (What was set aside in it
         // did nothing to it.)
-        let (done, early) = &self.early;
         let all = self.order[..*done].iter().all(|i| knew(*i));
         let (done, mut page) = if all { (*done, early.clone()) } else { (0, Page::default()) };
         self.order[done..].iter().filter(|i| knew(**i) && count(**i)).for_each(|i| page.apply(*i, &self.edits));

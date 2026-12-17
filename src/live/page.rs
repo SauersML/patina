@@ -473,6 +473,20 @@ impl Edit {
         format!("{}/{}", self.who, self.n)
     }
 
+    /// Those it was made on: whoever made it had read them.
+    pub fn rests_on(&self) -> Vec<usize> {
+        let of = |piece: &Piece| -> Vec<usize> {
+            match &piece.old {
+                Old::These(chars) => chars.iter().map(|c| c.by).collect(),
+                Old::Between(left, right) => left.iter().chain(right).map(|c| c.by).collect(),
+            }
+        };
+        match &self.what {
+            What::Pieces(pieces) => pieces.iter().flat_map(of).collect(),
+            What::Back(of) => vec![*of],
+        }
+    }
+
     /// The pieces of edit `i`: what stood there, what it brought, and so on.
     pub fn both(&self, i: usize) -> Vec<Vec<Chars>> {
         let What::Pieces(pieces) = &self.what else { return Vec::new() };
