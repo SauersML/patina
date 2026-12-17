@@ -453,36 +453,18 @@ fn name(path: &Path) -> Vec<u16> {
 
 #[cfg(windows)]
 fn swap(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn ReplaceFileW(
-            file: *const u16,
-            by: *const u16,
-            old: *const u16,
-            flags: u32,
-            no: *mut std::ffi::c_void,
-            use_: *mut std::ffi::c_void,
-        ) -> i32;
-    }
-    let none = std::ptr::null_mut();
-    // SAFETY: the three names end with a zero and live until the call is over.
-    let done = unsafe { ReplaceFileW(name(path).as_ptr(), name(new).as_ptr(), name(was).as_ptr(), 0, none, none) != 0 };
-    if done {
-        return Ok(());
-    }
-    let why = io::Error::last_os_error();
-    match why.raw_os_error() {
-        // no such function, not supported, not there
-        Some(1 | 50 | 120) => Err(io::ErrorKind::Unsupported.into()),
-        // the old one has gone already and the new one couldn't come. What somebody else
-        // has put there since stays there, and the old one is read where it is
-        Some(1177) if patiently(|| place(new, path)).is_ok() => Ok(()),
-        Some(1177) => {
-            let _ = place(was, path);
-            Err(why)
+    // (`ReplaceFileW` takes two steps as well, but in the second one it replaces what
+    // somebody has put there after the first)
+    place(path, was)?;
+    let since = Instant::now();
+    loop {
+        match place(new, path) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists && since.elapsed() < BLINK => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // What somebody else has put there stays, and the old one is read where it is
+            done => return done.inspect_err(|_| drop(place(was, path))),
         }
-        // somebody has it open just now
-        _ => Err(why),
     }
 }
 
