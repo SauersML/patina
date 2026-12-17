@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// its text is read again.
 const TICK: Duration = Duration::from_millis(2100);
 /// So long an empty file may be one that an editor has only opened to write in it.
-const EMPTY: Duration = Duration::from_secs(5);
+const EMPTY: Duration = TICK;
 /// On some disks, network drives above all, a file is gone for an instant while
 /// a new one is put in its place, or somebody else has it for themselves. Only
 /// what lasts longer than this is an error.
