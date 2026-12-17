@@ -120,6 +120,8 @@ pub struct Oscillator {
     mix: [f32; 4],
     /// Whether the saw, the pulse and the triangle sound (`rough`).
     rough: [bool; 3],
+    /// Kept until a setting changes. None: not worked out since.
+    places: Option<Places>,
     /// 901-B residual tuning error, ADDITIVE IN HERTZ: the tracking
     /// resistors "lower the oscillator frequency by a given number of
     /// cycles, REGARDLESS of the magnitude of the control voltage"
@@ -176,6 +178,18 @@ fn corner(x: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+/// What the output does at the two places every cycle passes, in volts. It
+/// depends on the wave, the mix and the circuit, but not on the pitch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Places {
+    /// How far it jumps where the ramp wraps.
+    jump: f32,
+    /// How much steeper it gets there, a cycle.
+    turn: f32,
+    /// The same at a half, with the pulse down and up.
+    half: [f32; 2],
 }
 
 /// One sample before its last edges. Under hard sync an edge is known only
@@ -242,6 +256,7 @@ impl Oscillator {
             hz_offset,
             mix: [0.0; 4],
             rough: [true, false, false],
+            places: None,
             last_hz: frequency,
             held: [Held::default(); 2],
             owed: 0.0,
@@ -264,6 +279,7 @@ impl Oscillator {
     pub fn set_mix(&mut self, mix: [f32; 4]) {
         self.mix = mix.map(|m| m.clamp(0.0, 1.0));
         self.rough = self.rough();
+        self.places = None;
     }
 
     /// Trim culture differs by maker: the 4027-1 converter boards carry a
@@ -364,7 +380,7 @@ impl Oscillator {
         if saw || pulse {
             let wrap = self.polyblep(t, dt);
             if wrap != 0.0 {
-                y += wrap * self.jump((1.0, false), (0.0, true));
+                y += wrap * self.places().jump;
             }
         }
         if pulse {
@@ -395,19 +411,40 @@ impl Oscillator {
     /// What rounds off the triangle's two corners, in volts, for a sample at
     /// `t`. `dt` is how far the ramp goes in a sample.
     #[inline]
-    fn corners(&self, t: f32, dt: f32) -> f32 {
+    fn corners(&mut self, t: f32, dt: f32) -> f32 {
         let mut y = 0.0;
         if t < 2.0 * dt || t > 1.0 - 2.0 * dt {
             let near = corner(t / dt) + corner((1.0 - t) / dt);
-            y += near * dt * self.turn((1.0, false), (0.0, true));
+            y += near * dt * self.places().turn;
         }
         let from_half = (t - 0.5).abs();
         if from_half < 2.0 * dt {
             let high = 0.5 < self.duty;
             let near = corner(from_half / dt) + corner((1.0 - from_half) / dt);
-            y += near * dt * self.turn((0.5, high), (0.5, high));
+            y += near * dt * self.places().half[high as usize];
         }
         y
+    }
+
+    #[inline]
+    fn places(&mut self) -> Places {
+        match self.places {
+            Some(kept) => kept,
+            None => self.work_out_places(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn work_out_places(&mut self) -> Places {
+        let wrap = ((1.0, false), (0.0, true));
+        let fresh = Places {
+            jump: self.jump(wrap.0, wrap.1),
+            turn: self.turn(wrap.0, wrap.1),
+            half: [false, true].map(|high| self.turn((0.5, high), (0.5, high))),
+        };
+        self.places = Some(fresh);
+        fresh
     }
 
     /// How much steeper the output gets, in volts a cycle, where it goes from
@@ -652,6 +689,7 @@ impl Oscillator {
 
     pub fn set_model(&mut self, model: CircuitModel) {
         self.model = model;
+        self.places = None;
     }
 
     /// What rounds off a jump by 1 at phase 0 (polyBLEP; Valimaki and
@@ -760,6 +798,7 @@ impl Oscillator {
     pub fn set_waveform(&mut self, waveform: Waveform) {
         self.waveform = waveform;
         self.rough = self.rough();
+        self.places = None;
     }
 
     pub fn note_to_frequency(note: u8) -> f32 {
@@ -953,6 +992,32 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// What is kept about the wrap and the half is what would come out fresh,
+    /// whichever setting changed last.
+    #[test]
+    fn what_is_kept_follows_the_settings() {
+        let mut osc = Oscillator::new(48000.0, 440.0, 9);
+        let mut last = osc.places();
+        let changes: [fn(&mut Oscillator); 8] = [
+            |o| o.set_waveform(Waveform::Triangle),
+            |o| o.set_model(CircuitModel::Arp),
+            |o| o.set_mix([0.7, 0.0, 0.4, 0.0]),
+            |o| o.set_model(CircuitModel::Moog),
+            |o| o.set_mix([0.2, 0.9, 0.4, 0.0]),
+            |o| o.set_mix([0.0; 4]),
+            |o| o.set_waveform(Waveform::Square),
+            |o| o.set_model(CircuitModel::Digital),
+        ];
+        for (n, change) in changes.into_iter().enumerate() {
+            change(&mut osc);
+            let kept = osc.places();
+            assert_ne!(kept, last, "change {n} changed nothing");
+            assert_eq!(kept, osc.work_out_places(), "change {n}");
+            assert_eq!(kept.jump, osc.jump((1.0, false), (0.0, true)), "change {n}");
+            last = kept;
         }
     }
 
