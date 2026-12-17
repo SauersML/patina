@@ -4918,19 +4918,20 @@ fn a_synth_keeps_the_beat_on_any_thread() {
 }
 
 #[test]
-fn a_long_ring_and_a_light_stroke_are_only_for_the_strings_they_change() {
+fn a_long_ring_a_light_stroke_and_a_hollow_body_are_only_for_the_strings_they_change() {
     let plays = |track: &str| parse_song(&format!("track a {track}\nA3:1\n")).is_ok();
-    for (track, ring, stroke) in [
-        ("cello", true, true),
-        ("contrabass players=4", true, true),
-        ("violin", false, true),
-        ("viola players=4", false, true),
-        ("violin=strad", false, false),
-        ("modal=bell", false, false),
+    for (track, ring, stroke, body) in [
+        ("cello", true, true, false),
+        ("contrabass players=4", true, true, false),
+        ("violin", false, true, true),
+        ("viola players=4", false, true, false),
+        ("violin=strad", false, false, false),
+        ("modal=bell", false, false, false),
     ] {
         assert!(plays(track), "{track}");
         assert_eq!(plays(&format!("{track} vln_ring=long")), ring, "{track} vln_ring=long");
         assert_eq!(plays(&format!("{track} vln_stroke=light")), stroke, "{track} vln_stroke=light");
+        assert_eq!(plays(&format!("{track} vln_body=hollow")), body, "{track} vln_body=hollow");
     }
-    assert!(!plays("cello vln_ring=short") && !plays("cello vln_stroke=heavy"));
+    assert!(!plays("cello vln_ring=short") && !plays("cello vln_stroke=heavy") && !plays("violin vln_body=full"));
 }
