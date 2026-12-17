@@ -1,0 +1,28 @@
+name: lab another take
+# Is filament with the rounder edges another take of the same sound, or a new sound? Lives on this branch only, never merged.
+on:
+  push:
+    branches: ["lab/another-take"]
+permissions:
+  contents: read
+jobs:
+  take:
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [takes, rule, cards]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q numpy scipy
+      - run: mkdir -p out && OUT="$PWD/out" CPUS=4 bash lab/${{ matrix.job }}_job.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.job }}
+          path: out
+          retention-days: 7
