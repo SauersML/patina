@@ -124,6 +124,7 @@ pub struct Oscillator {
     /// Where in a cycle the Moog sine's second diode pair starts and stops
     /// conducting (`diode_knees`).
     knees: [f32; 4],
+    kept: Kept,
     /// 901-B residual tuning error, ADDITIVE IN HERTZ: the tracking
     /// resistors "lower the oscillator frequency by a given number of
     /// cycles, REGARDLESS of the magnitude of the control voltage"
@@ -199,6 +200,17 @@ fn diode_knees(skew: f32) -> [f32; 4] {
     [low, high, 1.0 - high, 1.0 - low]
 }
 
+/// How sharp the output's edges and corners are, as far as a sample has asked
+/// since a setting changed. It doesn't depend on the pitch.
+#[derive(Clone, Copy, Debug, Default)]
+struct Kept {
+    /// `jump` where the ramp wraps.
+    wrap: Option<f32>,
+    /// `turn` at the wrap, at a half and at the four knees, each with the
+    /// pulse down and up.
+    turns: [[Option<f32>; 2]; 6],
+}
+
 /// One sample before its last edges. Under hard sync an edge is known only
 /// once the master has wrapped, too late to round the two samples before it;
 /// so they wait here.
@@ -272,6 +284,7 @@ impl Oscillator {
             mix: [0.0; 4],
             sounds: [true, false, false, false],
             knees: diode_knees(skew),
+            kept: Kept::default(),
             last_hz: frequency,
             held: [Held::default(); 2],
             owed: 0.0,
@@ -293,6 +306,7 @@ impl Oscillator {
     /// it to the classic selector.
     pub fn set_mix(&mut self, mix: [f32; 4]) {
         self.mix = mix.map(|m| m.clamp(0.0, 1.0));
+        self.kept = Kept::default();
         self.sounds = self.sounding();
     }
 
@@ -394,7 +408,7 @@ impl Oscillator {
         if saw || pulse {
             let wrap = self.polyblep(t, dt);
             if wrap != 0.0 {
-                y += wrap * self.jump((1.0, false), (0.0, true));
+                y += wrap * self.wrap_jump();
             }
         }
         if pulse {
@@ -438,27 +452,48 @@ impl Oscillator {
     /// What rounds off the corners of the triangle and the Moog sine, in
     /// volts, for a sample at `t`. `dt` is how far the ramp goes in a sample.
     #[inline(never)]
-    fn corners(&self, t: f32, dt: f32) -> f32 {
+    fn corners(&mut self, t: f32, dt: f32) -> f32 {
+        let ([.., triangle, sine], knees, duty) = (self.sounds, self.knees, self.duty);
+        let moog = self.model == CircuitModel::Moog;
         let mut y = 0.0;
-        let mut round = |at: f32, before: (f32, bool), after: (f32, bool)| {
+        let mut round = |place: usize, at: f32, before: (f32, bool), after: (f32, bool)| {
             let far = (t - at).abs();
             if far < 2.0 * dt || far > 1.0 - 2.0 * dt {
-                y += (corner(far / dt) + corner((1.0 - far) / dt)) * dt * self.turn(before, after);
+                y += (corner(far / dt) + corner((1.0 - far) / dt)) * dt * self.kept_turn(place, before, after);
             }
         };
-        let [.., triangle, sine] = self.sounds;
         if triangle {
-            round(0.0, (1.0, false), (0.0, true));
-            let half = (0.5, 0.5 < self.duty);
-            round(0.5, half, half);
+            round(0, 0.0, (1.0, false), (0.0, true));
+            let half = (0.5, 0.5 < duty);
+            round(1, 0.5, half, half);
         }
-        if sine && self.model == CircuitModel::Moog {
-            for at in self.knees {
-                let knee = (at, at < self.duty);
-                round(at, knee, knee);
+        if sine && moog {
+            for (n, at) in knees.into_iter().enumerate() {
+                let knee = (at, at < duty);
+                round(2 + n, at, knee, knee);
             }
         }
         y
+    }
+
+    #[inline]
+    fn wrap_jump(&mut self) -> f32 {
+        if let Some(jump) = self.kept.wrap {
+            return jump;
+        }
+        let jump = self.jump((1.0, false), (0.0, true));
+        self.kept.wrap = Some(jump);
+        jump
+    }
+
+    #[inline]
+    fn kept_turn(&mut self, place: usize, from: (f32, bool), to: (f32, bool)) -> f32 {
+        if let Some(turn) = self.kept.turns[place][to.1 as usize] {
+            return turn;
+        }
+        let turn = self.turn(from, to);
+        self.kept.turns[place][to.1 as usize] = Some(turn);
+        turn
     }
 
     /// How much steeper the output gets, in volts a cycle, where it goes from
@@ -710,6 +745,7 @@ impl Oscillator {
 
     pub fn set_model(&mut self, model: CircuitModel) {
         self.model = model;
+        self.kept = Kept::default();
     }
 
     /// What rounds off a jump by 1 at phase 0 (polyBLEP; Valimaki and
@@ -817,6 +853,7 @@ impl Oscillator {
 
     pub fn set_waveform(&mut self, waveform: Waveform) {
         self.waveform = waveform;
+        self.kept = Kept::default();
         self.sounds = self.sounding();
     }
 
@@ -1004,6 +1041,42 @@ mod tests {
                 let crest = (bent * (1.5 - 0.5 * bent * bent)).abs();
                 assert!((crest - DIODE_KNEE - skew).abs() < 1e-5, "skew {skew}, {at} of a cycle: {crest}");
             }
+        }
+    }
+
+    /// What is kept about edges and corners is what would come out fresh,
+    /// whichever setting changed last.
+    #[test]
+    fn what_is_kept_follows_the_settings() {
+        let mut osc = Oscillator::new(48000.0, 440.0, 9);
+        let knees = osc.knees;
+        let places = |high: bool| {
+            let at = |t: f32| ((t, high), (t, high));
+            [((1.0, false), (0.0, true)), at(0.5), at(knees[0]), at(knees[1]), at(knees[2]), at(knees[3])]
+        };
+        let ask = |osc: &mut Oscillator, name: &str| {
+            assert_eq!(osc.wrap_jump(), osc.jump((1.0, false), (0.0, true)), "{name}: the wrap's jump");
+            for high in [false, true] {
+                for (n, (from, to)) in places(high).into_iter().enumerate() {
+                    assert_eq!(osc.kept_turn(n, from, to), osc.turn(from, to), "{name}: place {n}, pulse up: {high}");
+                }
+            }
+        };
+        ask(&mut osc, "new");
+        let changes: [(&str, fn(&mut Oscillator)); 9] = [
+            ("triangle", |o| o.set_waveform(Waveform::Triangle)),
+            ("ARP triangle", |o| o.set_model(CircuitModel::Arp)),
+            ("ARP mix", |o| o.set_mix([0.7, 0.0, 0.4, 0.0])),
+            ("Moog mix", |o| o.set_model(CircuitModel::Moog)),
+            ("Moog mix with a pulse", |o| o.set_mix([0.2, 0.9, 0.4, 0.3])),
+            ("a quieter pulse", |o| o.set_mix([0.2, 0.3, 0.4, 0.3])),
+            ("mixer off", |o| o.set_mix([0.0; 4])),
+            ("Moog sine", |o| o.set_waveform(Waveform::Sine)),
+            ("digital sine", |o| o.set_model(CircuitModel::Digital)),
+        ];
+        for (name, change) in changes {
+            change(&mut osc);
+            ask(&mut osc, name);
         }
     }
 
