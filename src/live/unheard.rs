@@ -31,6 +31,14 @@ fn knows((version, also): &Knew, edit: usize) -> bool {
     edit < *version || also.binary_search(&edit).is_ok()
 }
 
+/// Whoever has heard of this edit had heard of these: what its maker did before it, and what
+/// it changes or stands beside.
+fn needs(song: &Song, i: usize) -> Vec<usize> {
+    let edit = &song.edits[i];
+    let before = song.makers[&edit.who][..edit.n - 1].last().copied();
+    before.into_iter().chain(edit.rests_on()).collect()
+}
+
 impl<'a> Unheard<'a> {
     /// By somebody called this. There is a song.
     pub fn by(song: &'a Song, name: &str) -> Self {
@@ -40,8 +48,7 @@ impl<'a> Unheard<'a> {
             // (what I have made of another file of theirs may be newer than this one)
             read[i] |= called(&edit.who) == name && edit.who != song.me;
             if read[i] {
-                let before = song.makers[&edit.who][..edit.n - 1].last().copied();
-                before.into_iter().chain(edit.rests_on()).for_each(|before| read[before] = true);
+                needs(song, i).into_iter().for_each(|before| read[before] = true);
             }
         }
         // (what was only asked does nothing in the song, so nobody can miss it)
@@ -64,20 +71,51 @@ impl<'a> Unheard<'a> {
         self.page(knew).text(&self.song.edits)
     }
 
-    /// What they knew, without these. (Nor what was only asked: if that came last, it would
-    /// look as if the file said it.)
+    /// What they knew, without these and all that needs them. (Nor what was only asked: if that
+    /// came last, it would look as if the file said it.)
     fn without(&self, knew: &Knew, these: &[usize]) -> Knew {
         let version = these.iter().fold(knew.0, |first, i| first.min(*i));
-        let stays = |i: &usize| knows(knew, *i) && !these.contains(i) && !self.song.edits[*i].asks;
-        (version, (version..self.song.version()).filter(stays).collect())
+        let mut gone = vec![false; self.song.edits.len()];
+        these.iter().for_each(|i| gone[*i] = true);
+        for i in version..gone.len() {
+            gone[i] |= needs(self.song, i).iter().any(|before| gone[*before]);
+        }
+        let stays = |i: &usize| knows(knew, *i) && !gone[*i] && !self.song.edits[*i].asks;
+        (version, (version..gone.len()).filter(stays).collect())
+    }
+
+    /// What they knew, and these with all that they need.
+    fn with(&self, knew: &Knew, these: &[usize]) -> Knew {
+        let mut there: Vec<bool> = (0..self.song.edits.len()).map(|i| knows(knew, i)).collect();
+        let mut more = these.to_vec();
+        while let Some(i) = more.pop() {
+            if !there[i] {
+                there[i] = true;
+                more.extend(needs(self.song, i));
+            }
+        }
+        let is_there = |i: &usize| there[*i] && !self.song.edits[*i].asks;
+        (knew.0, (knew.0..there.len()).filter(is_there).collect())
     }
 
     /// The same texts, and those without what they hadn't heard of, each closer to the file
     /// than the one before, or as close.
     pub fn less(&self, mut past: Past, file: &str) -> Past {
+        let mut first = None;
         for _ in 0..LATELY {
             let Some((best, text)) = past.closest(file).filter(|(_, text)| text != file) else { break };
             let (mut all, page) = (Past::default(), self.page(&best));
+            // (without all that lark did, what wren has changed there is gone too, and that may be
+            // as close as without wren's alone. So some of lark's come in again, if it's closer)
+            let whole = first.get_or_insert_with(|| best.clone());
+            for own in self.song.makers.values() {
+                let own = self.late(own, whole).into_iter().filter(|i| !knows(&best, *i));
+                let own: Vec<usize> = own.collect();
+                for n in 1..=own.len() {
+                    let more = self.with(&best, &own[..n]);
+                    all.add(more.clone(), &self.says(&more));
+                }
+            }
             all.add(best.clone(), &text);
             // (without a line that somebody else has taken out since, the song says the same. But
             // they may have had it, so of those the first counts, which has the most edits)

@@ -134,6 +134,28 @@ fn a_line_that_was_read_and_taken_out_since_stays_out() {
     assert_eq!(next.text(), with(&now, "# three\n", "# more\n"));
 }
 
+/// Everybody has heard of lark's line. Then wren writes something else there, lark writes more
+/// lines, and crow's program is killed before it has heard of any of that. Its file still has
+/// lark's first line, and one more: only that one is new.
+#[test]
+fn a_line_that_was_read_and_changed_since_does_not_come_back() {
+    for many in 1..=4 {
+        let mut three = Three::new(SONG);
+        says(&mut three.songs[CROW], "# one\n", "# crow\n");
+        says(&mut three.songs[LARK], "# two\n", "# lark\n");
+        three.meet(&EVERYBODY);
+        let left = with(three.songs[CROW].text(), "# three\n", "# more\n");
+        let new = three.songs[WREN].text().replace("# lark\n", "# wren\n");
+        writes(&mut three.songs[WREN], new);
+        (0..many).for_each(|n| says(&mut three.songs[LARK], "# one\n", &format!("# later {n}\n")));
+        let mut next = three.next("crow.bbbbb");
+        let now = next.text().to_string();
+        assert!(!now.contains("# lark\n") && now.contains("# wren\n"), "{now}");
+        assert!(finds(&mut next, "crow", &left));
+        assert_eq!(next.text(), with(&now, "# three\n", "# more\n"), "{many}");
+    }
+}
+
 /// 1. crow writes a line, and everybody hears it.
 /// 2. wren changes a note and writes a line. In everyone's order that comes before most of
 ///    lark's, but it's long on its way.
