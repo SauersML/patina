@@ -1866,3 +1866,31 @@ mod tests {
         assert_eq!(Param::CompAttack.switch_value(3.0), 3.0);
     }
 }
+
+#[cfg(test)]
+mod kick_probe {
+    use super::*;
+    #[test]
+    fn probe() {
+        let defs = param_defs();
+        let (_, patch) = crate::patch::FACTORY.iter().find(|(name, _)| *name == "909 Kit").unwrap();
+        let values = patch_values(&defs, patch).unwrap();
+        println!("SAVED\n{}SAVED", state_text(&defs, |i| values[i]));
+        let mut vm = engine(48000.0);
+        for (def, &value) in defs.iter().zip(&values) {
+            def.apply(&mut vm, value);
+        }
+        let (mut hash, mut energy) = (0xcbf2_9ce4_8422_2325u64, [0.0f64; 2]);
+        for hit in 0..8 {
+            note_on(&mut vm, 0, 36, [1.0, 0.3, 0.7, 0.5][hit % 4]);
+            for _ in 0..12000 {
+                let (l, r) = vm.render_next();
+                energy[hit / 4] += (l as f64).powi(2);
+                for x in [l, r] {
+                    hash = (hash ^ x.to_bits() as u64).wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+        }
+        println!("KICK {hash:016x} {energy:?}");
+    }
+}
