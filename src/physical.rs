@@ -23,7 +23,7 @@
 // stiff string (partial k at k f0 sqrt(1 + B k^2)); a cascade of identical
 // first-order allpasses is fitted to it at note-on.
 //
-// The modal bank is Hypha's reference (compute/specs/modal.py), ported
+// The modal bank is the reference (tests/data/spec/modal.py), ported
 // line for line: a sum of two-pole resonators, one per mode, every mode's
 // frequency, T60 and gain from the preset (or a `modes` line), the shapes
 // (decay, damp, stretch, bright, spread) applied on top. The tests compare
@@ -2403,7 +2403,7 @@ pub(crate) mod tests {
         assert!(cents(got, want).abs() < 0.2, "bent to {got}, want {want}");
     }
 
-    /// A float32 (n, 2) array from one of Hypha's reference renders
+    /// A float32 (n, 2) array from one of the reference renders
     /// (tests/data/spec, written by the spec scripts beside them).
     pub fn read_npy(bytes: &[u8]) -> Vec<[f32; 2]> {
         assert_eq!(&bytes[..6], b"\x93NUMPY");

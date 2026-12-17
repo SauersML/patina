@@ -2064,7 +2064,7 @@ fn jarr(v: &[f32]) -> String {
     o
 }
 
-/// Every number the report is made from, for hypha to compute with.
+/// Every number the report is made from, to compute with.
 /// The ground motion as a WAV for a tactile transducer: the vertical
 /// acceleration at the body (not weighted), mono 32-bit float at the
 /// analysis rate, its peak at -1 dBFS. Returns the bytes and the

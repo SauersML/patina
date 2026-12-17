@@ -1563,7 +1563,7 @@ mod tests {
     }
 
     /// Two legato notes 64 cents apart (D#4+39c into D#4-25c, as in a
-    /// take Hypha tested), a little drift on each, then silence.
+    /// sung take), a little drift on each, then silence.
     fn close_pair(rate: f32) -> Vec<f32> {
         let line = |t: f64| {
             if t < 0.32 {

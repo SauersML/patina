@@ -1,4 +1,4 @@
-"""Reference: modal resonator bank (hypha, 4 Nov 2026). Spec for patina-phys to port and test against.
+"""Reference: modal resonator bank (4 Nov 2026), to port and test against.
 
 A modal bank is a sum of independent damped resonators (two-pole filters), one per mode. Each mode m has
   freq_m = f0 * ratio_m * stretch(ratio_m)        (Hz; clipped below Nyquist*0.95, modes above are dropped)

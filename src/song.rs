@@ -650,7 +650,7 @@
 // multi-slip further out), or none. A note-off lets the string ring on;
 // str_mute (0..1) damps it, toward 60 ms at 1. 16 voices.
 //   modal=bar|glass|plate|bell|string|gong|cymbal|NAME is a modal bank,
-// Hypha's reference (specs/modal.py) line for line: one two-pole resonator
+// the reference (specs/modal.py) line for line: one two-pole resonator
 // per mode (up to 512), mode m at f0 ratio_m (1 + modal_stretch (ratio_m
 // - 1)) with T60 modal_decay t60_m / (1 + modal_damp (ratio_m - 1)) and
 // gain ratio_m^(modal_bright - 1), normalised; odd modes left, even right
@@ -721,7 +721,7 @@
 //   automate disc.plt_mode
 //   49 48:8 65:8
 //
-// Additive voice (additive.rs, Hypha's reference specs/additive.py, matched
+// Additive voice (additive.rs, the reference specs/additive.py, matched
 // sample for sample): `track NAME additive` plays up to 512 sine partials
 // a note, the harmonic series unless `additive=NAME` names a table:
 //   partials NAME ratio[:amp[:pan]] ...   (amp 1, pan 0 when left out)
