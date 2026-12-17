@@ -162,6 +162,7 @@ impl Op {
             Number(_) | Vel | Key | Luck | BeatLength | K(_) => 0.0,
             Time | Beat | Since | Progress | Gate | Pitch | Knob(_) => 1.0,
             Sine | Exp2 | Log2 | Tanh => 2.0,
+            Slow(Func::Noise) => 4.0,
             Slow(_) => 15.0,
             Osc(_) => 10.0,
             Filter(_) => 6.0,

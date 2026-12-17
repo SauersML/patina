@@ -1083,13 +1083,42 @@ fn hash01(cell: f64, seed: f64) -> f64 {
 /// with the quintic fade, scaled to reach about -1..1.
 fn gradient_noise(x: f64, seed: f64) -> f64 {
     let i = x.floor();
-    let f = x - i;
-    let g0 = hash01(i, seed) * 2.0 - 1.0;
-    let g1 = hash01(i + 1.0, seed) * 2.0 - 1.0;
+    between(x - i, slopes(i, seed))
+}
+
+/// The noise's slopes at a whole number and at the next one.
+fn slopes(i: f64, seed: f64) -> [f64; 2] {
+    [i, i + 1.0].map(|i| hash01(i, seed) * 2.0 - 1.0)
+}
+
+fn between(f: f64, [g0, g1]: [f64; 2]) -> f64 {
     let fade = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
     let a = g0 * f;
     let b = g1 * (f - 1.0);
     2.0 * (a + (b - a) * fade)
+}
+
+/// `noise(x, seed)` for one x after the other: it draws new slopes only when
+/// x passes a whole number.
+pub(crate) struct NoiseWalk {
+    at: [f64; 2],
+    slopes: [f64; 2],
+}
+
+impl NoiseWalk {
+    pub(crate) fn new() -> Self {
+        NoiseWalk { at: [f64::NAN; 2], slopes: [0.0; 2] }
+    }
+
+    #[inline(always)]
+    pub(crate) fn step(&mut self, x: f64, seed: f64) -> f64 {
+        let i = x.floor();
+        if self.at != [i, seed] {
+            self.at = [i, seed];
+            self.slopes = slopes(i, seed);
+        }
+        between(x - i, self.slopes)
+    }
 }
 
 #[cfg(test)]
@@ -1173,6 +1202,19 @@ mod tests {
         // seq cycles through its list, one entry per unit of its index
         let vals: Vec<f64> = (0..6).map(|i| at("seq(b, 10, 20, 30)", b(i as f64 + 0.5))).collect();
         assert_eq!(vals, vec![10.0, 20.0, 30.0, 10.0, 20.0, 30.0]);
+    }
+
+    #[test]
+    fn a_walk_through_the_noise_is_the_noise_to_the_bit() {
+        let mut walk = NoiseWalk::new();
+        for i in 0..40_000 {
+            // forwards, backwards, over whole numbers, with one seed and another
+            let x = 900.0 * (i as f64 / 7000.0).sin() + (i % 3) as f64 * 1e-3;
+            let seed = (i / 9000) as f64;
+            assert_eq!(walk.step(x, seed).to_bits(), gradient_noise(x, seed).to_bits(), "{x} {seed}");
+        }
+        assert!(walk.step(f64::NAN, 1.0).is_nan());
+        assert_eq!(walk.step(2.5, 1.0), gradient_noise(2.5, 1.0));
     }
 
     #[test]

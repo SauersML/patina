@@ -19,6 +19,7 @@
 use super::code::{Arg, Code, Line, Op, Pass, Run, Wave};
 use super::math::{self, pick, sine};
 use super::Synth;
+use crate::gen::{Func, NoiseWalk};
 use crate::oscillator::PROGRAM_V;
 use crate::physical::{Bend, Gate};
 use crate::rng;
@@ -118,6 +119,13 @@ fn pure(op: Op, out: &mut [f32], a: In, b: In, c: In) {
         Op::Tanh => map(out, a, math::tanh),
         Op::Floor => map(out, a, math::floor),
         Op::Abs => map(out, a, f32::abs),
+        Op::Slow(Func::Noise) => {
+            let mut walk = NoiseWalk::new();
+            for (i, o) in out.iter_mut().enumerate() {
+                let y = walk.step(a.at(i) as f64, b.at(i) as f64);
+                *o = if y.is_finite() { y as f32 } else { 0.0 };
+            }
+        }
         Op::Slow(f) => map2(out, a, b, |a, b| {
             let v = [a as f64, b as f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
             // (none of these can fail: only the chaotic systems do)
