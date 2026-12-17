@@ -678,3 +678,60 @@ fn a_wrong_line_says_what_is_wrong() {
     let err = crate::song::params_from_patch("cutoff 300\n\nmacro x nothing=0..1\n").err().unwrap();
     assert!(err.contains("line 3"), "{err}");
 }
+
+/// What macros cost while they move, and the bits that come of it: every knob on a macro of
+/// the panel and of a track, one after the other, and then ten knobs at once under a chord.
+#[test]
+#[ignore = "a clock"]
+fn what_moving_macros_cost() {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut bits = DefaultHasher::new();
+    let mut knobs = 0;
+    for def in PARAM_DEFS {
+        let (lo, hi) = def.param.accepts();
+        let line = format!("macro m=0.5 wheel {}={lo}..{hi}", def.name);
+        let mut track = Wiring::default();
+        if track.add(&line).is_err() {
+            continue;
+        }
+        knobs += 1;
+        let mut vm = VoiceManager::new(48000.0, 4);
+        vm.set_macros(1, track);
+        vm.set_macros(0, Wiring::of_patch(&line).unwrap_or_default());
+        vm.note_on(50, 0.7);
+        vm.note_on_channel(57, 0.7, 1);
+        for at in [0.0, 1.0, 0.4, 0.5] {
+            Param::Macro1.apply(&mut vm, at);
+            vm.set_channel_param(1, Param::Macro1, at);
+            vm.set_mod_wheel(0.5 * at);
+            for (l, r) in run(&mut vm, 1200) {
+                (l.to_bits(), r.to_bits()).hash(&mut bits);
+            }
+        }
+    }
+    println!("{knobs} knobs one by one: bits {:016x}", bits.finish());
+
+    let patch = "sustain 1\nmacro a detune=0..30 osc2_pitch=-12..12 osc3_pitch=0..7 cutoff=200..6000 resonance=0..0.8\n\
+                 macro b shaper=0..12 pulse_width=0.1..0.5 osc2_level=0..1 osc3_level=0..1 gain=1..0.5\n";
+    for (name, moves) in [("ten knobs that stand", false), ("ten knobs that move", true)] {
+        let (mut took, mut bits) = (Vec::new(), DefaultHasher::new());
+        for _ in 0..5 {
+            let mut vm = VoiceManager::new(48000.0, 8);
+            crate::patch::load(&mut vm, patch).unwrap();
+            (0..8).for_each(|i| vm.note_on(40 + 5 * i, 0.7));
+            let start = std::time::Instant::now();
+            for block in 0..400 {
+                let at = if moves { (block % 40) as f32 / 40.0 } else { 0.0 };
+                Param::Macro1.apply(&mut vm, at);
+                Param::Macro2.apply(&mut vm, 1.0 - at);
+                for _ in 0..240 {
+                    let (l, r) = vm.render_next();
+                    (l.to_bits(), r.to_bits()).hash(&mut bits);
+                }
+            }
+            took.push(start.elapsed().as_secs_f64() * 1e3 / 2.0);
+        }
+        took.sort_by(f64::total_cmp);
+        println!("{name}: {:.1} ms for a second of sound ({:.1} to {:.1}), bits {:016x}", took[2], took[0], took[4], bits.finish());
+    }
+}
