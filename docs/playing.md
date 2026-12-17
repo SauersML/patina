@@ -3,6 +3,7 @@
 ## The window
 
 - **Keys**: the row Z to M is the lower keyboard (its sharps on S D G H J), the row Q to ] the upper one, an octave up (sharps on 2 3 5 6 7 9 0 =). The arrow keys shift the octave. The mouse plays the keys on the screen.
+- **Space holds**: strike a note, and it sounds until the next Space, so that one hand can play and turn the knobs. The bar under the keys does the same with the mouse, and a MIDI keyboard's pedal moves it too. (With the Tuner open, Space plays the song.)
 - **Drums**: `,` kick, `.` snare, `/` clap, `K` closed hat, `L` open hat, `;` rim, `'` a soft snare; Shift for an accent. Or click the pads: where you click is how hard. "Keys play" on the Drums page puts them on the piano's keys ([more](#drums-on-the-keys)).
 - **With a song that plays at once** (`--play`) the window opens on the settings that `--render` starts from too, and no sound at the top is chosen. One you choose there brings its own volume and room, and the song gets those as well. A double-click on a knob takes it back to where the song starts with it.
 - **Macros**: a sound that has [macros](synth.md#macros), like Growler, has a page "Play" for them. Beside each knob you see what it moves and how far. Drag across that picture to turn it.

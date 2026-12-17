@@ -56,8 +56,13 @@ const KEY_HINT: Color32 = Color32::from_rgb(0x4f, 0x47, 0x37);
 /// How long the white keys are. In a window lower than 700 points they get
 /// shorter first, so that the page above them keeps its size.
 fn key_height(window: f32) -> f32 {
-    (94.0 - (700.0 - window).max(0.0)).max(62.0)
+    (84.0 - (700.0 - window).max(0.0)).max(52.0)
 }
+
+/// The pedal lies under the keys, as the space bar does under the letters: how
+/// high it is, and how far below them.
+const PEDAL: f32 = 13.0;
+const PEDAL_GAP: f32 = 4.0;
 
 const OCTAVES: usize = 3;
 const WHITE_KEY_INDICES: [usize; 7] = [0, 2, 4, 5, 7, 9, 11];
@@ -106,6 +111,8 @@ struct DisplaySnapshot {
     comp_gr: f32,
     /// The channel whose sound the next key plays.
     keys: u16,
+    /// The player's sustain pedal is down.
+    pedal: bool,
 }
 
 impl DisplaySnapshot {
@@ -119,6 +126,7 @@ impl DisplaySnapshot {
             drums: [0.0; crate::drums::DrumVoice::COUNT],
             comp_gr: 0.0,
             keys: 0,
+            pedal: false,
         }
     }
 
@@ -129,6 +137,7 @@ impl DisplaySnapshot {
         self.drums = vm.drum_activity();
         self.comp_gr = vm.comp_gain_reduction_db();
         self.keys = vm.keys_channel();
+        self.pedal = vm.wheels().pedal;
         let (a, b) = vm.scope.as_slices();
         self.scope[..a.len()].copy_from_slice(a);
         self.scope[a.len()..a.len() + b.len()].copy_from_slice(b);
@@ -826,12 +835,12 @@ impl SynthUI {
         };
         let long = key_height(ctx.screen_rect().height());
         egui::TopBottomPanel::bottom("keyboard")
-            .exact_height(keys + long + 19.0) // with the margins below
+            .exact_height(keys + long + PEDAL_GAP + PEDAL + 17.0) // with the margins below
             .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                 left: 20,
                 right: 20,
                 top: 9,
-                bottom: 10,
+                bottom: 8,
             }))
             .show(ctx, |ui| {
                 // Graphite shelf under the keys, painted after layout with
@@ -1090,7 +1099,7 @@ impl SynthUI {
         let black_key_height = white_key_height * 0.6;
 
         let (full_rect, response) = ui.allocate_exact_size(
-            Vec2::new(available_width, white_key_height),
+            Vec2::new(available_width, white_key_height + PEDAL_GAP + PEDAL),
             egui::Sense::click_and_drag(),
         );
         // The piano is pointer-only: surrendering focus kills egui's focus
@@ -1099,6 +1108,10 @@ impl SynthUI {
         let rect = Rect::from_min_size(full_rect.min, Vec2::new(piano_width, white_key_height));
         let pads_rect =
             Rect::from_min_max(pos2(rect.right() + gap, full_rect.top()), full_rect.max);
+        let pedal_rect = Rect::from_min_max(
+            pos2(rect.left(), full_rect.bottom() - PEDAL),
+            pos2(rect.right(), full_rect.bottom()),
+        );
         self.handle_mouse_input(ui, rect, &response);
         self.draw_drum_pads(ui, pads_rect, &response);
 
@@ -1118,8 +1131,10 @@ impl SynthUI {
             ui.output_mut(|o| o.cursor_icon = CursorIcon::PointingHand);
         }
 
+        let bed = rect.union(pedal_rect).expand(3.0);
+        ui.painter().rect_filled(bed, CornerRadius::same(6), INSET);
+        self.draw_pedal(ui, pedal_rect);
         let painter = ui.painter();
-        painter.rect_filled(rect.expand(3.0), CornerRadius::same(6), INSET);
 
         // White keys
         for visual_octave in 0..OCTAVES {
@@ -1267,6 +1282,40 @@ impl SynthUI {
                 }
             }
         }
+    }
+
+    /// The player's sustain pedal, the same that a MIDI keyboard moves. Here it stays down
+    /// until it is struck again: one hand is enough to strike a note and turn the knobs
+    /// while it sounds.
+    fn draw_pedal(&mut self, ui: &egui::Ui, rect: Rect) {
+        let hand = ui.interact(rect, ui.id().with("pedal"), Sense::click_and_drag());
+        hand.surrender_focus();
+        // (as it goes down, like a key: a slow hand is no click)
+        let struck = hand.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
+        // (with the Tuner open, Space plays the song)
+        let space = !self.tuner_open;
+        if struck || space && roll::space_struck(ui, egui::Modifiers::NONE) {
+            let mut vm = self.voice_manager.lock();
+            let down = !vm.wheels().pedal;
+            vm.set_sustain_pedal(down);
+            self.display.pedal = down;
+        }
+        let down = self.display.pedal;
+        let color = match (down, hand.hovered()) {
+            (true, _) => TOUCH,
+            (false, true) => TOUCH_DEEP.gamma_multiply(0.5),
+            (false, false) => EBONY,
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(3), color);
+        let words = match (space, down) {
+            (true, false) => "Space holds",
+            (true, true) => "Space lets go",
+            (false, false) => "Hold",
+            (false, true) => "Let go",
+        };
+        let ink = if down { TOUCH_INK } else { WELL_TXT };
+        let font = FontId::proportional(11.0);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, words, font, ink);
     }
 
     /// The 909 pad grid beside the piano: seven strike pads mirroring the
@@ -1421,8 +1470,9 @@ impl SynthUI {
     }
 
     fn get_note_from_pointer(&self, pos: egui::Pos2, rect: Rect) -> Option<u8> {
-        // The pointer may be over the pad grid to the right of the piano
-        if pos.x >= rect.right() || pos.y < rect.top() {
+        // The pointer may be over the pad grid to the right of the piano, or
+        // over the pedal under it
+        if pos.x >= rect.right() || !(rect.top()..=rect.bottom()).contains(&pos.y) {
             return None;
         }
         let rel_pos = pos - rect.min;
@@ -2067,10 +2117,68 @@ mod tests {
         };
         hand.frame(vec![down(egui::Key::Space)]);
         assert!(hand.ui.pressed_keys.is_empty(), "Space plays a note");
+        assert!(!hand.ui.voice_manager.lock().wheels().pedal, "Space holds the notes too");
         // (a page without a line to the song says why it stays as it is)
         assert!(hand.find("Space can't play the song together with --osc.").is_some());
         hand.frame(vec![down(egui::Key::Q)]);
         assert!(hand.ui.pressed_keys.contains_key(&egui::Key::Q), "Q plays none");
+    }
+
+    /// With one hand: strike a key, turn a knob while it sounds, and let it go.
+    #[test]
+    fn space_holds_what_is_struck_until_space_again() {
+        let mut hand = Hand::new();
+        let tap = |hand: &mut Hand, key| {
+            for pressed in [true, false] {
+                let modifiers = egui::Modifiers::NONE;
+                hand.frame(vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+            }
+        };
+        let sounding = |hand: &Hand| {
+            let notes = hand.ui.voice_manager.lock().held_note_states();
+            notes.iter().filter(|on| **on).count()
+        };
+        tap(&mut hand, Key::Q);
+        assert_eq!(sounding(&hand), 0, "a key let go goes on");
+        tap(&mut hand, Key::Space);
+        tap(&mut hand, Key::Q);
+        tap(&mut hand, Key::E);
+        assert_eq!(sounding(&hand), 2);
+        // Another page, another sound and a turned knob change nothing about that
+        hand.click_on("Effects");
+        let (name, text) = crate::patch::FACTORY[2];
+        hand.ui.select_patch(name, text);
+        Param::Cutoff.apply(&mut hand.ui.voice_manager.lock(), 432.0);
+        hand.frame(vec![]);
+        assert_eq!(sounding(&hand), 2);
+        tap(&mut hand, Key::Space);
+        assert_eq!(sounding(&hand), 0);
+
+        // The same with the mouse alone
+        hand.click_on("Space holds");
+        assert_eq!(sounding(&hand), 0, "the pedal strikes a key");
+        hand.click_on("C3");
+        assert_eq!(sounding(&hand), 1);
+        hand.click_on("Space lets go");
+        assert_eq!(sounding(&hand), 0);
+        assert!(hand.find("Space holds").is_some());
+
+        // Space while the mouse is still on a key: it stays as well
+        let pos = hand.find("C3").unwrap();
+        let button = |pressed| {
+            let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+            egui::Event::PointerButton { pos, button, pressed, modifiers }
+        };
+        hand.frame(vec![egui::Event::PointerMoved(pos)]);
+        hand.frame(vec![button(true)]);
+        tap(&mut hand, Key::Space);
+        hand.frame(vec![button(false)]);
+        assert_eq!(sounding(&hand), 1);
+
+        // A MIDI keyboard has the same pedal
+        hand.ui.voice_manager.lock().set_sustain_pedal(false);
+        assert!(hand.find("Space holds").is_some());
+        assert_eq!(sounding(&hand), 0);
     }
 
     #[test]

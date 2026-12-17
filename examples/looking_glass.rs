@@ -212,6 +212,8 @@ struct Scene {
     /// Opened with `--keys`, on a computer without MIDI.
     keys: &'static str,
     click: Option<egui::Pos2>,
+    /// Space, and then a chord that is struck and let go.
+    held: bool,
 }
 
 const OPENING: Scene = Scene {
@@ -225,6 +227,7 @@ const OPENING: Scene = Scene {
     song: "",
     keys: "",
     click: None,
+    held: false,
 };
 
 fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
@@ -262,7 +265,10 @@ fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
         }
     }
     let frames = if playing || player.is_some() { 46 } else { 90 };
+    let chord = [egui::Key::Space, egui::Key::Q, egui::Key::E, egui::Key::T];
+    let tap = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
     let click = |frame| match (scene.click, frame) {
+        (None, 40..=47) if scene.held => vec![tap(chord[(frame - 40) / 2], frame % 2 == 0)],
         (Some(pos), 40) => vec![egui::Event::PointerMoved(pos)],
         (Some(pos), 42 | 44) => vec![egui::Event::PointerButton {
             pos,
@@ -662,6 +668,11 @@ fn main() {
             name: "app-sky",
             sky: true,
             ..playing
+        },
+        Scene {
+            name: "app-held",
+            held: true,
+            ..OPENING
         },
         Scene {
             name: "app-menu",
