@@ -37,11 +37,13 @@
 
 mod lines;
 mod page;
+mod past;
 mod words;
 
 use crate::hand::Splice;
 use page::{Edit, Fate, Old, Page, Piece, What, Why};
-use std::collections::{BTreeMap, VecDeque};
+use past::Past;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 
@@ -52,8 +54,6 @@ pub const LONGEST_LINE: usize = 1 << 23;
 /// So many bytes of edits, and so many edits, and then no more.
 const MOST_BYTES: usize = 1 << 26;
 const MOST_EDITS: usize = 50_000;
-/// So many bytes of earlier texts are kept, to compare a file with.
-const PAST: usize = 1 << 24;
 /// An edit that comes late takes its place among the last so many without
 /// all the others being gone through again.
 const LATELY: usize = 32;
@@ -142,12 +142,11 @@ pub struct Song {
     /// The same some edits ago.
     early: (usize, Page),
     text: String,
-    /// The latest texts, each with the number of edits it knew.
-    past: VecDeque<(usize, String)>,
     /// What the file says.
     file: String,
-    /// The version in which the file was last changed from outside.
-    read: usize,
+    /// What it was last changed to from outside, and what I have written there
+    /// since.
+    past: Past,
     links: BTreeMap<usize, Link>,
     linked: usize,
     /// Own edits that `undo` has said others changed.
@@ -180,6 +179,7 @@ impl Song {
         song.begin(text)?;
         song.settle();
         song.file = text.to_string();
+        song.written();
         Ok(song)
     }
 
@@ -195,9 +195,8 @@ impl Song {
             page: (0, Page::default()),
             early: (0, Page::default()),
             text: String::new(),
-            past: VecDeque::new(),
             file: String::new(),
-            read: 0,
+            past: Past::default(),
             links: BTreeMap::new(),
             linked: 0,
             passed: Vec::new(),
@@ -235,11 +234,16 @@ impl Song {
         if version == 0 || version > self.version() {
             return Err(Refused::NotThere);
         }
+        self.edit_in(version, &[], splices)
+    }
+
+    /// The same, by somebody who also knew these later edits.
+    fn edit_in(&mut self, version: usize, also: &[usize], splices: &[Splice]) -> Result<Option<usize>, Refused> {
         let then;
         let page = if version == self.version() {
             &self.page.1
         } else {
-            then = self.page_in(version);
+            then = self.page_in(version, also);
             &then
         };
         let text = page.text(&self.edits);
@@ -350,14 +354,22 @@ impl Song {
             return None;
         }
         self.file = self.text.clone();
+        self.written();
         Some(&self.text)
     }
 
-    /// The file, as it was found on disk. What an editor or git has changed
-    /// in it becomes an edit. It is compared with the closest text since the
-    /// file was last changed that way: an older copy doesn't take back what
-    /// others have done meanwhile, and saved again as it was it changes
-    /// nothing (None, though `save` then has something to write).
+    /// The file says what the song says now, or is about to.
+    fn written(&mut self) {
+        self.past.add((self.version(), Vec::new()), &self.text);
+    }
+
+    /// The file, as it was found on disk, and not half written. What an editor,
+    /// a script or git has changed in it becomes an edit. It is compared with
+    /// the closest text that was in the file since it was last changed that
+    /// way, and with what it was changed to: an older copy doesn't take back
+    /// what others have done meanwhile, and saved again as it was it changes
+    /// nothing (None, though `save` then has something to write). Another song
+    /// altogether replaces what is there now.
     pub fn outside(&mut self, file: &str) -> Result<Option<usize>, Refused> {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
@@ -365,14 +377,15 @@ impl Song {
         if file.len() > LONGEST_SONG {
             return Err(Refused::TooLong);
         }
-        let recent = self.past.iter().rev().filter(|(v, _)| *v >= self.read);
-        let differs = |text: &str| words::differences(text, file).iter().map(words::size).sum::<usize>();
-        let closest = recent.min_by_key(|(_, text)| differs(text)).or(self.past.back());
-        let (version, text) = closest.ok_or(Refused::NoSong)?.clone();
-        let made = self.edit(version, &[Splice { at: 0, old: text, new: file.to_string() }])?;
+        let now = || ((self.version(), Vec::new()), self.text.clone());
+        let ((version, mut also), old) = self.past.closest(file).unwrap_or_else(now);
+        let made = self.edit_in(version, &also, &[Splice { at: 0, old, new: file.to_string() }])?;
         self.file = file.to_string();
-        if made.is_some() {
-            self.read = self.past.back().map_or(0, |(v, _)| *v);
+        if let Some(made) = made {
+            also.push(made);
+            self.past = Past::default();
+            self.past.add((version, also), file);
+            self.written();
         }
         Ok(made)
     }
@@ -465,6 +478,11 @@ impl Song {
 
     /// One line from them, or many. If one is refused the link is gone with
     /// it, and what they said before that stays.
+    ///
+    /// Who was away for long has a lot to hear, and the later in a song, the
+    /// longer a line takes. After 10000 edits ten lines take 9 ms in a small
+    /// song and 22 ms in the longest, a hundred 20 and 45 ms, and all of them
+    /// at once 1 to 2 s. So a window gives it about ten lines per picture.
     pub fn hear(&mut self, link: usize, lines: &str) -> Result<(), Refused> {
         let heard = lines.lines().try_for_each(|line| self.take(link, line));
         if heard.is_err() {
@@ -553,20 +571,18 @@ impl Song {
             self.early.0 = all - LATELY;
         }
         self.text = self.page.1.text(&self.edits);
-        if self.past.back().map_or(true, |(_, text)| *text != self.text) {
-            self.past.push_back((self.version(), self.text.clone()));
-        }
-        let mut size: usize = self.past.iter().map(|(_, text)| text.len()).sum();
-        while size > PAST && self.past.len() > 1 {
-            size -= self.past.pop_front().map_or(0, |(_, text)| text.len());
-        }
     }
 
-    /// The page as it was when I knew only so many edits. Those I had not
-    /// sent yet came last then, and their counts say the same now.
-    fn page_in(&self, version: usize) -> Page {
-        let mut page = Page::default();
-        self.order.iter().filter(|i| **i < version).for_each(|i| page.apply(*i, &self.edits));
+    /// The page as it was when I knew only the first so many edits, and these.
+    /// Those I had not sent yet came last then, and their counts say the same
+    /// now.
+    fn page_in(&self, version: usize, also: &[usize]) -> Page {
+        let knew = |i: &&usize| **i < version || also.binary_search(i).is_ok();
+        // If it's not long ago, most of that page is there
+        let (done, early) = &self.early;
+        let all = self.order[..*done].iter().all(|i| knew(&i));
+        let (done, mut page) = if all { (*done, early.clone()) } else { (0, Page::default()) };
+        self.order[done..].iter().filter(knew).for_each(|i| page.apply(*i, &self.edits));
         page
     }
 }
