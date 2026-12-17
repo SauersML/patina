@@ -1,0 +1,41 @@
+# Lab only, not for main. Is a song left beside the next one, on a disk that can swap two files?
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song-*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  COMMIT: 08d176b0899e57ac60a1288e7af107869d49f022
+jobs:
+  beside:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - run: cargo test --no-run --features editor --lib
+      - name: With the change, five times
+        run: |
+          for i in 1 2 3 4 5; do
+            cargo test --features editor --lib a_song_is_left_beside 2>&1 | grep -E "^test |panicked|took|assertion"
+            [ ${PIPESTATUS[0]} = 0 ]
+          done
+      - name: Without it, has to be red
+        run: |
+          git checkout -q HEAD~1 -- src/ui.rs
+          cargo test --features editor --lib a_song_is_left_beside > out.txt 2>&1 && r=green || r=red
+          grep -E "^error|^test |panicked|took|assertion" out.txt
+          echo "without the change: $r"
+          grep -q "it took" out.txt
