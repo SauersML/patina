@@ -17,6 +17,8 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
+      # (the script as it is when a machine is there, not when this was pushed)
+      - run: git fetch -q origin lab/rack-ranger-script && git checkout -q FETCH_HEAD -- lab && git log -1 --format=%h FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
       - name: A screen, a sound output, a hand
         run: bash lab/linux.sh setup

@@ -90,9 +90,10 @@ def line_in_picture(film, t, x0, speed, at, fps, top, wide):
 
 def attack(sound, t):
     """When a sound begins near t: where its bright part rises most above the ten milliseconds before."""
-    begin = t - 0.13
+    # (a sixteenth is 134 ms: the tick before the note must not be taken for it)
+    begin = t - 0.09
     a = int(begin * RATE)
-    part = np.diff(sound[max(a, 0): max(a, 0) + int(0.26 * RATE)], 2)
+    part = np.diff(sound[max(a, 0): max(a, 0) + int(0.22 * RATE)], 2)
     n = len(part) // HOP
     if a < 0 or n < 200:
         return None

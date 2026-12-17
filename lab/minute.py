@@ -233,12 +233,12 @@ def notes_in(notes):
 
 
 def answered(before, now, beat):
-    """Is the note on this beat another one than before, or gone? (A change elsewhere in the line isn't the answer, nor is a remark; what
-    can't be read counts as one.)"""
+    """Is the note on this beat at another height than before, or gone? (A change elsewhere in the line isn't the answer, nor is a remark, nor the same
+    note a little longer; what can't be read counts as one.)"""
     a, b = notes_in(before), notes_in(now)
     if a is None or b is None:
         return before != now
-    return [n for n in a if n[0] == beat] != [n for n in b if n[0] == beat]
+    return [key for at, key, _ in a if at == beat] != [key for at, key, _ in b if at == beat]
 
 
 def key_in(notes, beat):
@@ -260,11 +260,14 @@ def bar_8_is_empty(eyes):
 
 
 def aside():
-    """The hand gets out of the picture's way, and not onto somebody's note."""
+    """The hand gets out of the picture's way, and not onto somebody's note, nor onto the upper edge of a track, where the pointer is an arrow: between
+    two drums there is nothing."""
     x, zoom = 0.72 * s.w, s.eyes.layout["zoom"]
     notes = [[zoom * v for v in n[3:7]] for band in s.eyes.layout["bands"] for n in band["notes"]]
     free = lambda y: not any(a - 30 < x < c + 30 and b - 30 < y < d + 30 for a, b, c, d in notes)
-    hand.go(s.x + x, s.y + s.h * next((part for part in (0.96, 0.8, 0.77, 0.83, 0.74, 0.05) if free(part * s.h)), 0.96))
+    drums = sorted(zoom * band["y"] for band in s.eyes.layout["bands"] if band["drums"])
+    between = [(a + b) / 2 / s.h for a, b in zip(drums, drums[1:]) if b < s.h]
+    hand.go(s.x + x, s.y + s.h * next((part for part in (*between[:1], 0.96, 0.8, 0.77, 0.83, 0.74, 0.05) if free(part * s.h)), 0.96))
 
 
 def did(what):
@@ -493,7 +496,7 @@ def wish_higher(note):
     s.wish(beat + 0.5, words, "floor", 2.2)
     did("a wish at the floor's note on beat %s: %s" % (beat, words))
     s.mark("a wish at the note", still=True)
-    now = bass_note(beat)
+    now = bass_note(beat) if still_wished() else now
     return beat, now[2] if now else key
 
 
@@ -505,10 +508,14 @@ def one_note(note):
         missing.append("the bass note on beat %s, before the hand could take it" % beat)
         return
     key = now[0][2]
-    if not still_wished() if WISHES else key != was:
+    stands = WISHES and still_wished()
+    if key != was and not stands:
         # (that is an answer too, but nobody was in anybody's way)
         missing.append("both at the same note: the answer was there before the hand took it")
         return only_one_step_back()
+    if WISHES and not stands:
+        # (the other one has written its whole line anew, and the wish went with it)
+        print("         the wish is gone, but the note is as high as before: the hand takes it all the same", flush=True)
     # (a wider view than for writing: the hand may have to hold the note for a while, and so the line is in the picture most of the time)
     s.look("floor", key, beats=22, first=min(beat - 9, 9.5), quiet=8)
     now = bass_note(beat)
@@ -533,12 +540,12 @@ def one_note(note):
     held = [before]
 
     def answer(_):
-        """The answer; what else is written anew in the bass while the wish still stands isn't one, but from then on that is the bass."""
+        """The answer: the note is at another height. What else is written anew in the bass isn't one, but from then on that is the bass."""
         now = floor()
-        if answered(before, now, beat) or WISHES and not still_wished():
+        if answered(before, now, beat):
             return True
         if now != held[0]:
-            print("         the bass is another one while the hand holds the note, and the wish still stands", flush=True)
+            print("         the bass is another one while the hand holds the note, but the note is as high as before", flush=True)
             held[0] = now
         return False
     if s.eyes.until(answer, HOLDS, "the other one's change to the bass"):
