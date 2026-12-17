@@ -1,0 +1,93 @@
+name: editors
+
+# Does a save arrive if Patina has put a new file in the song's place while an editor had
+# it open? Real editors, driven by their keys (scripts/editors/try.py), with this branch's
+# Patina and with OTHER. A push starts it: to lab/editors on Linux, to lab/editors-desk on a
+# Mac and on Windows.
+on:
+  push:
+    branches: [lab/editors, lab/editors-desk]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  try:
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(github.ref_name == 'lab/editors'
+          && '[{"system":"Linux","os":"ubuntu-24.04","editors":"vim nano emacs code"}]'
+          || '[{"system":"Mac","os":"macos-15","editors":"textedit code"},
+          {"system":"Windows","os":"windows-latest","editors":"notepad code"}]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      CODE_CACHE: ${{ github.workspace }}/../code-cache
+      PYTHONUTF8: "1"
+      END: ${{ startsWith(matrix.os, 'windows') && '.exe' || '' }}
+      OTHER: 6a08a97908b1843ee594ca2f319b97aacb11a2f8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The editors, and what is needed to watch them (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            libasound2-dev vim nano emacs-nox tmux strace inotify-tools xvfb
+      - name: What is needed to watch them (Windows)
+        if: runner.os == 'Windows'
+        run: python -m pip install -q pywinauto watchdog psutil
+      - name: VS Code's keys
+        working-directory: scripts/editors
+        run: npm install --no-save --no-package-lock --no-audit --no-fund playwright-core @vscode/test-electron
+      - name: Build this branch's Patina
+        run: |
+          mkdir -p out built
+          cargo build --bin patina
+          cp "target/debug/patina$END" built/
+      - name: Build the other one
+        continue-on-error: true
+        run: |
+          git fetch -q --depth 1 origin $OTHER
+          git worktree add -q ../other $OTHER
+          mkdir -p built/other
+          CARGO_TARGET_DIR=$PWD/target cargo build --bin patina --manifest-path ../other/Cargo.toml
+          cp "target/debug/patina$END" built/other/
+      - name: Try them
+        env:
+          EDITORS: ${{ matrix.editors }}
+        run: |
+          python=python3; if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          versions=base=built/patina$END
+          if [ -e built/other/patina$END ]; then versions=$versions,${OTHER:0:8}=built/other/patina$END; fi
+          echo "versions: $versions"
+          if [ "$RUNNER_OS" != Linux ]; then
+            # (these need the window in front for themselves)
+            exec $python -u scripts/editors/try.py $versions out $EDITORS
+          fi
+          bad=0; all=
+          for e in $EDITORS; do
+            before=; if [ $e = code ]; then before="xvfb-run -a"; fi
+            $before $python -u scripts/editors/try.py $versions out $e > out/$e.log 2>&1 &
+            all="$all $!"
+          done
+          for one in $all; do wait $one || bad=1; done
+          for e in $EDITORS; do echo "==== $e"; cat out/$e.log; done
+          exit $bad
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: editors-${{ matrix.system }}
+          path: out
