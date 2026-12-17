@@ -327,6 +327,9 @@ struct Strike {
 /// the others they could, and for each key the channel it was last pressed on.
 pub(crate) struct Hands {
     channel: u16,
+    /// What sounds when they play the panel: a block's place (stand.rs), or 0
+    /// for its own sound.
+    pub panel: u16,
     offers: Vec<Offer>,
     keys: [(u16, Key); 256],
     strikes: [Strike; 256],
@@ -337,7 +340,7 @@ pub(crate) struct Hands {
 impl Default for Hands {
     fn default() -> Self {
         let (keys, strikes) = ([(0, Key::Up); 256], [Strike::default(); 256]);
-        Self { channel: 0, offers: Vec::new(), keys, strikes, song_sings: false }
+        Self { channel: 0, panel: 0, offers: Vec::new(), keys, strikes, song_sings: false }
     }
 }
 
@@ -357,13 +360,13 @@ impl Hands {
 
     /// Whether `channel` is the keyboard's: the panel's, or one on offer.
     pub fn own(&self, channel: u16) -> bool {
-        channel == 0 || self.offers.iter().any(|o| o.channel == channel)
+        channel == 0 || crate::stand::place(channel).is_some() || self.offers.iter().any(|o| o.channel == channel)
     }
 
     /// The next keys play `channel`, if it is the keyboard's. The keys that
     /// are down stay where they are.
     pub fn play_on(&mut self, channel: u16) {
-        if self.own(channel) {
+        if self.own(channel) && crate::stand::place(channel).is_none() {
             self.channel = channel;
         }
     }
@@ -372,10 +375,11 @@ impl Hands {
     /// played before.
     pub fn press(&mut self, note: u8, velocity: f32, now: u64) -> (u16, u16) {
         self.strikes[note as usize] = Strike { velocity, at: now, on_pedal: false };
+        let channel = if self.channel == 0 { self.panel } else { self.channel };
         let key = &mut self.keys[note as usize];
         let before = key.0;
-        *key = (self.channel, Key::Down);
-        (self.channel, before)
+        *key = (channel, Key::Down);
+        (channel, before)
     }
 
     /// `note` goes up, onto the pedal if that is `down` and `waits` says its
@@ -415,6 +419,19 @@ impl Hands {
         let (channel, key) = self.keys[note as usize];
         let Strike { velocity, at, on_pedal } = self.strikes[note as usize];
         (key == Key::Down || on_pedal).then(|| HeldKey { note, channel, velocity, age: now - at, on_pedal })
+    }
+
+    /// Take over the keys that play a block from the hands on another engine, with
+    /// the blocks (`Stand::take_over`). It is sample `now` here and `theirs` there.
+    pub fn take_over(&mut self, other: &Hands, now: u64, theirs: u64) {
+        self.panel = other.panel;
+        for note in 0..self.keys.len() {
+            if crate::stand::place(other.keys[note].0).is_some() {
+                self.keys[note] = other.keys[note];
+                let strike = other.strikes[note];
+                self.strikes[note] = Strike { at: now.saturating_sub(theirs - strike.at), ..strike };
+            }
+        }
     }
 
     /// No key is down any more.
