@@ -1940,6 +1940,69 @@ mod tests {
     }
 
     #[test]
+    fn a_shorter_pause_loses_silence_and_no_consonant() {
+        // a note with an "s" right after it, 480 ms of pause in all, and a "t"
+        // 60 ms before the next note
+        let rate = 24000.0;
+        let len = |secs: f64| (secs * rate as f64).round() as usize;
+        let mut rng = crate::rng::Rng::new(3);
+        let mut pause = vec![0.0f32; len(0.48)];
+        for (a, b) in [(0.02, 0.09), (0.42, 0.45)] {
+            pause[len(a)..len(b)].iter_mut().for_each(|x| *x = 0.1 * rng.bipolar());
+        }
+        let mut x = sing(&|_| 6000.0, 0.5, rate);
+        x.extend(pause);
+        x.extend(sing(&|_| 6000.0, 0.6, rate));
+        let an = analyze(&x, rate as u32);
+        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
+        // so much of it is left, one note or the other moved
+        let lefts = [0.05, 0.08, 0.12, 0.14, 0.24];
+        for (left, note) in lefts.iter().flat_map(|&left| [(left, 1), (left, 2)]) {
+            let later = if note == 1 { 0.48 - left } else { left - 0.48 };
+            let edit = format!("{} shift={:.2}", note, later / 0.5);
+            let mut req = Request::default();
+            req.read_line(&edit).unwrap();
+            let (plans, warnings) = plan(&an, &req, &|_| 0.5);
+            assert!(warnings.is_empty(), "{:?}", warnings);
+            let y = correct(&x, &x, &an, &plans).left;
+            let same = |out: f64, take: f64, long: f64| {
+                let (y, x) = (&y[len(out)..][..len(long)], &x[len(take)..][..len(long)]);
+                let loud = |v: &[f32]| v.iter().filter(|v| v.abs() > 0.02).count() as f64 / rate as f64;
+                let far = x.iter().zip(y).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+                assert!(far < 2e-3, "{}: {:.1} ms of noise became {:.1}", edit, 1000.0 * loud(x), 1000.0 * loud(y));
+            };
+            let end = 0.065f64.min(left - 0.015);
+            same(0.98 - end + plans[1].out_start - an.notes[1].start, 0.98 - end, end - 0.02);
+            if left > 0.2 {
+                same(0.515 + plans[0].out_end - an.notes[0].end, 0.515, 0.08);
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_pause_that_gets_longer_keeps_its_consonant() {
+        // 100 ms between two notes, a "t" 35 ms before the second
+        let rate = 24000.0;
+        let len = |secs: f64| (secs * rate as f64).round() as usize;
+        let mut rng = crate::rng::Rng::new(3);
+        let mut x = sing(&|_| 6000.0, 0.5, rate);
+        x.extend(vec![0.0f32; len(0.1)]);
+        x[len(0.565)..len(0.585)].iter_mut().for_each(|x| *x = 0.1 * rng.bipolar());
+        x.extend(sing(&|_| 6000.0, 0.6, rate));
+        let an = analyze(&x, rate as u32);
+        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
+        for edit in ["1 shift=-0.4", "2 shift=0.4"] {
+            let mut req = Request::default();
+            req.read_line(edit).unwrap();
+            let (plans, _) = plan(&an, &req, &|_| 0.5);
+            let c = correct(&x, &x, &an, &plans);
+            let from = len(0.56 + plans[1].out_start - an.notes[1].start) + c.lead;
+            let far = x[len(0.56)..len(0.59)].iter().zip(&c.left[from..]).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+            assert!(far < 2e-3, "{}: {} apart", edit, far);
+        }
+    }
+
+    #[test]
     fn a_note_moved_on_to_the_next_makes_room_for_it() {
         // two notes with a 60 ms consonant between them, written closer
         let mut an = analyze(&close_pair(24000.0), 24000);
