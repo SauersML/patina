@@ -273,3 +273,27 @@ fn a_line_taken_out_just_before_a_kill_stands_again() {
     all_there(&next, &["# crow\n", "# wren\n", "# more\n"]);
     assert_eq!(next.lacks(&saved), [("wren.aaaaa".to_string(), "# wren".to_string())]);
 }
+
+#[test]
+fn how_long_it_takes() {
+    let long: String = (0..2000).map(|n| format!("C4:1 D4 E4 F4 # {n} la la\n")).collect();
+    let mut three = Three::new(&(SONG.to_string() + &long));
+    for n in 0..400 {
+        let who = n % 3;
+        says(&mut three.songs[who], &format!("# {} la la\n", n * 4), &format!("# new {n}\n"));
+        three.meet(&EVERYBODY);
+    }
+    let saved = with(three.songs[CROW].text(), "# one\n", "# more\n");
+    for n in 0..6 {
+        says(&mut three.songs[1 + n % 2], "# two\n", &format!("# late {n}\n"));
+    }
+    let mut next = three.next("crow.bbbbb");
+    next.save().unwrap();
+    let since = std::time::Instant::now();
+    let stood = next.read_by("crow", &saved);
+    println!("read_by: {:?}, found: {}", since.elapsed(), stood.is_some());
+    let since = std::time::Instant::now();
+    next.outside_left(&saved, stood.unwrap()).unwrap();
+    println!("outside_left: {:?}", since.elapsed());
+    all_there(&next, &["# more\n", "# late 0\n", "# late 5\n"]);
+}
