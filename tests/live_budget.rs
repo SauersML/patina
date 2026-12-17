@@ -69,10 +69,10 @@ static ALLOCATOR: CountedAllocator = CountedAllocator;
 
 #[test]
 fn live_playback_never_allocates() {
-    for rate in [48_000.0, 96_000.0] {
+    for (rate, voices) in [(48_000.0, 10), (96_000.0, 10), (48_000.0, 20)] {
         let bytes_before = LIVE_BYTES.get();
         let start = Instant::now();
-        let mut vm = VoiceManager::new(rate, 10);
+        let mut vm = VoiceManager::new(rate, voices);
         let startup = start.elapsed();
         let engine_bytes = LIVE_BYTES.get() - bytes_before;
         let allocations_before = ALLOCATIONS.get();
@@ -128,7 +128,7 @@ fn live_playback_never_allocates() {
         assert_eq!(allocations, 0, "live playback allocated");
         assert_eq!(growth, 0, "live playback grew the heap");
         println!(
-            "{rate:.0} Hz / 10 voices: startup {:.2} ms, engine heap {engine_bytes} bytes, \
+            "{rate:.0} Hz / {voices} voices: startup {:.2} ms, engine heap {engine_bytes} bytes, \
              playback allocations {allocations}, heap growth {growth} bytes, \
              audio fingerprint {fingerprint:016x}",
             startup.as_secs_f64() * 1000.0

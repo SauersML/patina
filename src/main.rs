@@ -80,8 +80,14 @@ struct SynthApp {
 /// player belongs to one engine.)
 type Deck = (song::Player, Option<patina::watch::Relay>);
 
-/// Voices a live engine has.
-const VOICES: usize = 10;
+/// Voices a live engine has, for a song and the hands that play along. A bounce has 64,
+/// and a held note that is cut for want of one is missed. With 32 the sound came late
+/// more often than with ten on an M1, in blocks of 64 frames; with 20 it didn't.
+const VOICES: usize = 20;
+
+/// With `--osc` there are ten: each voice that another program plays has a channel of its
+/// own, and osc.rs has sixteen of those, which must be more than there are voices.
+const VOICES_WITH_OSC: usize = 10;
 
 /// What the command line asks to be played.
 struct Order {
@@ -103,7 +109,7 @@ impl Order {
         rate: f32,
         osc: bool,
     ) -> Result<(VoiceManager, Option<Deck>, Option<song::Song>), Box<dyn std::error::Error>> {
-        let mut engine = VoiceManager::new(rate, VOICES);
+        let mut engine = VoiceManager::new(rate, if osc { VOICES_WITH_OSC } else { VOICES });
         // (until the first block)
         engine.nobody_listens = true;
         let Some(path) = &self.song else {
@@ -1284,6 +1290,38 @@ mod tests {
             booth.song().is_some()
         };
         assert_eq!([false, true].map(on_the_page), [true, true]);
+    }
+
+    /// A key held by hand and a song that holds thirteen notes at once: none of them is
+    /// cut. `--osc` has ten voices, and there the key goes first and three of the song's.
+    #[test]
+    fn a_full_song_and_a_held_key_keep_all_their_notes() {
+        use super::*;
+        const SONG: &str = "bpm 240\ntrack pad\n[C3 G3 C4 E4 G4 B4]:8\n\
+            track choir\nR:1 [D3 A3 D4 F4 A4 C5]:7\ntrack bass\nR:2 C2:6\n";
+        let path = std::env::temp_dir().join(format!("patina-holds-many-{}.song", std::process::id()));
+        std::fs::write(&path, SONG).unwrap();
+        let play = |osc: bool| {
+            let song = Some(path.to_string_lossy().into_owned());
+            let order = Order { song, patch: None, keys: None, watch: false, surface: false };
+            let (vm, deck, _) = order.set_up(48_000.0, osc).unwrap();
+            let mut deck = deck.unwrap();
+            deck.0.cue().store(true, Ordering::Relaxed);
+            let (vm, bell) = (Mutex::new(vm), Doorbell::default());
+            let (mut speaker, mut seen) = (booth::open(48_000.0, Arc::default()).1, None);
+            // (the song begins after 0.4 s, and its last note half a second later)
+            for block in 0..100 {
+                if block == 1 {
+                    vm.lock().note_on(36, 0.8);
+                }
+                write_data(&mut [0.0f32; 2 * 480], 2, &vm, Some(&mut deck), None, None, &mut speaker, &bell, &mut seen);
+            }
+            let vm = vm.lock();
+            let held = |mine: bool| vm.voices.iter().filter(|v| v.is_held() && (v.channel() == 0) == mine).count();
+            (held(true), held(false), vm.voice_steals().iter().map(|s| s.held).sum::<u32>())
+        };
+        assert_eq!([false, true].map(play), [(1, 13, 0), (0, 10, 4)]);
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// A song that opens as a surface makes no sound at all, whoever writes in its file and
