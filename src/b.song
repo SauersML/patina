@@ -1,0 +1,74 @@
+# Slow enough to count: sketch, the moment where the chord becomes the beat
+bpm 103.125
+tail 4
+set reverb_wet=0
+tuning pure ratios=17/16,9/8,7/6,5/4,4/3,11/8,3/2,14/9,5/3,7/4,15/8,2 root=A4
+
+section BLOW 0..8
+section SINK 8..28
+section GROOVE 28..60
+section LAST 60..68
+
+synth voice                       # a bowed bell: bright when it is touched, then round
+  bite = 1.6
+  air = 0.10
+  shake = 0.004*sine(t*4.7)*min(max((t - 0.4)*1.4, 0), 1)
+  tone = pitch*(1 + shake)
+  index = bite*exp(-t/0.35) + 0.30
+  metal = sum(2, sine(tone*(1 + 0.003*(i - 1.5)), index*sine(tone*3.5) + 0.5*index*sine(tone*2)))
+  under = 0.55*sine(tone*0.5) + 0.25*lowpass(saw(tone*1.002), 1400hz)
+  breath = air*bandpass(hiss(side), 2.4khz, 2)*exp(-t/0.12)
+  out = (metal + under + breath)*env(12ms, 900ms, 0.62, 500ms)
+  attack = 5ms
+  release = 500ms
+  glide = 45ms
+  voices = 1
+
+synth iron                        # the bass above the sub, opened by every kick
+  open = 300hz 60hz..6khz
+  raw = saw(pitch*2.006) + saw(pitch*1.994) + 0.8*square(pitch, 0.4)
+  out = ladder(drive(raw, 2.5), open, 0.42)
+  attack = 3ms
+  release = 60ms
+  voices = 1
+
+synth haze                        # the same chord, far away
+  slow = 0.5 + 0.5*sine(t*0.31 + rand(1))
+  out = harmonics(pitch*(1 + 0.0016*side), exp(-(k - 1)*(0.9 - 0.5*slow))/k, 1)
+  attack = 500ms
+  release = 900ms
+
+track strokes sample=metal-b.wav root=C4 mode=oneshot fixed vel=1 gain=1.0 reverb_send=0.10
+C4:72
+track low sample=low.wav root=C4 mode=oneshot fixed vel=1 gain=1.0
+C4:72
+track steel sample=steel.wav root=C4 mode=oneshot fixed vel=1 gain=0.75 reverb_send=0.12
+C4:72
+track bell sample=bell.wav root=C4 mode=oneshot fixed vel=1 gain=0.9 reverb_send=0.30
+C4:72
+track sinking sample=sinking.wav root=C4 mode=oneshot fixed vel=1 gain=1.0 reverb_send=0.30
+C4:72
+automate sinking.reverb_send
+0.45 >8 0.45 0.05:18@smooth
+
+track gong plate root=A0 plt_hard=0.25 vel=0.8 gain=0.5 flt_mode=5 flt_cutoff=260 reverb_send=0.25
+>8 A0:8@0.7 >28 A0:8@1 A0:8@0.7 A0:8@0.8 A0:8@0.7 A0:8@1
+
+track lead synth=voice tuning=pure gain=0.55 reverb_send=0.28 echo_send=0.16 wow=0.25 flutter=0.12
+D5:1.3333 E5:0.6667 A4:4.0000
+>28 A4:1.0000 B4:1.0000 E5:3.3333 D5:0.6667 B4:2.0000
+>36 A4:1.3333 B4:0.6667 G4:4.0000
+>44 G4:1.0000 B4:1.0000 G5:3.3333 E5:0.6667 B4:2.0000
+>52 D5:1.3333 E5:0.6667 A4:4.0000
+set echo_beats=0.6667 echo_feedback=0.38 echo_pingpong=0.7 echo_tone=2600
+
+track iron synth=iron tuning=pure gain=0.40 mono_below=180 eq_low=-9 eq_low_freq=95 dist=0.2
+>28 A1:7.9 >36 G1:7.9 >44 E1:7.9 >52 D1:7.9
+automate iron.open
+200 >28 {170 + 1500 * exp(-2.6 * (((s % 8) * seq(s / 8, 1, 7 / 8, 3 / 4, 2 / 3)) % 1)) * (0.45 + 0.55 * exp(-(s % 8) / 3))}:32@512
+
+track haze synth=haze tuning=pure gain=0.30 reverb_send=0.4 duck=0.55 duck_from=low.onset duck_release=0.25
+>28 [E4 G4 B4]:7.8 >36 [E4 G4 B4]:7.8 >44 [E4 G4 B4]:7.8 >52 [D4 E4 A4]:7.8
+
+automate limit
+-7
