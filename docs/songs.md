@@ -24,8 +24,8 @@ automate reverb_wet: 0.5 during CH1 base 0.15
 |---|---|
 | `C4` `F#3` `Eb5` `60` | a note; C4 is MIDI 60 |
 | `[C4 E4 G4]` | a chord |
-| `R` or `.` | a rest |
-| `C4:2` | its length in beats |
+| `R` or `.` | a rest, as long as a note would be there; `R:2` is two beats |
+| `C4:2` | its length in beats; without one it's the track's `len=`, or else 1 |
 | `C4@0.6` | its velocity |
 | `C4>G3` | a glide from its own pitch to another over the note; `A1:4>-12` in semitones, `[C4>D4 G4]:2` for one note of a chord |
 | `(C4 E4)x4` | four times |
@@ -34,7 +34,7 @@ automate reverb_wet: 0.5 during CH1 base 0.15
 
 `automate TRACK.bend_curve` (−1 to 1) shapes glides: 0 is straight, positive moves
 early and settles, negative falls late. Synth, vox, sampler and instrument tracks
-glide.
+glide. A synth written in the song has neither this lane nor the next ([its knobs](#sounds)).
 
 `automate TRACK.glide` (seconds per octave, 0 is off) slides each note of a synth
 track in from the track's last one, and the notes of a chord start in tune. With
@@ -68,7 +68,9 @@ automate lead.cutoff
 ## Sounds
 
 `patch=NAME` is a finished sound. One of your own is a `synth` block in the song, played with
-`synth=NAME`: [own-synth.md](own-synth.md).
+`synth=NAME`: [own-synth.md](own-synth.md). It has the knobs it names itself, `attack`,
+`release` and the track's strip (`gain`, `pan`, the sends), and none of the finished
+sounds' own, such as `cutoff` or `bend_curve`.
 
 ## Drums
 
