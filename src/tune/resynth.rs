@@ -25,8 +25,8 @@
 // stretches the grain is read at tau itself and the marks keep their
 // analysis spacing. Where the clock runs slower than sung, that would lay
 // nearly the same noise every 5 ms, a buzz: there it is read on as it was
-// sung and jumps back now and then, by amounts that keep changing
-// ([`Held`]). Two different pieces of noise are laid together so that
+// sung and jumps back now and then, by amounts that keep changing, the last
+// time to where it gets to the end together with the clock ([`Held`]). Two different pieces of noise are laid together so that
 // their powers add up ([`alike_where_they_meet`]), as halves that sum to
 // one would lose 1.3 dB. Every voiced run starts at its own place on
 // the output clock: a corrected phrase ends up to half a period off the
@@ -419,11 +419,12 @@ impl TimeMap {
     pub fn to_take(&self, out: f64) -> f64 {
         Self::interp(&self.knots, out, false)
     }
-    /// The stretch of the take that sounds at `out`, if it runs slower than sung.
-    fn held(&self, out: f64) -> Option<(f64, f64)> {
+    /// The stretch of the take that sounds at `out`, if it runs slower than sung, and
+    /// where in it to read on as sung to get to its end together with the clock.
+    fn held(&self, out: f64) -> Option<((f64, f64), f64)> {
         let i = self.knots.partition_point(|k| k.0 <= out);
         let ((o0, t0), (o1, t1)) = (*self.knots.get(i.checked_sub(1)?)?, *self.knots.get(i)?);
-        (t1 - t0 < (o1 - o0) * (1.0 - 1e-9)).then_some((t0, t1))
+        (t1 - t0 < (o1 - o0) * (1.0 - 1e-9)).then_some(((t0, t1), t1 - (o1 - out)))
     }
     /// Take sample -> output sample.
     pub fn to_out(&self, take: f64) -> f64 {
@@ -461,8 +462,9 @@ struct Held {
 
 impl Held {
     /// Where the grain at `t` is read, with the clock at `tau`: on from the grain
-    /// before, in the steady sound between `from` and `to` that the clock is in.
-    fn read(&mut self, channels: &[&[f32]], t: f64, tau: f64, (from, to): (f64, f64), grain: f64) -> f64 {
+    /// before, in the steady sound between `from` and `to` that the clock is in. From
+    /// `home` on there is no more jump to the end.
+    fn read(&mut self, channels: &[&[f32]], t: f64, tau: f64, (from, to): (f64, f64), home: f64, grain: f64) -> f64 {
         let level = |i: isize| {
             let at = from + i as f64 * grain;
             let (a, b) = ((at - grain).max(0.0) as usize, (at + grain).max(0.0) as usize);
@@ -485,8 +487,12 @@ impl Held {
         let first = from + (a + 1) as f64 * grain;
         let end = (from + (b - 1) as f64 * grain).min(to - grain);
         let on = self.src + (t - self.t);
-        self.src = if end - first < grain || on < first {
+        self.src = if (on - home).abs() < 1e-3 {
+            home
+        } else if end - first < grain || on < first {
             tau
+        } else if on > end.min(tau + AHEAD * grain) && home >= first {
+            home
         } else if on > end.min(tau + AHEAD * grain) {
             self.jumps += 1;
             let room = on - first;
@@ -657,13 +663,13 @@ pub fn render(
                 // unvoiced: read where the clock is, keep the analysis spacing
                 let s = spacing(m).min(2048.0);
                 let src = match map.held(t) {
-                    Some((from, to)) => {
+                    Some(((from, to), home)) => {
                         // nothing of the voices beside it
                         let before = marks[..m].iter().rposition(|k| k.voiced).map_or(0, |i| i + 1);
                         let after = marks[m..].iter().find(|k| k.voiced).map_or(take_len, |k| k.pos);
                         let stretch = (from.max(marks[before].pos), to.min(after));
                         let last = held.get_or_insert(Held { t, src: tau, jumps: 0 });
-                        last.read(channels, t, tau, stretch, s)
+                        last.read(channels, t, tau, stretch, home, s)
                     }
                     None => {
                         held = None;
@@ -1040,6 +1046,26 @@ mod tests {
         let loud: Vec<bool> = y[0].chunks(120).map(|c| power(c) > 0.02 * power(&x[1200..1680])).collect();
         let starts = loud.windows(2).filter(|w| !w[0] && w[1]).count();
         assert_eq!(starts, 1, "{:?}", loud);
+    }
+
+    #[test]
+    fn a_hold_ends_as_it_was_sung() {
+        // 100 ms of faint breath held for 300, then a loud one as sung
+        let rate = 24000.0;
+        let mut x = noise(0.3, rate, 0.0);
+        x[..2400].iter_mut().for_each(|v| *v *= 0.3);
+        let m = marks(&x, rate, &|_| 0.0, &[]);
+        let one = |_: f64| 1.0;
+        for held in [6000, 7200, 7777] {
+            let out = held + 4800;
+            let map = TimeMap { knots: vec![(0.0, 0.0), (held as f64, 2400.0), (out as f64, 7200.0)] };
+            let y = render(&[&x], &m, &map, out, &Controls { ratio: &one, formant: &one, gain: &one });
+            // the last 15 ms of it, and on into the loud one
+            for i in held - 360..held + 240 {
+                let sung = x[i + 2400 - held];
+                assert!((y[0][i] - sung).abs() < 1e-4, "{} of {}: {} instead of {}", i, held, y[0][i], sung);
+            }
+        }
     }
 
     #[test]
