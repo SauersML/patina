@@ -3851,6 +3851,41 @@ fn strip_inserts_hear_the_whole_chord() {
     assert!(db.abs() < 0.2, "a near-transparent hold moved the chord {db:+.2} dB");
 }
 
+/// The page's example (docs/mixer.md): under G3 with E4 lies a C3, under
+/// G3 with D4 a G2, and only when the drive is one-sided.
+#[test]
+fn one_sided_drive_plays_the_bass_in_the_page() {
+    let take = |mode: &str| -> Vec<f64> {
+        let text = format!(
+            "bpm 60\ntail 0.1\nautomate reverb_wet\n0\nautomate echo\n0\n\
+                 synth two\n  out = sine(pitch)\n  attack = 30ms\n  release = 100ms\n\n\
+                 track two synth=two dist=0.5 dist_mode={mode}\n[G3 E4]:3 [G3 D4]:3\n"
+        );
+        render_offline(&parse_song(&text).unwrap(), 48000.0).map(|(l, r)| (l + r) as f64).collect()
+    };
+    // a Hann window over two seconds inside each pair, against the G3
+    let under_g3 = |y: &[f64], from: usize, hz: f64| -> f64 {
+        let level = |hz: f64| {
+            let n = 96_000;
+            let (mut re, mut im) = (0f64, 0f64);
+            for i in 0..n {
+                let w = 1.0 - (std::f64::consts::TAU * i as f64 / n as f64).cos();
+                let p = std::f64::consts::TAU * hz * i as f64 / 48_000.0;
+                re += y[from + i] * w * p.cos();
+                im += y[from + i] * w * p.sin();
+            }
+            re.hypot(im)
+        };
+        20.0 * (level(hz) / level(196.0)).log10()
+    };
+    let (even, uneven) = (take("0"), take("5"));
+    for (from, hz) in [(24_000, 329.63 - 196.0), (168_000, 293.66 - 196.0)] {
+        let (gone, there) = (under_g3(&even, from, hz), under_g3(&uneven, from, hz));
+        assert!(gone < -35.0, "{hz:.1} Hz with the centred drive: {gone:.1} dB");
+        assert!((-18.0..-4.0).contains(&there), "{hz:.1} Hz with the one-sided drive: {there:.1} dB");
+    }
+}
+
 /// A strip's EQ on a chord is the plain chord put through that EQ once
 /// a sample: the filter hears the channel's summed voice cards, not
 /// each card in turn. Only the master's tanh, 40 dB down, separates the

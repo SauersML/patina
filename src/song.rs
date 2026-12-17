@@ -93,7 +93,8 @@
 //                                # dist= (0..1, 0 = out) through
 //                                # dist_mode= (0 tanh, 1 hard clip, 2
 //                                # foldback, 3 bitcrush, 4 sample-rate
-//                                # reduce), dist_mix= (wet 0..1);
+//                                # reduce, 5 one-sided tanh),
+//                                # dist_mix= (wet 0..1);
 //                                # ott= (0..1, 0 = out: three bands, each
 //                                # pulled towards the same level);
 //                                # flt_mode= (0 LP24, 1 BP24, 2 HP24, 3

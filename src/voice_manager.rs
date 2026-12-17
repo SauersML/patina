@@ -74,15 +74,17 @@ pub fn fan_position(slot: u32) -> f32 {
 const OUTPUT_DC_HZ: f32 = 10.0;
 
 /// One-pole high-pass at `OUTPUT_DC_HZ` that strips DC offset from the
-/// output bus, ahead of the master's gain stages.
-struct DcBlocker {
+/// output bus, ahead of the master's gain stages, and off a track's
+/// one-sided drive (inserts.rs).
+#[derive(Clone, Copy)]
+pub(crate) struct DcBlocker {
     x1: f32,
     y1: f32,
     pole: f32,
 }
 
 impl DcBlocker {
-    fn new(sample_rate: f32) -> Self {
+    pub(crate) fn new(sample_rate: f32) -> Self {
         Self {
             x1: 0.0,
             y1: 0.0,
@@ -91,7 +93,7 @@ impl DcBlocker {
     }
 
     #[inline]
-    fn process(&mut self, x: f32) -> f32 {
+    pub(crate) fn process(&mut self, x: f32) -> f32 {
         let y = crate::smoothing::flush(x - self.x1 + self.pole * self.y1);
         self.x1 = x;
         self.y1 = y;

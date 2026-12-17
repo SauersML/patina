@@ -439,9 +439,9 @@ param_table! {
     ShapeSmooth:     "shape_smooth",   None,      (0.0005, 0.05, Log);
     // The strip's drive stage (inserts.rs), before the fader: amount
     // (0 = out), the circuit (0 tanh, 1 hard clip, 2 foldback, 3 bitcrush,
-    // 4 sample-rate reduce) and the wet/dry blend
+    // 4 sample-rate reduce, 5 one-sided tanh) and the wet/dry blend
     Dist:            "dist",           None,      (0.0, 1.0, Lin);
-    DistMode:        "dist_mode",      None,      (0.0, 4.0, Step);
+    DistMode:        "dist_mode",      None,      (0.0, 5.0, Step);
     DistMix:         "dist_mix",       None,      (0.0, 1.0, Lin);
     // Three bands behind the drive, each pulled towards the same level
     // (inserts::Ott): how far, 0 = out
