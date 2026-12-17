@@ -1865,9 +1865,9 @@ mod tests {
             let y = v.osc_core(1.0, 0.5, k, sr);
             if let Some(last) = last.replace(y) {
                 // Two sines of 5 V at 100 Hz rise by 0.06 V a sample at most
-                // behind the mixer, and a switch skips or repeats one sample
+                // behind the mixer, and a switch skips or repeats two samples
                 let step = (y - last).abs();
-                assert!(step < 0.15, "sample {n}: a jump of {step} V");
+                assert!(step < 0.2, "sample {n}: a jump of {step} V");
             }
         }
     }

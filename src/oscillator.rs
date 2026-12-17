@@ -141,18 +141,19 @@ pub struct Oscillator {
 
 /// What an edge that is rounded over two samples on either side still lacks
 /// of a jump by 1, `x` samples after it. Before it the same is there too
-/// early. The curve is a fit: it keeps the treble that rounding over one
-/// sample on either side left, to 0.2 dB up to 15 kHz, and with that puts as
-/// little as it can where it folds back into hearing.
+/// early. The curve is two fifths of a cubic B-spline, which folds least but
+/// is dull, and three fifths of a cubic Lagrange, which is bright. That mix
+/// has the treble of rounding over one sample on either side (0.2 dB up to
+/// 16 kHz at 48), lets less through at every frequency that folds, and
+/// nothing at the sample rate, whose neighbours fold down to the bass.
 #[inline]
 fn lacking(x: f32) -> f32 {
     if x < 1.0 {
         let w = 1.0 - x;
-        let w3 = 0.0373303 + w * (-0.0447565 - w * 0.0201716);
-        -0.0124206 + w * (0.1043027 + w * (0.4357157 + w * w3))
+        -1.0 / 120.0 + w * (1.0 / 15.0 + w * (2.0 / 5.0 + w * (1.0 / 6.0 - w / 8.0)))
     } else if x < 2.0 {
         let w = 2.0 - x;
-        w * w * (-0.1578053 + w * (0.2239253 + w * (-0.1408402 + w * 0.0622996)))
+        w * w * (w * w / 24.0 - 1.0 / 20.0)
     } else {
         0.0
     }
@@ -165,11 +166,11 @@ fn lacking(x: f32) -> f32 {
 fn corner(x: f32) -> f32 {
     if x < 1.0 {
         let w = 1.0 - x;
-        let w3 = 0.1452386 + w * (0.0093326 + w * (-0.0089513 - w * 0.0033619));
-        -0.0144052 + w * (-0.0124206 + w * (0.0521513 + w * w3))
+        let w2 = 1.0 / 30.0 + w * (2.0 / 15.0 + w * (1.0 / 24.0 - w / 40.0));
+        -1.0 / 120.0 + w * (-1.0 / 120.0 + w * w2)
     } else if x < 2.0 {
         let w = 2.0 - x;
-        w * w * w * (-0.0526018 + w * (0.0559813 + w * (-0.0281680 + w * 0.0103833)))
+        w * w * w * (w * w / 120.0 - 1.0 / 60.0)
     } else {
         0.0
     }
@@ -350,6 +351,9 @@ impl Oscillator {
         self.duty = self.threshold(pulse_width);
         let (t, hz) = (self.phase as f32, self.last_hz);
         let dt = hz / self.sample_rate;
+        // Past half a cycle a sample all of the wave folds. It may, but it
+        // must not fall silent: so edges are rounded less again, not more.
+        let dt = if dt > 0.5 { 0.25 / dt } else { dt };
         // As in the sub: one comparison for the level and the falling edge
         let (high, from_fall) = if t < self.duty {
             (true, t - self.duty + 1.0)
@@ -823,6 +827,21 @@ mod tests {
                 );
                 assert!(db < -limit, "{name}, {cycles} cycles: folded {db:.1} dB, limit -{limit}");
             }
+        }
+    }
+
+    /// Harmonics next to the sample rate fold down to a few hertz, where
+    /// nothing masks them. They cancel if what the four samples around an
+    /// edge lack adds up to a straight line, wherever between them it lies,
+    /// and around a corner to the integral of that.
+    #[test]
+    fn what_lies_at_the_sample_rate_does_not_fold() {
+        for k in 0..=100 {
+            let x = k as f32 / 100.0;
+            let edge = lacking(1.0 - x) + lacking(2.0 - x) - lacking(x) - lacking(1.0 + x);
+            assert!((edge - (x - 0.5)).abs() < 1e-6, "an edge {x} before a sample: {edge}");
+            let turn = corner(1.0 - x) + corner(2.0 - x) + corner(x) + corner(1.0 + x);
+            assert!((turn - (0.5 * x * (x - 1.0) + 0.15)).abs() < 1e-6, "a corner {x} before a sample: {turn}");
         }
     }
 
