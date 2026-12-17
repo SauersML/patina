@@ -806,8 +806,11 @@ mod tests {
         // the S begins 895 ms into the range
         let (held, sung) = (bright(&whole, 300, 500), bright(&whole, 830, 890));
         let part = bright(&cut(text, range("11..12")), 830, 890);
-        assert!(sung < 0.9 * held, "the song sings the glide: {sung} after {held}");
-        assert!((part / sung - 1.0).abs() < 0.1, "{part} in the range, {sung} in the song, {held} held");
+        let old = parse_song_text(&text.replace("vox\nA2", "vox words=wait\nA2")).unwrap();
+        assert!(old.mix.words_wait);
+        let cut_off: Vec<_> = render_offline_solo(&old, RATE, None).skip(11 * 48000).take(48000).collect();
+        let row = |y: &[(f32, f32)]| (30..90).step_by(5).map(|i| format!("{:.4}", bright(y, i * 10, i * 10 + 50))).collect::<Vec<_>>().join(" ");
+        panic!("held {held} sung {sung} range {part} cut off {} | sung {} | cut off {}", bright(&cut_off, 830, 890), row(&whole), row(&cut_off));
     }
 
     /// A chord let go over the synth's sustain pedal sounds until the pedal
