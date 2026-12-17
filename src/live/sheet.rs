@@ -568,7 +568,6 @@ impl Sheet {
         let is_back = is_ours && matches!(self.put(text, (stood, ours)), Ok(true));
         // (also if somebody was quicker: then their text is there, and ours isn't either)
         if let Some(before) = self.were.last_mut().filter(|before| (before.stood, before.new) == (ours, back)) {
-            before.only = true;
         }
         if is_back {
             self.unread();
