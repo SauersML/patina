@@ -914,7 +914,7 @@ fn a_microphone_may_take_its_time() {
     assert!(!player.page.is_sung_to() && said(&player).contains("no microphone"), "{}", said(&player));
 
     // (they said no when macOS asked)
-    player.page.is_sung(Ear::open_if(|| false), "keys");
+    player.page.is_sung(Ear::open_if(|| Err(leave::REFUSED)), "keys");
     for _ in 0..1000 {
         std::thread::sleep(Duration::from_millis(10));
         player.look();
@@ -924,6 +924,22 @@ fn a_microphone_may_take_its_time() {
     }
     assert!(said(&player).contains("Privacy & Security, Microphone"), "{}", said(&player));
     assert_eq!(file.text(), SONG);
+}
+
+/// Where Patina can't listen it doesn't promise it, and Tab says so and starts nothing.
+#[test]
+fn an_app_that_cannot_listen_says_so() {
+    let file = File::new("sung-nowhere", SONG);
+    let mut player = Player::new(&file);
+    assert!(player.find("hold Tab to sing").is_some());
+    player.page.can_listen = false;
+    player.frame(vec![]);
+    assert!(player.find("Space to play").is_some() && player.find("Tab").is_none());
+    player.press(Modifiers::NONE, Key::Tab);
+    assert!(!player.page.is_sung_to() && player.line().said().is_none());
+    assert_eq!(player.page.said.as_ref().map(|said| said.text.as_str()), Some("The Mac app can't listen yet"));
+    player.press(Modifiers::NONE, Key::Space);
+    assert!(player.line().said().is_some());
 }
 
 /// A new track has nothing on it yet, and its first notes can be sung.
