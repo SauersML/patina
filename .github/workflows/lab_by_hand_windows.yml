@@ -1,0 +1,60 @@
+# Lab only, not for main. Songs dropped by hand on Patina's window on Windows, with the app that COMMIT makes. The app is kept, so that
+# another try needs no build.
+name: lab by hand windows
+on:
+  push:
+    branches: ["lab/by-hand-windows"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  COMMIT: "d2817b6c2fa5c017fdd91651b5612539c02d47a5"
+jobs:
+  # (named like main's job, so that it finds main's cache)
+  bundle:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The script can be read
+        shell: powershell
+        run: |
+          foreach ($f in "drop", "takes") {
+            $slips = $null
+            [System.Management.Automation.Language.Parser]::ParseFile("$PWD\lab\$f.ps1", [ref]$null, [ref]$slips) | Out-Null
+            $slips; if ($slips.Count) { exit 1 }
+          }
+          Copy-Item -Recurse lab "$env:RUNNER_TEMP\lab"
+          git checkout -q --detach $env:COMMIT
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: bundle-app-and-tests
+          save-if: "false"
+      - name: The app
+        timeout-minutes: 50
+        shell: bash
+        run: cargo build --release --bin patina
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lab-app-windows
+          path: target/release/patina.exe
+          retention-days: 3
+      - name: By hand
+        shell: powershell
+        timeout-minutes: 12
+        run: |
+          & "$env:RUNNER_TEMP\lab\drop.ps1" "$env:RUNNER_TEMP\out" "$PWD\target\release\patina.exe" `
+            "$PWD\songs\the-long-way-home.song" "$PWD\songs\grid-runner.song"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: by-hand-windows
+          path: |
+            ${{ runner.temp }}/out/*.png
+            ${{ runner.temp }}/out/*.txt
