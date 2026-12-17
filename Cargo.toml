@@ -30,6 +30,8 @@ app = [
     "dep:dasp_sample",
     "dep:midir",
     "dep:midly",
+    "dep:objc2-app-kit",
+    "dep:objc2-foundation",
     "dep:wgpu",
 ]
 # The CLAP/VST3 plugin (the host provides audio and MIDI). It has a window on
@@ -82,6 +84,12 @@ egui = { version = "0.31", optional = true }
 wgpu = { version = "24", optional = true, default-features = false, features = ["dx12"] }
 # The sockets of src/live/door.rs, which Rust offers everywhere else
 windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+
+# The menu that winit puts up, see `without_services` in src/main.rs: the versions
+# winit has
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.2.2", optional = true, features = ["NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
+objc2-foundation = { version = "0.2.2", optional = true, features = ["NSThread"] }
 
 # examples/looking_glass.rs, which photographs the panels headlessly; eframe
 # already builds both
