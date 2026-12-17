@@ -1,5 +1,5 @@
 mod today;
-mod loop;
+mod whole;
 mod plain;
 mod early;
 mod calm;
@@ -13,10 +13,10 @@ macro_rules! each {
             $s("today", today::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
         }
         {
-            let mk = loop::marks(&$x, 44100.0, &$f, &$r);
-            let c = loop::Controls { ratio: &$q, formant: &$o, gain: &$o };
-            let map = loop::TimeMap::identity();
-            $s("loop", loop::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
+            let mk = whole::marks(&$x, 44100.0, &$f, &$r);
+            let c = whole::Controls { ratio: &$q, formant: &$o, gain: &$o };
+            let map = whole::TimeMap::identity();
+            $s("whole", whole::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
         }
         {
             let mk = plain::marks(&$x, 44100.0, &$f, &$r);
