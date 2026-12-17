@@ -118,6 +118,8 @@ pub struct Oscillator {
     /// SH-101 mixer) — so mixed waveforms are phase-locked by
     /// construction. All zeros = classic selector mode (`waveform`).
     mix: [f32; 4],
+    /// Whether the saw and the pulse sound (`edges`).
+    edged: (bool, bool),
     /// 901-B residual tuning error, ADDITIVE IN HERTZ: the tracking
     /// resistors "lower the oscillator frequency by a given number of
     /// cycles, REGARDLESS of the magnitude of the control voltage"
@@ -239,6 +241,7 @@ impl Oscillator {
             curvature,
             hz_offset,
             mix: [0.0; 4],
+            edged: (true, false),
             last_hz: frequency,
             held: [Held::default(); 2],
             owed: 0.0,
@@ -260,6 +263,7 @@ impl Oscillator {
     /// it to the classic selector.
     pub fn set_mix(&mut self, mix: [f32; 4]) {
         self.mix = mix.map(|m| m.clamp(0.0, 1.0));
+        self.edged = self.edges();
     }
 
     /// Trim culture differs by maker: the 4027-1 converter boards carry a
@@ -354,20 +358,20 @@ impl Oscillator {
         // Past half a cycle a sample all of the wave folds. It may, but it
         // must not fall silent: so edges are rounded less again, not more.
         let dt = if dt > 0.5 { 0.25 / dt } else { dt };
-        // As in the sub: one comparison for the level and the falling edge
-        let (high, from_fall) = if t < self.duty {
-            (true, t - self.duty + 1.0)
-        } else {
-            (false, t - self.duty)
-        };
+        let high = t < self.duty;
         let mut y = self.convert(t, hz, high);
-        let (wrap, fall) = (self.polyblep(t, dt), self.polyblep(from_fall, dt));
-        if wrap != 0.0 || fall != 0.0 {
-            let (saw, pulse) = self.edges();
-            if (saw || pulse) && wrap != 0.0 {
+        let (saw, pulse) = self.edged;
+        if saw || pulse {
+            let wrap = self.polyblep(t, dt);
+            if wrap != 0.0 {
                 y += wrap * self.jump(hz, (1.0, false), (0.0, true));
             }
-            if pulse && fall != 0.0 {
+        }
+        if pulse {
+            // (as in the sub: the level's comparison says which side of the edge)
+            let from_fall = if high { t - self.duty + 1.0 } else { t - self.duty };
+            let fall = self.polyblep(from_fall, dt);
+            if fall != 0.0 {
                 y += fall * self.jump(hz, (self.duty, true), (self.duty, false));
             }
         }
@@ -474,7 +478,7 @@ impl Oscillator {
             // The comparator flips where ramp and threshold cross
             let (a, b) = (past_duty(self.phase, left), past_duty(phase, end));
             let (was, high) = (a < 0.0, b < 0.0);
-            if was != high && self.edges().1 {
+            if was != high && self.edged.1 {
                 let x = end + (left - end) * b / (b - a);
                 let t = (self.phase + (left - x) * dt) as f32;
                 Held::edge(self.jump(hz, (t, was), (t, high)), x as f32, &mut round);
@@ -503,7 +507,7 @@ impl Oscillator {
     /// The converters, the mixer and the output stage behind the ramp at `t`,
     /// running at `hz`, with the pulse up or down. Corners are rounded in
     /// here, edges are not: that is left to whoever knows where they lie.
-    #[inline]
+    #[inline(always)]
     fn convert(&self, t: f32, hz: f32, high: bool) -> f32 {
         // Output levels are a circuit fact per maker. Moog 901B alignment
         // targets are deliberately UNEQUAL (saw 0.50 Vac, sine 0.50, tri
@@ -727,6 +731,7 @@ impl Oscillator {
 
     pub fn set_waveform(&mut self, waveform: Waveform) {
         self.waveform = waveform;
+        self.edged = self.edges();
     }
 
     pub fn note_to_frequency(note: u8) -> f32 {
@@ -907,7 +912,7 @@ mod tests {
                         osc.set_mix(mix);
                         let wrap = osc.jump(hz, (1.0, false), (0.0, true));
                         let fall = osc.jump(hz, (0.37, true), (0.37, false));
-                        let (saw, pulse) = osc.edges();
+                        let (saw, pulse) = osc.edged;
                         assert_eq!(wrap != 0.0, saw || pulse, "{model:?} {wave:?} {mix:?} {hz} Hz, wrap: {wrap} V");
                         assert_eq!(fall != 0.0, pulse, "{model:?} {wave:?} {mix:?} {hz} Hz, fall: {fall} V");
                     }
