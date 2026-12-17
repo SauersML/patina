@@ -176,6 +176,8 @@ impl Score {
         let steps = hand.steps.iter().filter(|s| s.by != By::Lane && s.end.is_finite());
         let notes = steps.filter(|s| notes_of(s).is_some());
         let end = notes.map(|s| s.end).chain(parts).fold(4.0, f64::max);
+        // (one that goes round is as long as a round)
+        let end = song.clock.round.map_or(end, |round| round.beats);
         let time = Time::of(song, end);
 
         // When each key of each track is let go

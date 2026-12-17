@@ -892,7 +892,9 @@
 mod params;
 pub mod places;
 pub(crate) mod recordings;
+mod round;
 pub use params::*;
+pub use round::Round;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -1163,6 +1165,8 @@ pub struct SongClock {
     pub sections: std::collections::HashMap<String, (f64, f64)>,
     /// `meter` lines: where bar `m17` starts.
     pub bars: crate::bars::Bars,
+    /// `round 8 bars`: played live, it goes round.
+    pub round: Option<Round>,
     /// Beats to seconds through the tempo lane (None for a MIDI file).
     pub time_of: Option<Arc<dyn Fn(f64) -> f64 + Send + Sync>>,
 }
@@ -2110,8 +2114,8 @@ enum TrackMode {
 /// The words that start a line of the format, which no phrase can be named.
 pub(crate) const DIRECTIVES: &[&str] = &[
     "automate", "body", "bounce", "bpm", "bus", "gate", "grains", "gran_pitches", "limit_holds",
-    "macro", "meter", "modes", "partials", "phrase", "recording_chain", "section", "set", "stroke",
-    "synth", "tail", "track", "tune", "tuning",
+    "macro", "meter", "modes", "partials", "phrase", "recording_chain", "round", "section", "set",
+    "stroke", "synth", "tail", "track", "tune", "tuning",
 ];
 
 // (beats, order-rank, kind); rank makes offs < params < ons at equal times
@@ -2216,6 +2220,7 @@ fn parse_song_pass(
     let mut bpm_line: Option<usize> = None;
     let mut gate = 0.9_f64;
     let mut tail_seconds = DEFAULT_TAIL_SECONDS;
+    let mut round: Option<f64> = None;
     let mut events: Vec<RawEvent> = Vec::new();
     // Per-track patches: channel N+1 = channels[N]; channel 0 = the panel
     let mut channels: Vec<ParamValues> = Vec::new();
@@ -2510,6 +2515,7 @@ fn parse_song_pass(
                 }
             }
             "meter" => {} // read before the first line
+            "round" => round = Some(Round::beats(line, &bars).map_err(&err)?),
             "phrase" => {
                 // `phrase NAME [vel=] [len=]`: tokens to play by name (compose.rs)
                 let words: Vec<&str> = line.split_whitespace().skip(1).collect();
@@ -5199,6 +5205,11 @@ fn parse_song_pass(
             None => mix.macros.push((channel, wiring)),
         }
     }
+    let round = round.map(|beats| Round { beats, secs: time_of(beats) });
+    let time_of = Some(match round {
+        Some(round) => round.clock(time_of),
+        None => Arc::new(time_of) as _,
+    });
     Ok(Song {
         events,
         tail_seconds,
@@ -5213,7 +5224,7 @@ fn parse_song_pass(
         bounces,
         vocals,
         recording_chain,
-        clock: SongClock { sections, bars, time_of: Some(Arc::new(time_of)) },
+        clock: SongClock { sections, bars, round, time_of },
         lead: Vec::new(),
         lead_s: 0.0,
     })
