@@ -306,7 +306,7 @@ impl House {
             paper,
             has_song: false,
             hand: None,
-            owed: None,
+            late: None,
             old: None,
             doubt: None,
             tried: Instant::now(),
@@ -503,8 +503,9 @@ struct Host {
     /// The song as it was read last, so that its recordings needn't be opened
     /// again.
     hand: Option<Hand>,
-    /// What still has to go into the file.
-    owed: Option<String>,
+    /// What somebody wrote in the file just before we did, and what can't be read
+    /// yet.
+    late: Option<String>,
     /// An older text that was saved in one's own file last.
     old: Option<String>,
     /// Since when the file's text can't be read, and when that was last tried.
@@ -619,21 +620,26 @@ impl Host {
         if self.doubt.is_some() && self.tried.elapsed() > TRY_AGAIN {
             sheet.unread();
         }
-        if let Some((text, before)) = sheet.look() {
-            let is_text = text.is_ok();
-            let text = text.and_then(|text| self.can_be_read(&text).map(|()| text));
+        let found = self.late.take().map(|text| (Ok(text), true)).or_else(|| sheet.look());
+        if let Some((text, before)) = found {
+            let read = match &text {
+                Ok(text) => self.can_be_read(text),
+                Err(why) => Err(why.clone()),
+            };
             self.tried = Instant::now();
-            self.doubt = (is_text && text.is_err()).then(|| self.doubt.unwrap_or(self.tried));
-            if self.is_in_doubt() {
+            self.doubt = (text.is_ok() && read.is_err()).then(|| self.doubt.unwrap_or(self.tried));
+            let in_doubt = self.is_in_doubt();
+            let Paper::Open(sheet) = &mut self.paper else { return };
+            match &text {
                 // (what it names may be missing for an instant only)
-                if let Paper::Open(sheet) = &mut self.paper {
-                    sheet.unread();
-                }
-                return;
+                Ok(text) if in_doubt && before => return self.late = Some(text.clone()),
+                Ok(_) if in_doubt => return sheet.unread(),
+                Ok(text) if before && read.is_err() => return sheet.put_back(text),
+                _ => {}
             }
             let mut room = self.inner.room.lock();
             let was = room.broken.take();
-            room.broken = match text {
+            room.broken = match read.and(text) {
                 Ok(text) => take(&mut room, &mut self.old, text, before).err().map(|refused| refused.to_string()),
                 Err(why) => Some(why),
             };
@@ -645,19 +651,17 @@ impl Host {
             }
         }
         let Paper::Open(sheet) = &mut self.paper else { return };
-        let mut room = self.inner.room.lock();
+        let room = self.inner.room.lock();
         if sheet.is_unclear() || room.broken.is_some() {
             return;
         }
-        if let Some(text) = room.song.save() {
-            self.owed = Some(text.to_string());
-        }
+        let unsaved = room.song.unsaved();
         drop(room);
-        let Some(text) = &self.owed else { return };
+        let Some((version, text)) = unsaved else { return self.trouble(None) };
         // (what can't be written now is tried again at the next look)
-        let done = sheet.write(text);
+        let done = sheet.write(&text);
         if done == Ok(true) {
-            self.owed = None;
+            self.inner.room.lock().song.saved(version, text);
         }
         self.trouble(done.err());
     }
@@ -734,12 +738,18 @@ impl Host {
                 }
                 sheet
             }
-            Paper::Its(_) => Sheet::new(&self.song, room.song.save().unwrap_or_default())?,
+            Paper::Its(_) => {
+                let sheet = Sheet::new(&self.song, room.song.text())?;
+                room.song.save();
+                sheet
+            }
             Paper::Own(path) => {
                 if path.exists() {
                     put_away(path)?;
                 }
-                Sheet::new(path, room.song.save().unwrap_or_default())?
+                let sheet = Sheet::new(path, room.song.text())?;
+                room.song.save();
+                sheet
             }
         };
         room.own = matches!(self.paper, Paper::Own(_));
@@ -783,7 +793,11 @@ impl Host {
         let mut looks = 0;
         loop {
             let unclear = match &self.paper {
-                Paper::Open(sheet) => sheet.is_unclear() || self.owed.is_some() || self.is_in_doubt(),
+                Paper::Open(sheet) => {
+                    let room = self.inner.room.lock();
+                    let unsaved = room.broken.is_none() && room.song.unsaved().is_some();
+                    unsaved || sheet.is_unclear() || self.late.is_some() || self.is_in_doubt()
+                }
                 // (the song has come, but isn't in its file yet)
                 Paper::Its(_) => self.inner.room.lock().song.version() > 0,
                 Paper::Nowhere | Paper::Own(_) => break,
@@ -800,7 +814,7 @@ impl Host {
         self.inner.send(&mut room);
         let mut with = std::mem::take(&mut room.ways).len();
         // (one's own file goes, unless it says something that nobody has heard)
-        let goes = room.own && room.broken.is_none() && self.owed.is_none();
+        let goes = room.own && room.broken.is_none() && room.song.unsaved().is_none();
         drop(room);
         if let Paper::Open(sheet) = &self.paper {
             if goes {

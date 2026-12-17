@@ -48,9 +48,11 @@ impl Past {
         }
     }
 
-    /// What was added last.
-    pub fn last(&self) -> Option<(Knew, String)> {
-        self.texts.last().map(|(knew, text)| (knew.clone(), self.text(text)))
+    /// Take out what was added last.
+    pub fn pop(&mut self) -> Option<(Knew, String)> {
+        let (knew, text) = self.texts.pop()?;
+        self.bytes -= 4 * text.len();
+        Some((knew, self.text(&text)))
     }
 
     fn text(&self, lines: &[u32]) -> String {

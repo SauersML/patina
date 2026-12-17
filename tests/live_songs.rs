@@ -526,6 +526,37 @@ fn a_text_that_was_never_in_the_file_is_no_old_copy() {
     assert_eq!(room.songs[0].aside().iter().map(|a| a.edit).collect::<Vec<_>>(), [edit]);
 }
 
+/// The hand's note wasn't in the file yet when somebody wrote there. So they can't
+/// have read it: both took the same note, and one of them is told.
+#[test]
+fn what_never_stood_in_the_file_was_read_by_nobody() {
+    let [mine, theirs] = ["A3", "C6"].map(|note| BASS.replace("C4", note));
+    let both = |song: &Song| (song.text().to_string(), song.aside().len());
+    let begin = || {
+        let mut song = open("a.1", BASS);
+        change(&mut song, "C4", "A3");
+        song
+    };
+    // They were faster than whoever was about to write it
+    let mut song = begin();
+    assert_eq!(song.unsaved(), Some((song.version(), mine.clone())));
+    song.outside(&theirs).unwrap().unwrap();
+    assert_eq!(both(&song), (mine.clone(), 1));
+    // It was written over theirs, in the same moment
+    let mut song = begin();
+    assert_eq!(song.save(), Some(mine.as_str()));
+    song.outside_before(&theirs).unwrap().unwrap();
+    assert_eq!(both(&song), (mine.clone(), 1));
+    // The next one has read it
+    song.outside(&BASS.replace("C4", "C5")).unwrap().unwrap();
+    assert_eq!(both(&song), (BASS.replace("C4", "C5"), 1));
+    // Whoever had the file has gone before they could write it
+    let mut song = begin();
+    song.is_behind(BASS);
+    song.outside(&theirs).unwrap().unwrap();
+    assert_eq!(both(&song), (mine, 1));
+}
+
 /// Two saves in one breath. When the first is looked at, the file says something
 /// else already, and whoever saved again has read that.
 #[test]

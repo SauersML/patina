@@ -51,7 +51,7 @@ mod words;
 
 use crate::hand::Splice;
 use page::{Chars, Edit, Fate, Old, Page, Piece, What, Why};
-use past::{Knew, Past};
+use past::Past;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
@@ -213,8 +213,7 @@ impl Song {
         self.begin(text)?;
         self.tell(&format!("song {text:?}"), 0);
         self.settle();
-        self.file = text.to_string();
-        self.written();
+        self.saved(self.version(), text.to_string());
         Ok(())
     }
 
@@ -398,20 +397,25 @@ impl Song {
         splices
     }
 
-    /// What the file should say, if it says something else by now. Whoever
-    /// asks has to write it.
-    pub fn save(&mut self) -> Option<&str> {
-        if self.edits.is_empty() || self.file == self.text {
-            return None;
-        }
-        self.file = self.text.clone();
-        self.written();
-        Some(&self.text)
+    /// What the file should say, if it says something else by now, and the version
+    /// that is. Whoever has written it says so (`saved`). Until then nobody can
+    /// have read it there.
+    pub fn unsaved(&self) -> Option<(usize, String)> {
+        let differs = !self.edits.is_empty() && self.file != self.text;
+        differs.then(|| (self.version(), self.text.clone()))
     }
 
-    /// The file says what the song says now, or is about to.
-    fn written(&mut self) {
-        self.past.add((self.version(), Vec::new()), &self.text);
+    /// The file says this now, as the song did in this version.
+    pub fn saved(&mut self, version: usize, text: String) {
+        self.past.add((version, Vec::new()), &text);
+        self.file = text;
+    }
+
+    /// Both at once.
+    pub fn save(&mut self) -> Option<&str> {
+        let (version, text) = self.unsaved()?;
+        self.saved(version, text);
+        Some(&self.text)
     }
 
     /// The file, as it was found on disk, and not half written. What an editor,
@@ -419,33 +423,42 @@ impl Song {
     /// the closest text that was in the file since it was last changed that
     /// way, and with what it was changed to: an older copy doesn't take back
     /// what others have done meanwhile, and saved again as it was it changes
-    /// nothing (None, though `save` then has something to write). If it was set
+    /// nothing (None, though `unsaved` then has something to write). If it was set
     /// aside, though, it is made `again`. Another song altogether replaces what is
     /// there now.
     pub fn outside(&mut self, file: &str) -> Result<Option<usize>, Refused> {
-        self.found(file, None)
-    }
-
-    /// The same for what somebody wrote in the file just before it was given the
-    /// text it has now. Who writes there next has read that one, and doesn't know
-    /// of this yet.
-    pub fn outside_before(&mut self, file: &str) -> Result<Option<usize>, Refused> {
-        self.found(file, self.past.last())
-    }
-
-    fn found(&mut self, file: &str, since: Option<(Knew, String)>) -> Result<Option<usize>, Refused> {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
         }
+        let made = self.found(file)?;
+        if file == self.text {
+            self.saved(self.version(), file.to_string());
+        } else {
+            self.file = file.to_string();
+        }
+        Ok(made)
+    }
+
+    /// The same for what somebody wrote in the file just before it was given the
+    /// text it has now. They can't have read that one. But whoever writes there next
+    /// has, and doesn't know of this yet.
+    pub fn outside_before(&mut self, file: &str) -> Result<Option<usize>, Refused> {
+        if self.edits.is_empty() || file == self.file {
+            return Ok(None);
+        }
+        let now = self.past.pop();
+        let made = self.found(file);
+        now.into_iter().for_each(|(knew, text)| self.past.add(knew, &text));
+        made
+    }
+
+    fn found(&mut self, file: &str) -> Result<Option<usize>, Refused> {
         if file.len() > LONGEST_SONG {
             return Err(Refused::TooLong);
         }
         let now = || ((self.version(), Vec::new()), self.text.clone());
         let ((version, mut also), old) = self.past.closest(file).unwrap_or_else(now);
         let made = self.edit_in(version, &also, &[Splice { at: 0, old, new: file.to_string() }])?;
-        if since.is_none() {
-            self.file = file.to_string();
-        }
         let made = match (made, also.last()) {
             (None, Some(last)) if matches!(self.page.1.fate.get(*last), Some(Some(Fate::Aside(..)))) => {
                 self.again(*last).unwrap_or(None)
@@ -456,8 +469,6 @@ impl Song {
             also.push(made);
             self.past = Past::default();
             self.past.add((version, also), file);
-            since.into_iter().for_each(|(knew, text)| self.past.add(knew, &text));
-            self.written();
         }
         Ok(made)
     }
@@ -491,10 +502,14 @@ impl Song {
         }
     }
 
-    /// The file says this, as the song did a while ago. (`save` has something to
+    /// The file says this, as the song did a while ago. (`unsaved` has something to
     /// write then.)
     pub fn is_behind(&mut self, file: &str) {
         self.recall();
+        // (whoever writes there next has read this last, and nothing later)
+        if let Some((knew, _)) = self.past.closest(file).filter(|(_, text)| text == file) {
+            self.past.add(knew, file);
+        }
         self.file = file.to_string();
     }
 

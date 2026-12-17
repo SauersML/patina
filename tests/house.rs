@@ -203,6 +203,24 @@ fn a_file_that_is_gone_for_an_instant_is_no_trouble() {
     assert_eq!(file.text(), all + BASS);
 }
 
+/// Something couldn't be written, and by the time it can somebody else has written
+/// there. Song and file end up the same, and whoever came second is told.
+#[test]
+fn what_could_not_be_written_is_not_written_over_somebody() {
+    let file = File::new("late", BASS);
+    let (path, away) = (file.path(), file.0.join("away"));
+    let house = House::open(&path, None).unwrap();
+    std::fs::rename(&path, &away).unwrap();
+    change(&house, "C4", "A3");
+    std::thread::sleep(Duration::from_millis(120));
+    file.save(&BASS.replace("C4", "C6").replace("D4", "D4 E4"));
+    wait("the other's change", || house.news(0).aside.len() == 1);
+    wait("the song in the file", || file.text() == house.news(0).text);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!((file.text(), house.news(0).text), (BASS.replace("C4", "A3"), BASS.replace("C4", "A3")));
+    assert!(house.news(0).trouble.is_none());
+}
+
 /// A thousand frames, mono, 48 kHz, 32-bit float.
 fn write_tone(path: &Path) {
     let mut wav = b"RIFF\xc4\x0f\0\0WAVEfmt \x10\0\0\0\x03\0\x01\0".to_vec();
