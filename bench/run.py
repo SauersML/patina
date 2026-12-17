@@ -39,7 +39,9 @@ def const(c):
 
 MOVES = {"+20": const(20), "-20": const(-20), "+50": const(50), "-50": const(-50),
          "+100": const(100), "-100": const(-100), "tuned": tuned,
-         "+300": const(300), "-500": const(-500)}
+         "+200": const(200), "-200": const(-200),
+         "+300": const(300), "-300": const(-300), "-500": const(-500), "-700": const(-700)}
+SMALL = ("+20", "-20", "+50", "-50", "+100", "-100", "tuned")
 if os.environ.get("MOVES"):
     MOVES = {k: MOVES[k] for k in os.environ["MOVES"].split(",")}
 
@@ -90,14 +92,14 @@ def main():
             if not os.environ.get("SHORT"):
                 print("%-6s %-8s %-10s " % (mv, name, nm)
                       + " ".join("%7.2f" % r[k] if k in r else "      -" for k in keys))
-            group = "small" if mv not in ("+300", "-500") else mv
+            group = "small" if mv in SMALL else mv
             tot.setdefault((group, nm), []).append([abs(r[k]) for k in keys[:11]])
     print("\nmean of the sizes")
     for (g, nm), v in tot.items():
         print("%-6s %-8s %-10s " % (g, "all", nm) + " ".join("%7.2f" % z for z in np.mean(v, 0)))
     # for each engine, the singer it does worst against today's
     print("\nworst singer against today's, moves up to 100 cents")
-    small = [r for r in res if r[1] not in ("+300", "-500")]
+    small = [r for r in res if r[1] in SMALL]
     for nm in list(small[0][2])[2:]:
         out = []
         for k in keys[:11]:

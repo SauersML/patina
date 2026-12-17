@@ -259,7 +259,7 @@ def levels(x, vm, runs, cyc, at, grid_u=200.0, cycles=3.0, K=None):
 
 
 def throat(y, path, x, vm, runs, cyc, speed, voiced, hop=0.005, avg=3, shape="line",
-           cycles=3.0, wide=0.0, own=False, lift=0.0):
+           cycles=3.0, wide=0.0, own=False, lift=0.0, cut=0.0):
     """Give every place of the moved sound the colour the take has there:
     each 10 ms piece through a short filter, E(f) / E(f / speed)."""
     H = int(hop * SR)
@@ -310,6 +310,10 @@ def throat(y, path, x, vm, runs, cyc, speed, voiced, hop=0.005, avg=3, shape="li
             q *= np.where(u < 1, 0.5 + 0.5 * np.cos(np.pi * np.clip(u, 0, 1)), 0)
         h = np.fft.irfft(np.exp(np.fft.rfft(q, N)), N)
         h[0] -= 1
+        if cut:
+            # over before the pulse after next
+            u = np.arange(N) / (cut * SR / f0s[i])
+            h *= np.where(u < 0.5, 1, np.where(u < 1, 0.5 - 0.5 * np.cos(2 * np.pi * u), 0))
         seg = np.zeros(N)
         a = c - H
         idx = np.arange(a, a + 2 * H + 1)
@@ -351,12 +355,12 @@ def _between(E, k, shape):
 
 
 def head(x, vm, runs, cents, fade=0.5, quiet=0.45, mu=1.0, reach=2, colour="line",
-         avg=3, cycles=3.0, ramp=0.0001, wide=0.0, own=False, lift=0.0):
+         avg=3, cycles=3.0, ramp=0.0001, wide=0.0, own=False, lift=0.0, cut=0.0):
     n = len(x)
     speed, cyc, v = tone_line(vm, runs, cents, n, ramp * SR)
     y, path, nj = _head(x, speed, cyc, v, vm, n, TAB, fade, quiet, mu, reach)
     info = {"splices": int(nj), "slip_ms": float(np.max(np.abs(path - np.arange(n)))) / SR * 1e3}
     if colour:
         y = throat(y, path, x, vm, runs, cyc, speed, v, avg=avg, shape=colour, cycles=cycles,
-                   wide=wide, own=own, lift=lift)
+                   wide=wide, own=own, lift=lift, cut=cut)
     return y, info
