@@ -59,6 +59,17 @@ synth knock                   # a wood block, higher on higher keys
   release = 150ms
 ```
 
+**One that is built in: `hush`.** Wind turns into a choir. Nothing is faded in and no filter opens to let the note through: every singer is a row of puffs of air, and only their timing changes, from random to in step. For now it plays through a song, not from the window: `track wind synth=hush` and the notes under it.
+
+```song
+track wind synth=hush wake=20ms reverb_send=0.3
+[D2 A2 F3 D4]:8
+automate wind.together
+0 R:2 1:4
+```
+
+`together` is 0 for wind and 1 for a choir; between them the six singers of a note fall into step one after the other. Without a lane a held key gets there by itself in the time `wake` says (3 s), and when you let go it falls apart into wind again. `mouth` goes from oo to ah. It is made for A1 to C5: higher up it comes close to a plain tone. And it is heavy, about a tenth of a server's processor core for each note. The block is `patches/hush.patch`, a piece with it `songs/hush.song`.
+
 Every synth starts equally loud: a few notes of it are measured when the song loads, so how loud it is in the mix belongs to the track (`gain=`). A formula that runs away ends its note or stops at a ceiling, and the song says so when it loads. It also says when a synth is too heavy to be played live.
 
 **How many notes fit.** While a note sounds it takes between 0.3 % (`twang`) and 2.3 % (`kettle`, noise in a delay and a filter, different in each ear) of one processor core. All five synths of `songs/clay.song` with eight notes each, forty at once, take about half of one. For the same chord a plain saw through a filter takes about a fifth of what the panel's synth does, a rich sound about as much as the panel's, and `kettle` half as much again. That was measured on a busy server, so take it as a rough guide.
