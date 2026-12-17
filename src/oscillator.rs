@@ -354,20 +354,20 @@ impl Oscillator {
         // Past half a cycle a sample all of the wave folds. It may, but it
         // must not fall silent: so edges are rounded less again, not more.
         let dt = if dt > 0.5 { 0.25 / dt } else { dt };
-        // As in the sub: one comparison for the level and the falling edge
-        let (high, from_fall) = if t < self.duty {
-            (true, t - self.duty + 1.0)
-        } else {
-            (false, t - self.duty)
-        };
+        let high = t < self.duty;
         let mut y = self.convert(t, hz, high);
-        let (wrap, fall) = (self.polyblep(t, dt), self.polyblep(from_fall, dt));
-        if wrap != 0.0 || fall != 0.0 {
-            let (saw, pulse) = self.edges();
-            if (saw || pulse) && wrap != 0.0 {
+        let (saw, pulse) = self.edges();
+        if saw || pulse {
+            let wrap = self.polyblep(t, dt);
+            if wrap != 0.0 {
                 y += wrap * self.jump(hz, (1.0, false), (0.0, true));
             }
-            if pulse && fall != 0.0 {
+        }
+        if pulse {
+            // (as in the sub: the level's comparison says which side of the edge)
+            let from_fall = if high { t - self.duty + 1.0 } else { t - self.duty };
+            let fall = self.polyblep(from_fall, dt);
+            if fall != 0.0 {
                 y += fall * self.jump(hz, (self.duty, true), (self.duty, false));
             }
         }
