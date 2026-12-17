@@ -1223,6 +1223,11 @@ fn scribble(song: &mut Song, mark: usize, at: usize) -> [String; 2] {
 /// order in which it came. The next Newt hears the song in everyone's order. What the file
 /// lacks nobody has taken out, and what Newt has saved in it comes in, once. So does what
 /// Newt's program had read, but not told anybody yet.
+///
+/// Known, and not in these 300: of 3000 rounds, 1107, 1209 and 1644 end with one line there
+/// twice. Newt had changed so much beside it that the file looks as if that line was Newt's own.
+/// Nothing is lost. In two of them it came in with others that are new. Those stay together: one
+/// by one, a new track would come in without its notes if there are the same ones above it.
 #[test]
 fn what_a_killed_program_had_not_heard_stays() {
     let (mut told, mut whole, mut bad) = (0, 0, Vec::new());
