@@ -73,6 +73,8 @@ there the song plays at once. Not together with `--osc`.
 
 ## Sing into it
 
+This is for Windows and Linux for now: the Mac app can't listen yet.
+
 On that picture, point at a track, hold Tab, sing, and let go. What you sang stands there as
 notes, on the track's own instrument, and is heard from the next time the music comes by. A
 tap on Tab does the same with free hands, until the next one. Escape forgets it, Cmd-Z takes

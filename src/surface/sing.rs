@@ -126,6 +126,9 @@ impl Page {
     }
 
     fn open_ear(&mut self, view: &View) {
+        if !self.can_listen {
+            return self.remark(leave::NOT_YET, None);
+        }
         let at = self.pointed.unwrap_or(view.field.center());
         let lane = view.lane_at(at.y, &self.score);
         let Some(band) = self.score.bands.get(lane) else { return self.remark("there is no track to sing into yet", None) };
