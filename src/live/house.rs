@@ -692,7 +692,11 @@ impl Host {
                 Ok(text) => take(&mut room, &mut self.old, text, stood, asks).err().map(|why| why.to_string()),
                 Err(why) => Some(why),
             };
-            let is_told = was.is_some() && was == room.broken;
+            // (what can't be read in the song's file still stands there)
+            if stood.is_some() && room.broken.is_none() {
+                room.broken.clone_from(&was);
+            }
+            let is_told = stood.is_none() && was.is_some() && was == room.broken;
             self.inner.send(&mut room);
             drop(room);
             if !is_told {

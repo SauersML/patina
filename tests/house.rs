@@ -753,13 +753,17 @@ fn a_song_whose_file_had_just_gone_comes_back() {
 }
 
 /// The same, but somebody has saved before anyone opened it. Theirs is the song, and what
-/// was to come gets a name that everybody sees. If it had come already, nothing is left.
+/// was to come gets a name that everybody sees, also if nothing had given its place to it
+/// yet. If the song says it already, nothing is left.
 #[test]
 fn what_was_to_come_is_kept_if_somebody_was_quicker() {
     let new = BASS.replace("D4", "F4");
-    for (song, is_kept) in [(BASS.replace("120", "90"), true), (new.clone(), false)] {
-        let file = File::new("quicker", &song);
-        leave(&file, 2, BASS, &new, BASS);
+    let quicker = BASS.replace("120", "90");
+    for (song, gave_way, is_kept) in [(&quicker, true, true), (&quicker, false, true), (&new, true, false)] {
+        let file = File::new("quicker", song);
+        if gave_way {
+            leave(&file, 2, BASS, &new, BASS);
+        }
         std::fs::write(file.0.join(".x.song.1.tmp"), &new).unwrap();
         let house = House::open(&file.path(), None).unwrap();
         if is_kept {
@@ -769,6 +773,29 @@ fn what_was_to_come_is_kept_if_somebody_was_quicker() {
         file.has_only(if is_kept { &["x.before.song", "x.song"] } else { &["x.song"] });
         assert_eq!((house.news(0).text.as_str(), file.text().as_str()), (song.as_str(), song.as_str()));
     }
+}
+
+/// Nothing can be written, because the song's file says something that nobody can read. Then
+/// somebody writes where it stood before, and that stays there until the song has it.
+#[test]
+fn an_old_file_stays_until_the_song_is_written() {
+    let file = File::new("needed", BASS);
+    let house = House::open(&file.path(), Some("ada")).unwrap();
+    let mut editor = std::fs::File::options().write(true).open(file.path()).unwrap();
+    change(&house, "120", "90");
+    wait("the new one", || file.text().contains("bpm 90"));
+    file.replace("bpm 90\ntrack bass\nC4:1 what\n");
+    std::io::Write::write_all(&mut editor, BASS.replace("D4", "F4").as_bytes()).unwrap();
+    drop(editor);
+    let both = BASS.replace("120", "90").replace("D4", "F4");
+    wait("the late one in the song", || house.news(0).text == both);
+    std::thread::sleep(Duration::from_secs(4));
+    let late = BASS.replace("D4", "F4");
+    let files: Vec<_> = std::fs::read_dir(&file.0).unwrap().map(|file| file.unwrap().path()).collect();
+    assert!(files.iter().any(|path| std::fs::read_to_string(path).is_ok_and(|text| text == late)), "{:?}", file.names());
+    file.replace(&BASS.replace("120", "90"));
+    wait("both in the file", || file.text() == both);
+    file.has_only(&["x.song"]);
 }
 
 /// A cable from one to the other, as islandmail lays it.

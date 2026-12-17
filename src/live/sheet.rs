@@ -169,10 +169,16 @@ pub(super) fn clear_up(
     all.into_iter().filter_map(show).collect()
 }
 
-/// What a new file is called until it's whole.
-fn coming(path: &Path) -> PathBuf {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    path.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
+/// What a new file is called until it's whole and has come.
+fn coming(path: &Path, number: u64) -> PathBuf {
+    path.with_file_name(format!(".{}.{number}.tmp", path.file_name().unwrap_or_default().to_string_lossy()))
+}
+
+/// A file that wasn't there before, with this text or not at all.
+fn begin(path: &Path, text: &str) -> io::Result<()> {
+    let mut file = std::fs::File::options().write(true).create_new(true).open(path)?;
+    // (half a song would be taken for one that somebody has cut)
+    io::Write::write_all(&mut file, text.as_bytes()).inspect_err(|_| drop(std::fs::remove_file(path)))
 }
 
 fn named(path: &Path, number: u64, stood: u64, new: u64) -> PathBuf {
@@ -252,11 +258,18 @@ impl Sheet {
 
     /// A new one with this text. A file that is there already stays as it is.
     pub fn new(path: &Path, text: &str) -> Result<Self, String> {
-        // (it comes whole: half a song would be taken for one that somebody has cut, and
-        // into an empty one an editor may have written before us)
-        let new = coming(path);
-        let come = std::fs::write(&new, text).and_then(|()| place(&new, path));
-        come.inspect_err(|_| drop(std::fs::remove_file(&new))).map_err(|e| format!("{}: {e}", path.display()))?;
+        // (whole from the first moment: an editor that finds it empty may save, and then we
+        // would write over that)
+        let new = coming(path, now());
+        let came = begin(&new, text).and_then(|()| come(&new, path).inspect_err(|_| drop(std::fs::remove_file(&new))));
+        let done = match came {
+            // (this disk can't say that a name is taken)
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => begin(path, text),
+            done => done,
+        };
+        done.map_err(|e| format!("{}: {e}", path.display()))?;
+        #[cfg(test)]
+        tests::hold(path);
         // (not read again: if it says something else by now, somebody has saved, and that
         // is news)
         Ok(Self::with(path, None, text.to_string()))
@@ -273,21 +286,24 @@ impl Sheet {
     pub fn inherit(&mut self) {
         let Ok(path) = std::fs::canonicalize(&self.path) else { return };
         let mut all = were(&path);
-        // (an editor's have other names)
-        for (_, ours) in beside(&path, ".tmp").into_iter().filter(|(what, _)| what.parse::<u32>().is_ok()) {
-            let is_this = |file: &Path, new| std::fs::read(file).is_ok_and(|text| hash(&text) == new);
-            // Whole, and the last one has given its place to it: then somebody has saved
-            // before it came. Any other has got there, or may be half of a text
-            let last = all.last().map(|(number, stood, new, _)| (number + 1, *stood, *new));
-            if let Some((number, stood, new)) = last.filter(|last| is_this(&ours, last.2) && !is_this(&path, last.2)) {
-                let was = named(&path, number, stood, new);
-                // (if that fails it stays for whoever comes next)
-                if place(&ours, &was).is_ok() {
-                    all.push((number, stood, new, was));
-                }
+        let song = std::fs::read(&path).unwrap_or_default();
+        // A text that never came because whoever was to put it there was stopped. (An
+        // editor's have other names)
+        for (_, ours) in beside(&path, ".tmp").into_iter().filter(|(what, _)| what.parse::<u64>().is_ok()) {
+            let Ok(text) = std::fs::read(&ours) else { continue };
+            // (the song has all of it. It may also be its file, under a second name)
+            if song.starts_with(&text) {
+                let _ = std::fs::remove_file(ours);
                 continue;
             }
-            let _ = std::fs::remove_file(ours);
+            let new = hash(&text);
+            let last = all.iter().rev().find(|(_, _, came, _)| *came == new);
+            let (number, stood) = last.map_or_else(|| (now(), 0), |(number, stood, ..)| (number + 1, *stood));
+            // (if that fails it stays for whoever comes next)
+            let was = named(&path, number, stood, new);
+            if place(&ours, &was).is_ok() {
+                all.push((number, stood, new, was));
+            }
         }
         for (number, stood, new, path) in all {
             self.number = self.number.max(number);
@@ -503,11 +519,8 @@ impl Sheet {
         let was = self.was(&path, text);
         let old = self.were.last().filter(|_| self.half).map_or(&path, |before| &before.path);
         let half = std::cell::Cell::new(self.half);
-        let new = coming(&path);
+        let new = coming(&path, self.number);
         let fill = || -> io::Result<bool> {
-            // (one that was left there may be the song's file under a second name)
-            let _ = std::fs::remove_file(&new);
-            std::fs::write(&new, text)?;
             match std::fs::metadata(old) {
                 Ok(old) => std::fs::set_permissions(&new, old.permissions())?,
                 // (if the old one is lost as well, this is all there is of the song)
@@ -530,7 +543,13 @@ impl Sheet {
                 done => done.map(|()| true),
             }
         };
-        let done = fill();
+        let done = begin(&new, text).and_then(|()| {
+            let done = fill();
+            if !matches!(done, Ok(true)) {
+                let _ = std::fs::remove_file(&new);
+            }
+            done
+        });
         // (it may have left its place, and then somebody was quicker than the new one)
         if !self.half && (half.get() || was.exists()) {
             self.gave_way(was, text, Instant::now());
@@ -540,7 +559,6 @@ impl Sheet {
             self.says = text.to_string();
             (self.seen, self.since, self.sure) = (stamp(&self.path.to_string_lossy()), Instant::now(), false);
         } else {
-            let _ = std::fs::remove_file(&new);
             self.sure = false;
         }
         done
@@ -641,6 +659,8 @@ fn place(file: &Path, path: &Path) -> io::Result<()> {
         // (a network drive may say no to what it has just done)
         Err(_) if ours.is_some() && ours == which(path) => {}
         Err(_) if path.exists() => return Err(io::ErrorKind::AlreadyExists.into()),
+        // (Linux says "not permitted" where a file can have only one name)
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(io::ErrorKind::Unsupported.into()),
         done => done?,
     }
     match std::fs::remove_file(file) {
@@ -721,9 +741,8 @@ fn come(new: &Path, path: &Path) -> io::Result<()> {
     let since = Instant::now();
     loop {
         match place(new, path) {
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists && since.elapsed() < BLINK => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::Unsupported) => return Err(e),
+            Err(_) if since.elapsed() < BLINK => std::thread::sleep(Duration::from_millis(5)),
             done => return done,
         }
     }
@@ -748,8 +767,11 @@ mod tests {
         super::swap(new, path, was)
     }
 
+    /// A new file that somebody writes in before `Sheet::new` is done.
+    static HELD_NEW: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
     pub(super) fn hold(path: &Path) {
-        if HELD.lock().unwrap().as_deref() == Some(path) {
+        if [&HELD, &HELD_NEW].iter().any(|held| held.lock().unwrap().as_deref() == Some(path)) {
             std::thread::sleep(Duration::from_secs(1));
         }
     }
@@ -1036,6 +1058,30 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A new file is whole from the first moment, and an editor saves there before anyone has
+    /// looked again: that is news.
+    #[test]
+    fn what_is_saved_in_a_new_file_at_once_is_heard() {
+        let dir = std::env::temp_dir().join(format!("patina-new-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.song");
+        *HELD_NEW.lock().unwrap() = Some(path.clone());
+        let mut sheet = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !path.exists() {
+                    std::thread::yield_now();
+                }
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), "bpm 120\n");
+                std::fs::write(&path, "bpm 121\n").unwrap();
+            });
+            Sheet::new(&path, "bpm 120\n").unwrap()
+        });
+        assert_eq!(heard(&mut sheet), (Ok("bpm 121\n".to_string()), None));
+        assert!(Sheet::new(&path, "bpm 122\n").is_err());
+        assert_eq!((names(&dir), std::fs::read_to_string(&path).unwrap()), (vec!["x.song".to_string()], "bpm 121\n".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Two want one name at the same moment: one gets it, and the other's file stays.
     #[test]
     fn a_name_goes_to_one_of_two() {
@@ -1043,7 +1089,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let [to, one, two] = ["x.song", "one", "two"].map(|name| dir.join(name));
         for round in 0..200 {
-            [&one, &two].map(|file| std::fs::write(file, file.to_str().unwrap()).unwrap());
+            [&one, &two].into_iter().for_each(|file| std::fs::write(file, file.to_str().unwrap()).unwrap());
             let at_once = std::sync::Barrier::new(2);
             let get = |file: &Path| {
                 at_once.wait();
@@ -1061,7 +1107,7 @@ mod tests {
             texts.sort();
             assert_eq!(texts, [&one, &two].map(|file| file.to_str().unwrap().to_string()));
             assert_eq!(names(&dir).len(), 2);
-            [&to, left].map(|file| std::fs::remove_file(file).unwrap());
+            [&to, left].into_iter().for_each(|file| std::fs::remove_file(file).unwrap());
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
