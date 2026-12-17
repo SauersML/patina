@@ -160,6 +160,11 @@ impl Splicer {
         song
     }
 
+    /// When the song is over, played live, seconds.
+    pub fn is_over_at(&self) -> f64 {
+        self.song.lock().is_over_at()
+    }
+
     /// That song is heard now. What was sung since it was copied may have gone to
     /// the engine before, so it is sent once more.
     pub fn catch_up(&self) {

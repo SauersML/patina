@@ -21,6 +21,7 @@ use patina::surface;
 use patina::tune::booth::{self, Booth, Speaker};
 use patina::tune::roll;
 use patina::tune::splice::Tray;
+use patina::ui::space::Space;
 use patina::ui::{Doorbell, Seen, SynthUI, AUDIBLE};
 use patina::voice_manager::VoiceManager;
 
@@ -99,8 +100,8 @@ impl SynthApp {
             self.sound.turn_to(&Order::just(&path, false), put_away).map_err(|e| e.to_string())
         };
         match pages {
-            Ok((surface, tuner)) => {
-                self.ui.turn_to_a_song(surface, tuner);
+            Ok((surface, tuner, space)) => {
+                self.ui.turn_to_a_song(surface, tuner, space);
                 if let Some(words) = kept {
                     self.ui.say(words);
                 }
@@ -146,6 +147,8 @@ struct Opened {
     deck: Option<Deck>,
     surface: Option<surface::Page>,
     tuner: Option<roll::Page>,
+    /// For a song on the panel without a page of its own.
+    space: Option<Space>,
 }
 
 /// What the command line asks to be played.
@@ -155,17 +158,20 @@ struct Order {
     keys: Option<String>,
     /// Go on with the song's new text whenever its file is saved.
     watch: bool,
-    /// The window is the song, and it stands still until Space plays it.
+    /// The window is the song.
     surface: bool,
+    /// It stands still until Space plays it.
+    waits: bool,
 }
 
 impl Order {
-    /// A song that is opened by its name alone shows itself: it stands still until Space
-    /// plays it, and goes on with what is saved in its file. (A MIDI file has no text to
-    /// pull at, and plays on the panel.)
+    /// A song that is opened by its name alone stands still until Space plays it. It shows
+    /// itself, and goes on with what is saved in its file. (A MIDI file has no text to
+    /// pull at, and is on the panel.)
     fn just(path: &str, watch: bool) -> Self {
         let surface = has_extension(path, &["song"]);
-        Order { song: Some(path.to_string()), patch: None, keys: None, watch: watch || surface, surface }
+        let watch = watch || surface;
+        Order { song: Some(path.to_string()), patch: None, keys: None, watch, surface, waits: true }
     }
 
     /// Every song comes in here, by the command line, by a double-click or dropped on the
@@ -173,20 +179,21 @@ impl Order {
     fn open(&self, rate: f32, osc: bool, booth: Arc<Booth>) -> Result<Opened, Box<dyn std::error::Error>> {
         let (engine, deck, read) = self.set_up(rate, osc)?;
         // (before the audio callback has the relay)
-        let mut line = deck.as_ref().and_then(|(_, relay)| Some(relay.as_ref()?.line()));
-        let mut surface = None;
-        if self.surface {
-            if let Some((path, line)) = self.song.as_deref().zip(line.take()) {
-                surface = Some(surface::Page::open(path, Arc::clone(&booth), line)?);
-            }
-        }
-        let tuner = self.song.as_deref().zip(read).and_then(|(path, read)| {
-            roll::Page::open(path, read, booth, line).unwrap_or_else(|e| {
+        let line = || deck.as_ref().and_then(|(_, relay)| Some(relay.as_ref()?.line()));
+        let (mut surface, mut tuner, mut space) = (None, None, None);
+        if let (true, Some(path), Some(line)) = (self.surface, &self.song, line()) {
+            surface = Some(surface::Page::open(path, booth, line)?);
+        } else if let (Some(path), Some(mut read)) = (&self.song, read) {
+            let to_play = read.copy_to_play();
+            tuner = roll::Page::open(path, read, Arc::clone(&booth), line()).unwrap_or_else(|e| {
                 eprintln!("the tuner stays closed: {e}");
                 None
-            })
-        });
-        Ok(Opened { engine, deck, surface, tuner })
+            });
+            if let (None, Some(line)) = (&tuner, line()) {
+                space = Some(Space::new(line, booth, to_play, self.waits));
+            }
+        }
+        Ok(Opened { engine, deck, surface, tuner, space })
     }
 
     /// An engine for `rate` with everything on it, and the song as it was read, for
@@ -219,14 +226,14 @@ impl Order {
             .map(|names| patina::keys::twins(&mut song, names).map_err(|e| format!("--keys {e}")))
             .transpose()?
             .unwrap_or_default();
-        if self.surface {
+        if self.waits {
             patina::watch::at_rest(&mut song);
         }
         let relay = (!osc).then(|| {
             let offers: Vec<_> = sounds.iter().map(|s| s.offer.clone()).collect();
             patina::watch::follow(path, seen, self.patch.as_deref(), &song, &offers, rate, VOICES)
         });
-        if !self.surface {
+        if !self.waits {
             // (with a relay more is laid out in time; without one it goes round for so long)
             song.go_round(0.0, 3600.0);
         }
@@ -431,12 +438,12 @@ impl Sound {
         &mut self,
         order: &Order,
         put_away: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(Option<surface::Page>, Option<roll::Page>), Box<dyn std::error::Error>> {
+    ) -> Result<(Option<surface::Page>, Option<roll::Page>, Option<Space>), Box<dyn std::error::Error>> {
         let output = Output::find();
         let rate = output.as_ref().map_or(self.rate, Output::rate);
         let tray: Arc<Tray> = Arc::default();
         let (booth, speaker) = booth::open(rate, Arc::clone(&tray));
-        let Opened { engine, deck, surface, tuner } = order.open(self.rate, false, booth)?;
+        let Opened { engine, deck, surface, tuner, space } = order.open(self.rate, false, booth)?;
         put_away()?;
         // (the old song's output goes first: it holds the old song)
         self.outlet = None;
@@ -448,7 +455,7 @@ impl Sound {
             Ok(output) => self.open(output, speaker),
             Err(e) => self.explain(e.to_string()),
         }
-        Ok((surface, tuner))
+        Ok((surface, tuner, space))
     }
 
     /// Play on after a gap, or for the first time: a song goes on where it was,
@@ -701,7 +708,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     // (without an output the speaker goes, and the note page is silent)
     let tray: Arc<Tray> = Arc::default();
     let (booth, speaker) = booth::open(rate, Arc::clone(&tray));
-    let Opened { mut engine, deck, surface, tuner } = order.open(rate, osc.is_some(), booth)?;
+    let Opened { mut engine, deck, surface, tuner, space } = order.open(rate, osc.is_some(), booth)?;
     let osc = osc.map(|address| osc::listen(address, &mut engine)).transpose()?;
 
     let voice_manager = Arc::new(Mutex::new(engine));
@@ -735,6 +742,9 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     }
     if let Some(page) = surface {
         ui.set_surface(page);
+    }
+    if let Some(space) = space {
+        ui.set_space(space);
     }
     #[cfg(target_os = "macos")]
     finder::listen();
@@ -1024,7 +1034,8 @@ USAGE:
     patina <song>                            open a song as one picture: Space plays
                                              it and stops it, the mouse pulls its
                                              notes, straight into the file
-                                             (docs/playing.md)
+                                             (docs/playing.md). A MIDI file is
+                                             opened in the synth's window
     patina --play <song>                     play it at once, in the synth's window
     patina --play <song> --watch             ... and go on with the new text, at the
                                              same beat, whenever the file is saved
@@ -1324,7 +1335,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Order::just(path, watch)
         }
-        _ => Order { song: own(song_path), patch: own(patch), keys: own(keys), watch, surface },
+        _ => Order { song: own(song_path), patch: own(patch), keys: own(keys), watch, surface, waits: surface },
     };
     #[cfg(windows)]
     let unread = close_our_own_terminal();
@@ -1349,7 +1360,7 @@ mod tests {
     /// The output isn't there yet, or it's still waking up.
     #[test]
     fn keys_pressed_before_the_first_block_do_not_strike_in_it() {
-        let order = super::Order { song: None, patch: None, keys: None, watch: false, surface: false };
+        let order = super::Order { song: None, patch: None, keys: None, watch: false, surface: false, waits: false };
         let (mut engine, ..) = order.set_up(48_000.0, false).unwrap();
         engine.note_on(60, 0.8);
         assert!(!engine.held_note_states().contains(&true));
@@ -1524,7 +1535,7 @@ mod tests {
         std::fs::write(&path, SONG).unwrap();
         let play = |osc: bool| {
             let song = Some(path.to_string_lossy().into_owned());
-            let order = Order { song, patch: None, keys: None, watch: false, surface: false };
+            let order = Order { song, patch: None, keys: None, watch: false, surface: false, waits: false };
             let (vm, deck, _) = order.set_up(48_000.0, osc).unwrap();
             let mut deck = deck.unwrap();
             deck.0.cue().store(true, Ordering::Relaxed);
@@ -1555,7 +1566,7 @@ mod tests {
         std::fs::write(&path, SONG).unwrap();
         let open = || {
             let song = Some(path.to_string_lossy().into_owned());
-            let order = Order { song, patch: None, keys: None, watch: true, surface: true };
+            let order = Order { song, patch: None, keys: None, watch: true, surface: true, waits: true };
             let (vm, deck, _) = order.set_up(48_000.0, false).unwrap();
             let deck = deck.unwrap();
             let line = deck.1.as_ref().unwrap().line();
@@ -1607,6 +1618,80 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
+    /// A MIDI file has no picture. Opened by its name or with a double-click it waits on the
+    /// panel; Space plays it, stops it, and goes on from there. With `--play` it starts at
+    /// once, and Space stops that too.
+    #[test]
+    fn space_plays_a_midi_file_and_stops_it() {
+        use super::*;
+        // Twenty notes, one after the other, each a beat long: ten seconds
+        let mut notes = Vec::new();
+        for _ in 0..20 {
+            notes.extend([0, 0x90, 60, 100, 96, 0x80, 60, 64]);
+        }
+        notes.extend([0, 0xff, 0x2f, 0]);
+        let mut midi = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0".to_vec();
+        midi.push(notes.len() as u8);
+        midi.extend(notes);
+        let path = std::env::temp_dir().join(format!("patina-space-plays-{}.mid", std::process::id()));
+        std::fs::write(&path, midi).unwrap();
+        let path = path.to_string_lossy().into_owned();
+
+        struct Live(Mutex<VoiceManager>, Deck, Speaker, Space);
+        let open = |order: Order| {
+            let (booth, speaker) = booth::open(48_000.0, Arc::default());
+            let Opened { engine, deck, surface, tuner, space } = order.open(48_000.0, false, booth).unwrap();
+            assert!(surface.is_none() && tuner.is_none());
+            let deck = deck.unwrap();
+            deck.0.cue().store(true, Ordering::Relaxed);
+            Live(Mutex::new(engine), deck, speaker, space.unwrap())
+        };
+        // as fast as a sound card asks, for so many hundredths of a second: how loud it gets
+        let hear = |Live(vm, deck, speaker, space): &mut Live, hundredths: usize| {
+            let (bell, mut seen, mut most) = (Doorbell::default(), None, 0.0f32);
+            for _ in 0..hundredths {
+                let mut block = [0.0f32; 2 * 480];
+                write_data(&mut block, 2, vm, Some(&mut *deck), None, None, speaker, &bell, &mut seen);
+                most = block.iter().fold(most, |most, x| most.max(x.abs()));
+                space.hear().unwrap();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            most
+        };
+        let strike = |live: &mut Live| {
+            live.3.strike();
+            let there = (0..1000).any(|_| {
+                hear(live, 1);
+                !live.3.is_asked()
+            });
+            assert!(there, "nothing became of Space");
+        };
+
+        let mut live = open(Order::just(&path, false));
+        assert!(live.3.waits());
+        assert_eq!(hear(&mut live, 50), 0.0, "it doesn't wait");
+        strike(&mut live);
+        assert!(!live.3.waits());
+        assert!(hear(&mut live, 150) > 1e-2, "Space plays nothing");
+        let stopped = live.1 .0.place();
+        assert!((1.0..4.0).contains(&stopped), "{stopped}");
+        strike(&mut live);
+        hear(&mut live, 50);
+        assert!(hear(&mut live, 100) < 1e-3, "it plays on");
+        strike(&mut live);
+        let goes_on = live.1 .0.place();
+        assert!((stopped - 0.05..stopped + 1.0).contains(&goes_on), "stopped at {stopped}, goes on at {goes_on}");
+        assert!(hear(&mut live, 80) > 1e-2, "it doesn't go on");
+
+        let song = Some(path.clone());
+        let mut live = open(Order { song, patch: None, keys: None, watch: false, surface: false, waits: false });
+        assert!(!live.3.waits() && hear(&mut live, 100) > 1e-2, "--play waits");
+        strike(&mut live);
+        hear(&mut live, 50);
+        assert!(hear(&mut live, 50) < 1e-3, "Space doesn't stop it");
+        std::fs::remove_file(&path).unwrap();
+    }
+
     /// `patina x.song` is the song, still until Space and with its file followed.
     #[test]
     fn a_song_opened_by_its_name_shows_itself() {
@@ -1618,7 +1703,7 @@ mod tests {
             ("c.mid", true, false, true),
         ] {
             let order = Order::just(path, watch);
-            assert_eq!((order.surface, order.watch), (shows, follows), "{path}");
+            assert_eq!((order.surface, order.watch, order.waits), (shows, follows, true), "{path}");
         }
         let by_itself = |line: &str| read_words(&mut line.split(' ').map(String::from).collect());
         assert_eq!(by_itself("patina x.song"), Ok(true));
@@ -1649,7 +1734,7 @@ mod tests {
         let (song, midi) = (file("a.song", song), file("a.mid", midi));
         let order = |song: &Option<String>, patch: Option<&str>| {
             let patch = patch.map(String::from);
-            Order { song: song.clone(), patch, keys: None, watch: false, surface: false }
+            Order { song: song.clone(), patch, keys: None, watch: false, surface: false, waits: false }
         };
         let second = |vm: &Mutex<VoiceManager>, mut deck: Option<Deck>| {
             let (mut speaker, bell) = (booth::open(48_000.0, Arc::default()).1, Doorbell::default());
@@ -1688,7 +1773,7 @@ mod tests {
             struck(&vm);
             let (engine, deck) = set_up();
             *vm.lock() = engine;
-            ui.turn_to_a_song(None, None);
+            ui.turn_to_a_song(None, None, None);
             assert!(second(&vm, deck) == by_itself, "{:?} dropped on an empty window", order.song);
         }
 
@@ -1735,7 +1820,7 @@ mod tests {
     #[test]
     fn nothing_waits_for_an_output_that_waits_for_an_answer() {
         use super::*;
-        let empty = Order { song: None, patch: None, keys: None, watch: false, surface: false };
+        let empty = Order { song: None, patch: None, keys: None, watch: false, surface: false, waits: false };
         let mut sound = without_an_output(empty.set_up(48_000.0, false).unwrap().0);
         let (answer, answered) = std::sync::mpsc::channel::<()>();
         sound.outlet = Some(Outlet::open(move |_| {
@@ -1768,7 +1853,7 @@ mod tests {
         };
         let good = file("good.song", "bpm 120\ntrack a\nC4:4\n");
         let bad = file("bad.song", "bpm 120\ntrack a patch=nobody-has-this\nC4:4\n");
-        let empty = Order { song: None, patch: None, keys: None, watch: false, surface: false };
+        let empty = Order { song: None, patch: None, keys: None, watch: false, surface: false, waits: false };
         let engine = empty.set_up(48_000.0, false).unwrap().0;
         let mut sound = without_an_output(engine);
         let mut ui = window(Arc::clone(&sound.voice_manager), false, false);
@@ -1778,10 +1863,10 @@ mod tests {
         assert!(sound.turn_to(&Order::just(&good, false), || Err("the disk is full".into())).is_err());
         assert!(sound.song.is_none() && sound.voice_manager.lock().held_note_states()[60]);
 
-        let (surface, tuner) = sound.turn_to(&Order::just(&good, false), || Ok(())).unwrap();
-        assert!(surface.is_some() && tuner.is_none() && sound.song.is_some());
+        let (surface, tuner, space) = sound.turn_to(&Order::just(&good, false), || Ok(())).unwrap();
+        assert!(surface.is_some() && tuner.is_none() && space.is_none() && sound.song.is_some());
         assert!(!sound.voice_manager.lock().held_note_states()[60], "the old engine's note hangs");
-        ui.turn_to_a_song(surface, tuner);
+        ui.turn_to_a_song(surface, tuner, space);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, patina::ui::WINDOW.into())),
             ..Default::default()

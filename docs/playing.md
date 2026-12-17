@@ -3,9 +3,9 @@
 ## The window
 
 - **Keys**: the row Z to M is the lower keyboard (its sharps on S D G H J), the row Q to ] the upper one, an octave up (sharps on 2 3 5 6 7 9 0 =). The arrow keys shift the octave. The mouse plays the keys on the screen.
-- **Space holds**: strike a note, and it sounds until the next Space, so that one hand can play and turn the knobs. The bar under the keys does the same with the mouse, and a MIDI keyboard's pedal moves it too. (With the Tuner open, Space plays the song.)
+- **Space holds**: strike a note, and it sounds until the next Space, so that one hand can play and turn the knobs. The bar under the keys does the same with the mouse, and a MIDI keyboard's pedal moves it too. Where you have opened a song or a MIDI file, Space plays and stops that, and the bar holds the notes.
 - **Drums**: `,` kick, `.` snare, `/` clap, `K` closed hat, `L` open hat, `;` rim, `'` a soft snare; Shift for an accent. Or click the pads: where you click is how hard. "Keys play" on the Drums page puts them on the piano's keys ([more](#drums-on-the-keys)).
-- **With a song that plays at once** (`--play`) the window opens on the settings that `--render` starts from too, and no sound at the top is chosen. One you choose there brings its own volume and room, and the song gets those as well. A double-click on a knob takes it back to where the song starts with it.
+- **With a song that plays at once** (`--play`) the window opens on the settings that `--render` starts from too, and no sound at the top is chosen. One you choose there brings its own volume and room, and the song gets those as well. Space stops the song, and plays it again. A double-click on a knob takes it back to where the song starts with it.
 - **Macros**: a sound that has [macros](synth.md#macros), like Growler, has a page "Play" for them. Beside each knob you see what it moves and how far. Drag across that picture to turn it.
 - Knobs, waveforms and the list of sounds at the top work while you play. A MIDI keyboard is found by itself, also when you plug it in later (on a Mac, the IAC driver counts as one).
 
@@ -157,7 +157,8 @@ only echoes and the room fade out by themselves, and what a freeze or a stutter 
 stays until it is switched off. The song goes on with its next notes.
 All notes off (CC 123) ends what you hold and leaves a playing song alone.
 
-`patina --play tune.mid --patch ember` plays a MIDI file, every melodic channel on
+A MIDI file opens like a song (`patina tune.mid`), in the synth's window, and waits for Space.
+`patina --play tune.mid --patch ember` plays it at once, every melodic channel on
 that patch. An instrument is a channel if the file says which sounds it wants (program
 changes). If it names none, or several for one channel, each track is an instrument of
 its own, because sequencers put all their tracks on channel 1. Channel 10 is the drum
