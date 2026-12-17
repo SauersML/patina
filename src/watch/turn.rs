@@ -272,7 +272,7 @@ mod tests {
     fn knobs_go_where_the_new_text_has_them() {
         let new = SONG.replace("track line gain=0.5", "track line gain=0.1");
         let turn = between(SONG, &new, 2.1).unwrap();
-        assert!(matches!(turn.now[..], [EventKind::Param { param: Param::Gain, .. }]), "{:?}", turn.now);
+        assert!(matches!(turn.now[..], [EventKind::Param { param: Param::TrackGain, .. }]), "{:?}", turn.now);
         assert!(between(&format!("{SONG}set reverb_wet=0.2\n"), SONG, 2.1).is_none());
     }
 

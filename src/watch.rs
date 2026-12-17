@@ -1330,7 +1330,8 @@ mod tests {
         assert_eq!(crossed.vm.wheels(), plain.vm.wheels());
         // the new engine sounded from its first sample on
         let back = crossed.relay.handover.to_thread.lock();
-        let first: Vec<f32> = back.as_ref().unwrap().fade.iter().map(|x| x.0).collect();
+        let Some((Change::Take(take), true)) = back.as_ref() else { panic!("it never changed over") };
+        let first: Vec<f32> = take.fade.iter().map(|x| x.0).collect();
         assert!((level(&first) - between(&plain, 4.0, 5.0)).abs() < 3.0, "it came in at {} dB", level(&first));
     }
 
