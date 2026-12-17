@@ -1,0 +1,538 @@
+// One song, many hands.
+//
+// Everyone who has a song open holds the text it began with and every edit
+// since, in one order that is everyone's: by a count, one more than the
+// highest its maker had seen, then by name. Same edits, same song, and nobody
+// is the server. There is one rule: an edit fits if what it replaces still
+// stands there in one piece. If not it is set aside, for everyone, with the
+// reason. The text alone decides that, never the song reader: a missing
+// recording or an older Patina must not make two people hear two songs.
+//
+// What they say to each other is text, a line a message:
+//
+//   patina 1 otter.k3x9 has 27 9f3c2a11d0e45b67 lark.9q2a/4
+//   song "bpm 120\ntrack bass\nC4:1 D4\n"
+//   edit 5 otter.k3x9/1 | start@19 "C4" => "E4" | after start@26 "\n" before end => "R:2\n"
+//   edit 6 lark.9q2a/5 | otter.k3x9/1@0 "E4" => "F4"
+//   back 7 lark.9q2a/6 of lark.9q2a/5
+//   ready
+//
+// The first says who I am and what I have: a song of 27 bytes with that
+// hash, and lark's first four edits. The answer is what I lack, then `ready`.
+// `start@19 "C4"` are the characters 19 bytes into the text it began with,
+// `otter.k3x9/1@0 "E4"` those that otter's first edit brought: a place stays
+// right while others write above it. 5, 6 and 7 are the counts. An edit gets
+// its count when it is sent, so whoever was away comes last and pushes nobody
+// aside. Quotes are written as in Rust.
+//
+// Someone else brings the lines from one to the other, in order: connect,
+// then hand over what `lines` gives and `hear` what comes. When the way
+// breaks, leave and connect again. The window, an agent and a friend far away
+// all do the same.
+
+mod lines;
+mod page;
+mod words;
+
+use page::{Edit, Fate, Old, Page, Piece, What, Why};
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
+use std::ops::Range;
+
+/// The longest song, in bytes. All of Patina's own are below 0.25 MB.
+const LONGEST_SONG: usize = 1 << 20;
+/// The longest line said or heard: whoever brings them needn't read further.
+pub const LONGEST_LINE: usize = 1 << 23;
+/// So many bytes of edits, and so many edits, and then no more.
+const MOST_BYTES: usize = 1 << 26;
+const MOST_EDITS: usize = 50_000;
+/// So many bytes of earlier texts are kept, to compare a file with.
+const PAST: usize = 1 << 24;
+/// An edit that comes late takes its place among the last so many without
+/// all the others being gone through again.
+const LATELY: usize = 32;
+/// The count of an edit that nobody else has seen yet.
+const LATER: u64 = u64::MAX;
+
+/// `old`, at byte `at` of a text, becomes `new`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Splice {
+    pub at: usize,
+    pub old: String,
+    pub new: String,
+}
+
+/// Why a line was not taken, or an edit not made.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refused {
+    Unclear,
+    TooLong,
+    Full,
+    OtherVersion,
+    OtherSong,
+    NoSong,
+    SameName,
+    /// An edit from before this one never came.
+    Missing,
+    Untrue,
+    NotThere,
+    Nothing,
+    /// Somebody has changed it since.
+    Changed(String),
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let why = match self {
+            Refused::Unclear => "that is no line Patina knows",
+            Refused::TooLong => "that is too long for a song",
+            Refused::Full => "this song has had too many edits: open it again to go on",
+            Refused::OtherVersion => "the other side is another version of Patina",
+            Refused::OtherSong => "the other side has another song open",
+            Refused::NoSong => "there is no song yet",
+            Refused::SameName => "somebody else goes by the same name",
+            Refused::Missing => "an edit from before this one never came",
+            Refused::Untrue => "it says something about the song that isn't so",
+            Refused::NotThere => "the song says something else there",
+            Refused::Nothing => "there is nothing to take back",
+            Refused::Changed(by) => return write!(f, "{} has changed it since", called(by)),
+        };
+        f.write_str(why)
+    }
+}
+
+/// An edit that didn't fit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Aside {
+    /// For `again`.
+    pub edit: usize,
+    pub who: String,
+    /// Where in the text it would have been, and so what stands there.
+    pub at: Range<usize>,
+    pub wanted: String,
+    /// Whose edit is in the way.
+    pub by: String,
+    pub why: String,
+}
+
+/// Somebody at the other end.
+#[derive(Default)]
+struct Link {
+    lines: Vec<String>,
+    /// It has said what it has, and so hears everything new.
+    open: bool,
+    /// It has told all that I lacked.
+    ready: bool,
+}
+
+pub struct Song {
+    me: String,
+    /// As they came. The first is the text it began with.
+    edits: Vec<Edit>,
+    /// The same, in everyone's order.
+    order: Vec<usize>,
+    /// Each maker's own, first to last.
+    makers: BTreeMap<String, Vec<usize>>,
+    highest: u64,
+    bytes: usize,
+    /// The page after the first so many of `order`: all of them, once settled.
+    page: (usize, Page),
+    /// The same some edits ago.
+    early: (usize, Page),
+    text: String,
+    /// The latest texts, each with the number of edits it knew.
+    past: VecDeque<(usize, String)>,
+    /// What the file says, and in which version that was written.
+    file: (usize, String),
+    /// The version in which the file was last changed from outside.
+    read: usize,
+    links: BTreeMap<usize, Link>,
+    linked: usize,
+    /// Own edits that `undo` has said others changed.
+    passed: Vec<usize>,
+}
+
+/// A name nobody else has: `otter` becomes something like `otter.k3x9a`.
+pub fn new_name(name: &str) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut n = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    let name: String = name.chars().filter(|c| c.is_alphanumeric() || "-_".contains(*c)).take(24).collect();
+    let mut tag = || {
+        let digit = (n % 32) as u32;
+        n /= 32;
+        char::from_digit(digit, 32).unwrap_or('0')
+    };
+    let tag: String = (0..5).map(|_| tag()).collect();
+    format!("{}.{tag}", if name.is_empty() { "someone" } else { &name })
+}
+
+/// The name without what makes it the only one.
+pub fn called(who: &str) -> &str {
+    who.rsplit_once('.').map_or(who, |(name, _)| name)
+}
+
+impl Song {
+    /// A song from a file. `me` comes from `new_name`.
+    pub fn open(me: &str, text: &str) -> Result<Self, Refused> {
+        let mut song = Self::join(me);
+        song.begin(text)?;
+        song.settle();
+        song.file = (song.version(), text.to_string());
+        Ok(song)
+    }
+
+    /// A song that others have open: it comes with the first who connects.
+    pub fn join(me: &str) -> Self {
+        Self {
+            me: me.to_string(),
+            edits: Vec::new(),
+            order: Vec::new(),
+            makers: BTreeMap::new(),
+            highest: 0,
+            bytes: 0,
+            page: (0, Page::default()),
+            early: (0, Page::default()),
+            text: String::new(),
+            past: VecDeque::new(),
+            file: (0, String::new()),
+            read: 0,
+            links: BTreeMap::new(),
+            linked: 0,
+            passed: Vec::new(),
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Goes up with every edit. 0: there is no song yet.
+    pub fn version(&self) -> usize {
+        self.edits.len()
+    }
+
+    pub fn who(&self, edit: usize) -> &str {
+        self.edits.get(edit).map_or("", |e| &e.who)
+    }
+
+    /// My edit: what the text said in `version`, and what it says instead.
+    /// If others have changed that since, it is set aside like any other.
+    /// None: it changes nothing.
+    pub fn edit(&mut self, version: usize, splices: &[Splice]) -> Result<Option<usize>, Refused> {
+        if self.edits.is_empty() {
+            return Err(Refused::NoSong);
+        }
+        if version == 0 || version > self.version() {
+            return Err(Refused::NotThere);
+        }
+        let then;
+        let page = if version == self.version() {
+            &self.page.1
+        } else {
+            then = self.page_in(version);
+            &then
+        };
+        let text = page.text(&self.edits);
+        let changes = words::changes(&text, splices).ok_or(Refused::NotThere)?;
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let mut brings = String::new();
+        let mut pieces = Vec::new();
+        for (range, new) in changes {
+            let part = |range: Range<usize>| page.standing(range).into_iter().map(|(_, chars)| chars);
+            let old = if range.is_empty() {
+                let left = text[..range.start].chars().next_back().map_or(0, char::len_utf8);
+                let right = text[range.start..].chars().next().map_or(0, char::len_utf8);
+                let at = range.start;
+                Old::Between(part(at - left..at).next(), part(at..at + right).next())
+            } else {
+                Old::These(part(range).collect())
+            };
+            let from = brings.len();
+            brings.push_str(&new);
+            pieces.push(Piece { old, new: from..brings.len() });
+        }
+        self.make(What::Pieces(pieces), brings).map(Some)
+    }
+
+    /// Take back my own last edit that still stands. If somebody has changed
+    /// it since, it stays, and the next `undo` goes on to the one before.
+    pub fn undo(&mut self) -> Result<usize, Refused> {
+        let mut out = vec![false; self.edits.len()];
+        for i in &self.order {
+            if let Some(Some(Fate::Stands { root, back })) = self.page.1.fate.get(*i) {
+                out[*root] = *back;
+            }
+        }
+        let own = self.makers.get(&self.me).map_or(&[][..], Vec::as_slice);
+        let stands = |i: &usize| self.page.1.fate[*i] == Some(Fate::Stands { root: *i, back: false }) && !out[*i];
+        let last: Vec<usize> = own.iter().copied().rev().filter(stands).collect();
+        for edit in last {
+            match self.take_back(edit) {
+                Err(Refused::Changed(_)) if self.passed.contains(&edit) => {}
+                taken => {
+                    if matches!(taken, Err(Refused::Changed(_))) {
+                        self.passed.push(edit);
+                    }
+                    return taken;
+                }
+            }
+        }
+        Err(Refused::Nothing)
+    }
+
+    /// Put back what stood there before an edit, whoever made it. An `undo`
+    /// can be taken back as well.
+    pub fn take_back(&mut self, edit: usize) -> Result<usize, Refused> {
+        if edit == 0 || edit >= self.edits.len() {
+            return Err(Refused::Nothing);
+        }
+        match self.page.1.clone().take_back(self.edits.len(), edit, &self.edits) {
+            Ok(_) => self.make(What::Back(edit), String::new()),
+            Err((_, Why::Changed(by) | Why::Split(by))) => Err(Refused::Changed(self.who(by).to_string())),
+            Err((_, Why::Rests(_))) => Err(Refused::Nothing),
+            Err((_, Why::TooLong)) => Err(Refused::TooLong),
+        }
+    }
+
+    /// Make an edit that was set aside once more, on top of what stands
+    /// there now.
+    pub fn again(&mut self, edit: usize) -> Result<Option<usize>, Refused> {
+        let Some(Edit { what: What::Pieces(pieces), brings, .. }) = self.edits.get(edit).filter(|_| edit > 0) else {
+            return Err(Refused::Nothing);
+        };
+        let mut splices = Vec::new();
+        for (p, piece) in pieces.iter().enumerate() {
+            let mut at = self.spot(edit, p);
+            if let Old::Between(left, _) = piece.old {
+                at = if left.is_some() { at.end..at.end } else { at.start..at.start };
+            }
+            let new = brings[piece.new.clone()].to_string();
+            splices.push(Splice { at: at.start, old: self.text[at].to_string(), new });
+        }
+        self.edit(self.version(), &splices)
+    }
+
+    /// What the file should say, if it says something else by now. Whoever
+    /// asks has to write it.
+    pub fn save(&mut self) -> Option<&str> {
+        if self.edits.is_empty() || self.file.1 == self.text {
+            return None;
+        }
+        self.file = (self.version(), self.text.clone());
+        Some(&self.text)
+    }
+
+    /// The file, as it was found on disk. What an editor or git has changed
+    /// in it becomes an edit. It is compared with the closest text since the
+    /// file was last changed that way, so that an older copy doesn't take
+    /// back what others have done meanwhile. A file that is an earlier text
+    /// to the letter was put back on purpose.
+    pub fn outside(&mut self, file: &str) -> Result<Option<usize>, Refused> {
+        if self.edits.is_empty() || file == self.file.1 {
+            return Ok(None);
+        }
+        if file.len() > LONGEST_SONG {
+            return Err(Refused::TooLong);
+        }
+        let known = |version: usize| self.past.iter().rev().find(|(v, _)| *v <= version);
+        let put_back = self.past.iter().any(|(_, text)| text == file);
+        let written = known(self.file.0).filter(|_| put_back);
+        let recent = self.past.iter().rev().filter(|(v, _)| *v >= self.read);
+        let differs = |text: &str| words::differences(text, file).iter().map(words::size).sum::<usize>();
+        let closest = written.or_else(|| recent.min_by_key(|(_, text)| differs(text))).or(self.past.back());
+        let (version, text) = closest.ok_or(Refused::NoSong)?.clone();
+        let made = self.edit(version, &[Splice { at: 0, old: text, new: file.to_string() }])?;
+        self.file = (self.version(), file.to_string());
+        self.read = self.past.back().map_or(0, |(v, _)| *v);
+        Ok(made)
+    }
+
+    /// Every edit that was set aside, in everyone's order.
+    pub fn aside(&self) -> Vec<Aside> {
+        let mut all = Vec::new();
+        for i in &self.order {
+            let Some(Some(Fate::Aside(p, why))) = self.page.1.fate.get(*i).copied() else { continue };
+            let edit = &self.edits[*i];
+            let at = self.spot(*i, p);
+            let wanted = match &edit.what {
+                What::Pieces(pieces) => edit.brings[pieces[p].new.clone()].to_string(),
+                What::Back(_) => String::new(),
+            };
+            let (Why::Changed(by) | Why::Split(by) | Why::Rests(by)) = why else {
+                let why = "the song would be too long".to_string();
+                all.push(Aside { edit: *i, who: edit.who.clone(), at, wanted, by: String::new(), why });
+                continue;
+            };
+            // Who brought what stands there now
+            let now = self.page.1.standing(at.clone()).iter().map(|(_, c)| c.by).find(|by| *by != 0);
+            let by = self.who(if let Why::Changed(by) = why { now.unwrap_or(by) } else { by }).to_string();
+            let why = match why {
+                Why::Changed(_) => format!("{} was there first", called(&by)),
+                Why::Split(_) => format!("{} put something in the middle of it", called(&by)),
+                _ => format!("it builds on an edit by {} that was set aside", called(&by)),
+            };
+            all.push(Aside { edit: *i, who: edit.who.clone(), at, wanted, by, why });
+        }
+        all
+    }
+
+    /// Where piece `p` of an edit is in the text, or would have been.
+    fn spot(&self, mut i: usize, mut p: usize) -> Range<usize> {
+        loop {
+            let (chars, on) = match &self.edits[i].what {
+                What::Pieces(pieces) => {
+                    let chars = pieces.get(p).map_or(Vec::new(), Piece::chars);
+                    let on = chars.first().map(|c| c.by);
+                    (chars, on)
+                }
+                What::Back(of) => match self.page.1.fate.get(*of).copied().flatten() {
+                    Some(Fate::Stands { root, .. }) => {
+                        (self.edits[root].both(root).into_iter().skip(2 * p).take(2).flatten().collect(), None)
+                    }
+                    _ => (Vec::new(), Some(*of)),
+                },
+            };
+            if let Some(range) = self.page.1.place(&chars) {
+                return range;
+            }
+            // It rests on one that was set aside, and is where that would be
+            match on.and_then(|on| Some((on, self.page.1.fate.get(on).copied().flatten()?))) {
+                Some((on, Fate::Aside(q, _))) => (i, p) = (on, q),
+                _ => return 0..0,
+            }
+        }
+    }
+
+    /// Who wrote what in this part of the text: the places, each with its
+    /// edit. What was there from the start is left out.
+    pub fn writers(&self, range: Range<usize>) -> Vec<(Range<usize>, usize)> {
+        let parts = self.page.1.standing(range).into_iter().filter(|(_, c)| c.by != 0);
+        parts.map(|(at, c)| (at..at + c.to - c.from, c.by)).collect()
+    }
+
+    /// Somebody is there. The number stands for them from now on.
+    pub fn connect(&mut self) -> usize {
+        self.linked += 1;
+        self.links.insert(self.linked, Link { lines: vec![self.hello()], ..Link::default() });
+        self.linked
+    }
+
+    /// They are gone, or the way to them is broken.
+    pub fn leave(&mut self, link: usize) {
+        self.links.remove(&link);
+    }
+
+    /// What they should hear next.
+    pub fn lines(&mut self, link: usize) -> Vec<String> {
+        self.links.get_mut(&link).map_or(Vec::new(), |link| std::mem::take(&mut link.lines))
+    }
+
+    /// One line from them, or many. If one is refused the link is gone with
+    /// it, and what they said before that stays.
+    pub fn hear(&mut self, link: usize, lines: &str) -> Result<(), Refused> {
+        let heard = lines.lines().try_for_each(|line| self.take(link, line));
+        if heard.is_err() {
+            self.leave(link);
+        }
+        self.send();
+        self.settle();
+        heard
+    }
+
+    /// The text it all begins with: an edit too, of an empty page.
+    fn begin(&mut self, text: &str) -> Result<(), Refused> {
+        if text.len() > LONGEST_SONG {
+            return Err(Refused::TooLong);
+        }
+        let what = What::Pieces(vec![Piece { old: Old::Between(None, None), new: 0..text.len() }]);
+        self.keep(Edit { count: 0, who: String::new(), n: 1, what, brings: text.to_string() }, text.len())
+    }
+
+    /// An edit of my own.
+    fn make(&mut self, what: What, brings: String) -> Result<usize, Refused> {
+        let n = self.makers.get(&self.me).map_or(0, Vec::len) + 1;
+        let edit = Edit { count: LATER, who: self.me.clone(), n, what, brings };
+        let long = self.line(&edit).len();
+        if long > LONGEST_LINE {
+            return Err(Refused::TooLong);
+        }
+        self.keep(edit, long)?;
+        self.send();
+        self.settle();
+        Ok(self.edits.len() - 1)
+    }
+
+    fn keep(&mut self, edit: Edit, bytes: usize) -> Result<(), Refused> {
+        if self.edits.len() >= MOST_EDITS || self.bytes + bytes > MOST_BYTES {
+            return Err(Refused::Full);
+        }
+        self.bytes += bytes;
+        if edit.count < LATER {
+            self.highest = self.highest.max(edit.count);
+        }
+        let place = |e: &Edit| (e.count, e.who.clone(), e.n);
+        let at = self.order.partition_point(|i| place(&self.edits[*i]) < place(&edit));
+        if at < self.early.0 {
+            self.early = (0, Page::default());
+        }
+        if at < self.page.0 {
+            self.page = self.early.clone();
+        }
+        self.order.insert(at, self.edits.len());
+        self.makers.entry(edit.who.clone()).or_default().push(self.edits.len());
+        self.edits.push(edit);
+        Ok(())
+    }
+
+    /// If somebody hears it, what I did alone gets its count and goes out.
+    fn send(&mut self) {
+        if !self.links.values().any(|link| link.ready) {
+            return;
+        }
+        let from = self.order.partition_point(|i| self.edits[*i].count < LATER);
+        for i in self.order[from..].to_vec() {
+            self.highest += 1;
+            self.edits[i].count = self.highest;
+            self.tell(&self.line(&self.edits[i]), 0);
+        }
+    }
+
+    /// Say it to everyone but the one it came from.
+    fn tell(&mut self, line: &str, from: usize) {
+        for (_, link) in self.links.iter_mut().filter(|(id, link)| link.open && **id != from) {
+            link.lines.push(line.to_string());
+        }
+    }
+
+    /// Bring page and text up to date.
+    fn settle(&mut self) {
+        if self.edits.is_empty() {
+            return;
+        }
+        let all = self.order.len();
+        self.order[self.page.0..].iter().for_each(|i| self.page.1.apply(*i, &self.edits));
+        self.page.0 = all;
+        if all > self.early.0 + 2 * LATELY {
+            self.order[self.early.0..all - LATELY].iter().for_each(|i| self.early.1.apply(*i, &self.edits));
+            self.early.0 = all - LATELY;
+        }
+        self.text = self.page.1.text(&self.edits);
+        if self.past.back().map_or(true, |(_, text)| *text != self.text) {
+            self.past.push_back((self.version(), self.text.clone()));
+        }
+        let mut size: usize = self.past.iter().map(|(_, text)| text.len()).sum();
+        while size > PAST && self.past.len() > 1 {
+            size -= self.past.pop_front().map_or(0, |(_, text)| text.len());
+        }
+    }
+
+    /// The page as it was when I knew only so many edits. Those I had not
+    /// sent yet came last then, and their counts say the same now.
+    fn page_in(&self, version: usize) -> Page {
+        let mut page = Page::default();
+        self.order.iter().filter(|i| **i < version).for_each(|i| page.apply(*i, &self.edits));
+        page
+    }
+}
