@@ -1757,7 +1757,14 @@ mod tests {
                 wrong = wrong.max((a.0 - c.0).abs());
             }
         }
-        assert!(off < 1e-5, "{off} off a deck that recorded the silence");
+        let speed = |t: &Tape| [t.wow_phase, t.flutter_phase, t.drift.stage2, t.jitter.stage2, t.scrape.u];
+        assert_eq!(speed(&heard), speed(&unheard));
+        let dropouts = |t: &Tape| [t.next_dropout, t.dropout_remaining, t.dropout_env];
+        assert_eq!(dropouts(&heard), dropouts(&unheard));
+        assert_eq!(heard.noise_rng.next_u32(), unheard.noise_rng.next_u32(), "the oxide's noise");
+        assert_eq!(heard.head_rng.next_u32(), unheard.head_rng.next_u32(), "the head's noise");
+        // (what the oxide kept of its first bias cycles is the rest)
+        assert!(off < 3e-4, "{off} off a deck that recorded the silence");
         assert!(wrong > 1e-2, "a fresh deck is only {wrong} off");
     }
 

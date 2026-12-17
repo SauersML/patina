@@ -4608,12 +4608,16 @@ impl VoiceManager {
         }
     }
 
-    /// Run what wanders in the master chain, sound or no sound: the room's and
-    /// the chorus's slow turns, and the tape.
-    pub(crate) fn run_master(&mut self) {
-        self.reverb.process(0.0, 0.0);
-        self.chorus.process(0.0, 0.0);
-        self.tape.run_on();
+    /// Run what wanders in the master chain, sound or no sound: of its effects
+    /// the room's and the chorus's slow turns, on its way out the tape.
+    pub(crate) fn run_master(&mut self, effects: bool, out: bool) {
+        if effects {
+            self.reverb.process(0.0, 0.0);
+            self.chorus.process(0.0, 0.0);
+        }
+        if out {
+            self.tape.run_on();
+        }
     }
 
     /// Hit a kit's board and nothing else: no strip, key or duck hears of it.

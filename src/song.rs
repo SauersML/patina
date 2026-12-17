@@ -1378,7 +1378,8 @@ pub(crate) enum Part<'a> {
     Desk { ahead: &'a [usize] },
     /// One instrument; `open`: its strip on the desk runs through silence.
     Ahead { index: usize, open: bool },
-    Master,
+    /// The master chain; which halves of it this engine runs.
+    Master { effects: bool, out: bool },
 }
 
 /// Does this put the master peak control in the song's path?
@@ -1428,12 +1429,12 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     // 0) and the send engine, the desk has every strip's
     let ours = |channel: u16| match part {
         Part::Whole => true,
-        Part::Master => matches!(channel, 0 | GRAN_SEND_CHANNEL),
+        Part::Master { .. } => matches!(channel, 0 | GRAN_SEND_CHANNEL),
         _ => !matches!(channel, 0 | GRAN_SEND_CHANNEL),
     };
     // A song that speaks has the voice box from the first sample (one that
     // never does goes without: in its default circuit its silence is zeros)
-    if !matches!(part, Part::Master)
+    if !matches!(part, Part::Master { .. })
         && song.lead.iter().chain(&song.events).any(|e| match e.kind {
             EventKind::VoxLead { .. } => true,
             EventKind::NoteOn { channel, .. } => channel == crate::vox::VOX_CHANNEL,
@@ -1445,7 +1446,7 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     }
     // Every kit track's board exists from the first sample, as board 0
     // always has, so unscoped drum automation at beat 0 reaches them all
-    if !matches!(part, Part::Master) {
+    if !matches!(part, Part::Master { .. }) {
         for &(_, channel) in &song.tracks {
             vm.add_kit(channel);
         }
@@ -1498,7 +1499,7 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     for channel in spec_channels.into_iter().filter(|&c| ours(c)) {
         vm.arm_spectral(channel);
     }
-    if !matches!(part, Part::Master) {
+    if !matches!(part, Part::Master { .. }) {
         for &(channel, source) in &song.mix.spec_sources {
             vm.set_spec_source(channel, source);
         }
@@ -1516,7 +1517,7 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
             vm.limit_holds_samples();
         }
     }
-    if matches!(part, Part::Master) {
+    if matches!(part, Part::Master { .. }) {
         return;
     }
     // (needs its recording's glottal epochs, as a slot does below)
@@ -1578,7 +1579,11 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
 
 /// Play a cut song's `lead` on `part`'s engine, unheard, before its first sample.
 pub(crate) fn lead_in(vm: &mut VoiceManager, song: &Song, sample_rate: f64, part: Part) {
-    let master = matches!(part, Part::Master);
+    let (master, effects, out) = match part {
+        Part::Master { effects, out } => (true, effects, out),
+        Part::Desk { .. } => (false, false, false),
+        _ => (false, true, true),
+    };
     if master && !song.runs_on {
         return;
     }
@@ -1601,9 +1606,7 @@ pub(crate) fn lead_in(vm: &mut VoiceManager, song: &Song, sample_rate: f64, part
         if !master {
             vm.run_boards();
         }
-        if !matches!(part, Part::Desk { .. }) {
-            vm.run_master();
-        }
+        vm.run_master(effects, out);
     }
     for e in &song.lead[next..] {
         dispatch(vm, &e.kind);
