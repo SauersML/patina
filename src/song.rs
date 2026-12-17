@@ -5909,10 +5909,23 @@ fn parse_slice_token(
     Ok((picks, dur, vel, shift))
 }
 
+/// What a bounce plays: `song` from a little before frame `a` up to frame `b`, and
+/// of its tracks only those heard (None: all), as with `--range` and `--solo`. Also
+/// how many frames come before `a`, where what was struck earlier rings on.
+fn part_to_bounce(song: &mut Song, heard: Option<&[u16]>, a: usize, b: usize, rate: f64) -> (Song, usize) {
+    let early = a.min((crate::audition::RING_S * rate) as usize);
+    let end = end_seconds(song).min((b + 1) as f64 / rate);
+    let mut part = song.copy_to_play();
+    if let Some(heard) = heard {
+        crate::audition::drop_unheard(&mut part, heard);
+    }
+    crate::audition::seek(&mut part, (a - early) as f64 / rate, Some(end));
+    (part, early)
+}
+
 /// Render every `bounce` and load its reels: in dependency order (a
 /// bounce that hears a track playing another bounce renders after it),
-/// each a render of its tracks alone, as with `--solo` (or of the whole mix),
-/// cut to its span.
+/// each a render of its span and its tracks alone (or of the whole mix).
 fn resolve_bounces(song: &mut Song) -> Result<(), String> {
     if song.bounces.is_empty() {
         return Ok(());
@@ -5972,25 +5985,12 @@ fn resolve_bounces(song: &mut Song) -> Result<(), String> {
     let own: Vec<Vec<u16>> = (0..n).map(|k| channels.iter().copied().filter(|&ch| hears(k, ch)).collect()).collect();
     for k in order {
         let (from, to) = (song.bounces[k].from_s, song.bounces[k].to_s);
-        // (the song stays as long as it is, for what rings on in the span)
-        let (events, tail, end) = (song.events.clone(), song.tail_seconds, end_seconds(song));
-        if song.bounces[k].tracks.is_some() {
-            crate::audition::drop_unheard(song, &own[k]);
-        }
-        song.tail_seconds += end - end_seconds(song);
         let a = (from * RATE as f64).round() as usize;
         let b = (to * RATE as f64).round() as usize;
-        let (mut left, mut right) = (Vec::with_capacity(b - a), Vec::with_capacity(b - a));
-        for (i, (l, r)) in render_offline_threads(song, RATE, song.bounces[k].tracks.clone(), crate::render::default_threads())
-            .take(b)
-            .enumerate()
-        {
-            if i >= a {
-                left.push(l);
-                right.push(r);
-            }
-        }
-        (song.events, song.tail_seconds) = (events, tail);
+        let tracks = song.bounces[k].tracks.clone();
+        let (part, early) = part_to_bounce(song, tracks.is_some().then_some(&own[k][..]), a, b, RATE as f64);
+        let (mut left, mut right): (Vec<f32>, Vec<f32>) =
+            render_offline_threads(&part, RATE, tracks, crate::render::default_threads()).skip(early).take(b - a).unzip();
         // a span past the song's end bounces the silence after it
         left.resize(b - a, 0.0);
         right.resize(b - a, 0.0);

@@ -4507,6 +4507,39 @@ fn a_bounce_plays_only_its_tracks() {
     assert!(ducked("[C2 G2 C3 G3]:4") != ducked("R:4"), "the duck is gone");
 }
 
+/// A `bounce` far into a song renders its span and what still rings into it, not
+/// everything before: a note held since the start is in the reel, as loud as in the
+/// song. From the first beat on it is the song's own sound, sample by sample.
+#[test]
+fn a_bounce_plays_only_its_span() {
+    let text = |span: &str| {
+        format!(
+            "bpm 120\ntail 0.5\nautomate reverb_wet\n0.2\ntrack hum\nC3:96\ntrack bell\n(C5:0.5 R:7.5)x12\n\
+             bounce b from {span} tracks=hum,bell\ntrack mem sample=@b slice=1 vel=1\n>100 0\n"
+        )
+    };
+    let level = |x: &[f32]| (x.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+    // the span in a render of the whole song, and the reel
+    let both = |span: &str| {
+        let song = parse_song(&text(span)).unwrap();
+        let reel = song.samplers[0].data.left.clone();
+        let (a, tracks) = ((song.bounces[0].from_s * 48000.0) as usize, song.bounces[0].tracks.clone());
+        let whole: Vec<f32> = render_offline_set(&song, 48000.0, tracks).map(|x| x.0).skip(a).take(reel.len()).collect();
+        (whole, reel)
+    };
+    let (whole, reel) = both("0..8");
+    let unity = level(&reel) / level(&whole);
+    assert!(whole.iter().zip(&reel).all(|(w, r)| (*w as f64 * unity - *r as f64).abs() < 1e-5), "not the song's own sound");
+    let (whole, reel) = both("72..88");
+    let off = 20.0 * (level(&reel) / level(&whole) / unity).log10();
+    assert!(off.abs() < 1.0, "{off} dB from the song: what was held is not there");
+
+    let mut song = parse_song(&text("72..88")).unwrap();
+    let (part, early) = part_to_bounce(&mut song, Some(&[1, 2]), 36 * 48000, 44 * 48000, 48000.0);
+    assert_eq!(early, 6 * 48000);
+    assert!((end_seconds(&part) - 14.0).abs() < 1e-3, "it plays {} s", end_seconds(&part));
+}
+
 /// `bounce` renders a span of the song to a reel; a sampler track
 /// plays it (`sample=@NAME`) at the level it printed, and a slice
 /// track's picks play its slices.

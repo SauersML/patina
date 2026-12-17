@@ -58,6 +58,7 @@ track mem2 sample=@knot slice=16 stretch
 - A pick lasts one slice (the span's beats over N, or `beats=`'s) unless `:beats` says otherwise; the track gates like a keyboard track (`mode=oneshot` plays the slice out).
 - Transposition is by resample, so `+12` is an octave up in half the time. `stretch` pitches by WSOLA grains instead and keeps the slice's length.
 - A bounce may hear a track that plays another bounce (they render in order), but not one that plays itself; `slice=` with `chop=`, `psola` or `formant` is an error, and so is `stretch` without `slice=`.
+- A bounce plays its tracks from six seconds before its span, as `--range` does. What still sounds from before is struck again there; an echo older than that is missing.
 - `songs/resample.song` is the demo.
 
 ## The voice box
