@@ -232,7 +232,7 @@ impl Booth {
     }
 
     #[cfg(test)]
-    pub(super) fn song_is_at(&self, second: f64) {
+    pub(crate) fn song_is_at(&self, second: f64) {
         self.song.store(second.to_bits(), Ordering::Relaxed);
     }
 
