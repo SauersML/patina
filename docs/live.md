@@ -12,9 +12,9 @@ On network drives, on Windows and on some other disks the song's file is gone fo
 each time Patina writes it. An editor that opens it just then finds nothing; open it again.
 On a disk that can neither swap two files nor say that a name is taken, a save at the same
 instant as Patina's can get lost.
-A program that keeps the song's file open for more than two seconds after Patina has put a
-new one there, and only then writes, writes where nobody looks any more. Editors that open
-the file when they save aren't affected.
+What a program writes into the song's file more than two seconds after Patina has put a new
+one in its place is lost, and nobody is told. That only happens to programs that keep the file
+open. Editors that open it when they save aren't affected.
 
 ## You
 
