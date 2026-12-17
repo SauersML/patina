@@ -3,7 +3,8 @@
 // Everyone has a colour. What is new of theirs glows in it, and their name stands
 // beside what they changed last, for ten seconds. If that is out of sight, the name
 // stands at that edge of the window and points there: the view is yours, and nobody
-// moves it.
+// moves it. A line without a note stands for its whole track, and for what lies nowhere in
+// the picture (a tempo, a comment) no name is shown.
 //
 // What was set aside stands in words where it would be. Yours is there as an outline
 // too, just as Enter would put it in; it goes when something else comes there, or when you
@@ -25,6 +26,7 @@ use super::band::{notes_of, Band, Body, Score};
 use super::paint::{self, Lamp, Metal, View, BRASS, LEFT};
 use super::{say, sign, Page, Sign, LEAST, YOU};
 use crate::hand::{put, Hand, Splice};
+use crate::live::wish::{abouts, About};
 use crate::live::{called, Aside, Change, Stays};
 use crate::look;
 use crate::metal::{mix, rgb};
@@ -280,6 +282,9 @@ impl Others {
     }
 
     fn stand(&mut self, who: &str, spots: Vec<Spot>, but: Option<String>) {
+        if spots.iter().all(|spot| spot.track.is_none()) {
+            return;
+        }
         self.names.retain(|name| name.who != who);
         self.names.push(Name { who: who.to_string(), color: self.color(who), spots, but, since: None, beside: None });
     }
@@ -678,13 +683,19 @@ fn spots(at: &[Range<usize>], was: &(Arc<Hand>, Arc<Score>), hand: &Hand, score:
         let body = Body { step: 0, note: 0, beat, end: score.end, key: None, high, chord: (high, high), vel: 0.0, tail: None };
         Spot { track, body, gone: false }
     };
-    let track = |at: &Range<usize>| {
-        let line = 1 + hand.text.as_bytes().iter().take(at.start).filter(|b| **b == b'\n').count();
-        let channel = hand.steps.iter().find(|step| step.part == line)?.channel;
+    let about = |at: &Range<usize>| {
+        // (a new line begins at the end of the one before)
+        let new = hand.text.get(at.clone()).unwrap_or("");
+        let from = at.start + new.len() - new.trim_start().len();
+        abouts(&hand.text, &(from..at.end.max(from)))
+    };
+    let track = |about: About| {
+        let About::Track(name) = about else { return None };
+        let channel = hand.song.tracks.iter().find_map(|(of, channel)| (*of == name).then_some(*channel))?;
         let band = score.bands.iter().find(|band| band.channel == channel)?;
         Some(whole(Some(band.name.clone()), band.begins().max(0.0), band.middle))
     };
-    let tracks: Vec<Spot> = at.iter().filter_map(track).collect();
+    let tracks: Vec<Spot> = at.iter().flat_map(about).filter_map(track).collect();
     if tracks.is_empty() { vec![whole(None, 0.0, 0.0)] } else { tracks }
 }
 
