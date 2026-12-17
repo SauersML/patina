@@ -1631,6 +1631,17 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     }
 }
 
+/// Tell every word how long after it the next one begins.
+fn time_the_words(events: &mut [SongEvent]) {
+    let mut spoken = f64::INFINITY;
+    for e in events.iter_mut().rev() {
+        if let EventKind::VoxLead { next, .. } = &mut e.kind {
+            *next = (spoken - e.time) as f32;
+            spoken = e.time;
+        }
+    }
+}
+
 /// Play a cut song's `lead` on `part`'s engine, unheard, before its first sample.
 pub(crate) fn lead_in(vm: &mut VoiceManager, song: &Song, sample_rate: f64, part: Part) {
     let (master, effects, out) = match part {
@@ -5302,13 +5313,7 @@ fn parse_song_pass(
         .collect();
     // (stable: events sent at one time keep their order)
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
-    let mut spoken = f64::INFINITY;
-    for e in events.iter_mut().rev() {
-        if let EventKind::VoxLead { next, .. } = &mut e.kind {
-            *next = (spoken - e.time) as f32;
-            spoken = e.time;
-        }
-    }
+    time_the_words(&mut events);
     for (channel, wiring) in macros {
         // (a patch played on the keys may turn what in a song is everybody's)
         let turned = |m: Param, start: f32| {

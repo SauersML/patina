@@ -40,6 +40,8 @@ pub(super) struct Turn {
     over: Vec<(u16, u8, f64)>,
     /// What is different by then, to be sent at once.
     now: Vec<EventKind>,
+    /// How soon the next word begins, seconds, where it has moved.
+    next_word: Option<f32>,
     later: Vec<SongEvent>,
     end: f64,
     /// `VoiceManager::song_sets`.
@@ -84,7 +86,7 @@ impl Turn {
             return None; // (`Watcher::start` says why)
         }
         let slack = if same_tempo { 0.0 } else { 1e-7 };
-        let (was, _) = stand(old, sent, 0.0);
+        let (was, rest) = stand(old, sent, 0.0);
         let (is, later) = stand(new, there, slack);
 
         let mut now = Vec::new();
@@ -162,6 +164,13 @@ impl Turn {
         };
         let over = hits(old, sent).into_iter().filter(|hit| stays(hit.0) && !plays_on(hit));
         let over = over.map(|(channel, note, at)| (channel, note, sent - at)).collect();
+        // (a word that is being sung closes in time for the next one)
+        let word = |later: &[SongEvent], from: f64| {
+            let next = later.iter().find(|e| matches!(e.kind, EventKind::VoxLead { .. }));
+            next.map_or(f64::INFINITY, |e| e.time - from)
+        };
+        let (before, after) = (word(&rest, sent), word(&later, there));
+        let next_word = (before != after && (before - after).abs() > 1e-6).then_some(after as f32);
         let sets = Some(sets_at_the_start(new));
         let kits: Vec<u16> = numbers.fresh.iter().copied().filter(|c| kit_for_channel(*c).is_some()).collect();
         let mut by_hand = Vec::new();
@@ -170,7 +179,7 @@ impl Turn {
             let all = PARAM_DEFS.iter().map(|def| def.param).filter(|&p| panel.drum_knob_mut(p).is_some());
             by_hand.extend(all.filter(|p| !was.contains(p) && !is.contains(p)));
         }
-        Some(Turn { at, frame, over, now, later, end, sets, joining, kits, by_hand, strips })
+        Some(Turn { at, frame, over, now, next_word, later, end, sets, joining, kits, by_hand, strips })
     }
 
     /// The audio callback calls this. It neither makes nor frees anything: the old
@@ -183,6 +192,9 @@ impl Turn {
         vm.lend(&mut self.strips);
         self.over.iter().for_each(|&(channel, note, ago)| vm.stop_hit(channel, note, ago));
         self.now.iter().for_each(|kind| dispatch(vm, kind));
+        if let Some(seconds) = self.next_word {
+            vm.vox_next_in(seconds);
+        }
         player.go_on(&mut self.later, self.frame, self.end);
         std::mem::swap(&mut vm.song_sets, &mut self.sets);
     }
@@ -350,6 +362,19 @@ mod tests {
         assert!((end(&alone.replace("C3:16", "G3:16")) - holds).abs() < 6.0, "the new one is missing");
         let longer = play(alone, Some(&alone.replace("C3:16", "C3:20")), 5.0).0;
         assert!(longer == play(alone, None, 5.0).0, "it was struck again");
+    }
+
+    /// A word that is being sung goes on until the next one, wherever that is by now.
+    #[test]
+    fn a_held_word_waits_for_the_next() {
+        let old = "bpm 120\ntail 1\ntrack v vox\nA2:8=OW A2:2=S-AA\n";
+        let new = old.replace("A2:8", "A2:12");
+        let written = play(&new, None, 5.0).0;
+        assert!(play(old, None, 5.0).0 != written);
+        assert!(play(old, Some(&new), 5.0).0 == written, "it closed for a word that has moved");
+        // (and in time for one that comes sooner)
+        let near = level(&play(&new, Some(old), 5.0).0[(4.2 * RATE) as usize..]);
+        assert!((near - level(&play(old, None, 5.0).0[(4.2 * RATE) as usize..])).abs() < 1.0);
     }
 
     /// A knob goes where the new text has it, and one that no text has any more needs

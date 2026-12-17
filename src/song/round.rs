@@ -87,6 +87,7 @@ impl Song {
         }
         // (stable: what a round lets go at its end comes before what the next one strikes)
         events.sort_by(|a, b| a.time.total_cmp(&b.time));
+        super::time_the_words(&mut events);
         self.events = events;
     }
 
@@ -230,6 +231,19 @@ mod tests {
         assert!(own.is_some() && own != Some(3000.0));
         assert_eq!((at(0.0), at(3.0), at(4.0), at(7.0)), (own, Some(3000.0), own, Some(3000.0)));
         assert!(!song.events.iter().any(|e| matches!(e.kind, EventKind::NoteOn { note: 60, .. })));
+    }
+
+    /// The last word of a round closes for the first one of the next.
+    #[test]
+    fn words_know_of_the_next_round() {
+        let song = round("bpm 120\nround 1 bar\ntrack v vox\nA2:4=G-OW-N\n");
+        let word = |e: &crate::song::SongEvent| match e.kind {
+            EventKind::VoxLead { next, .. } => Some((e.time, next as f64)),
+            _ => None,
+        };
+        let words: Vec<(f64, f64)> = song.events.iter().filter_map(word).collect();
+        assert!(words.len() >= 1800);
+        assert!(words.windows(2).all(|w| (w[0].0 + w[0].1 - w[1].0).abs() < 1e-3), "{:?}", &words[..3]);
     }
 
     /// A bounce has it once, and a song without the line is left alone.
