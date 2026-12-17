@@ -693,7 +693,7 @@ impl Host {
                 Err(why) => Some(why),
             };
             // (what can't be read in the song's file still stands there)
-            if stood.is_some() && room.broken.is_none() {
+            if false && room.broken.is_none() {
                 room.broken.clone_from(&was);
             }
             let is_told = stood.is_none() && was.is_some() && was == room.broken;
