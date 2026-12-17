@@ -7,6 +7,7 @@
 
 use super::lines::hash;
 use super::{wish, words};
+use crate::song::strip_comment;
 use std::collections::HashMap;
 
 /// About so many bytes, and then the older half goes.
@@ -14,6 +15,29 @@ const MOST: usize = 1 << 24;
 
 /// The edits a text knew: the first so many, and these.
 pub(super) type Knew = (usize, Vec<usize>);
+
+/// How much the lines have in common that make a sound, and how long they are in each of
+/// the two. All comments and wishes can be others, and it's still the same song. Where
+/// nothing sounds yet, they are the song.
+pub(super) fn heard_in_both(old: &str, new: &str) -> (usize, usize, usize) {
+    fn lines(text: &str, all: bool) -> impl Iterator<Item = &str> {
+        let line = move |line| if all { line } else { strip_comment(line) };
+        text.lines().map(line).map(str::trim_end).filter(|line| !line.is_empty())
+    }
+    let silent = lines(old, false).next().is_none();
+    let heard = |text| lines(text, silent);
+    let long = |text| heard(text).map(str::len).sum();
+    let mut left = HashMap::new();
+    heard(new).for_each(|line| *left.entry(line).or_insert(0) += 1);
+    let mut same = 0;
+    for line in heard(old) {
+        if let Some(n) = left.get_mut(line).filter(|n| **n > 0) {
+            *n -= 1;
+            same += line.len();
+        }
+    }
+    (same, long(old), long(new))
+}
 
 #[derive(Clone, Default)]
 pub(super) struct Past {
@@ -118,7 +142,10 @@ impl Past {
         let both = text.len() + file.len();
         let size: usize = words::differences(&text, file).iter().map(words::size).sum();
         if apart[last] * 4 > both * 3 && size * 2 > both {
-            return None;
+            let (same, ours, theirs) = heard_in_both(&text, file);
+            if same * 8 <= ours + theirs {
+                return None;
+            }
         }
         let near = self.texts.iter().zip(&far).rev().filter(|(_, far)| **far == least).map(|(text, _)| text);
         let differs = |text: &str| words::apart(text, file);
