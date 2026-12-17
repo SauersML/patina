@@ -370,13 +370,17 @@ def play():
     lark.brings(4, "floor", but=higher, answers=True)
     s.mark("waits for an empty bar 8")
     if REAL and not s.eyes.until(bar_8_is_empty, 14, "an empty bar 8, so soon"):
-        # (somebody who waits for others goes on with something of their own)
-        s.look("hum", 70, first=8, quiet=12)
-        for note in MEANWHILE:
-            puts(*note)
-        s.mark("two more, while it waits", still=True)
-        s.far()
-        aside()
+        # (somebody who waits for others goes on with something of their own; but not if the bar gets empty before the hand even sets out)
+        s.eyes.until(lambda e: bar_8_is_empty(e) or (e.beat or 0) < 9, 20, "room for two more notes, or an empty bar 8")
+        if bar_8_is_empty(s.eyes):
+            print("         bar 8 is empty before the hand has set out", flush=True)
+        else:
+            s.look("hum", 70, first=8, quiet=12)
+            for note in MEANWHILE:
+                puts(*note)
+            s.mark("two more, while it waits", still=True)
+            s.far()
+            aside()
     arrives("bar 8 is empty", bar_8_is_empty, ANSWERS)
     if wishes():
         missing.append("%d wishes are still there" % wishes())
@@ -410,7 +414,8 @@ def only_one_step_back():
     """The two didn't meet: the other one was quicker. One step back is then the hand's own last change, and everything else stays."""
     beat, key = THEN[1][:2]
     # (it takes some four beats until one has seen it, and before that the view mustn't turn the page)
-    s.look("hum", key, first=6, quiet=9)
+    # (wide enough for the bass note that the other one has changed: one sees that it stays)
+    s.look("hum", key, beats=22, first=6, quiet=9)
     s.undo()
     if s.eyes.until(lambda e: s.has("hum", beat, key), 6, "one step back"):
         mine[beat] = key
@@ -615,7 +620,7 @@ with open(SONG, "w", encoding="utf-8") as f:
     f.write(read(os.path.join(LAB, "hold-still.song")))
 s = Stage(OUT, PROGRAM, SONG, points=tuple(map(int, os.environ.get("POINTS", "1600 900").split())),
           zoom=int(os.environ.get("ZOOM", "0")), env={"DYLD_INSERT_LIBRARIES": os.environ["FRAMES_DYLIB"], "SOUND_FRAMES": "1024", "LATE_LOG": OUT}
-          if os.environ.get("FRAMES_DYLIB") else None)
+          if os.environ.get("FRAMES_DYLIB") else {"LD_PRELOAD": os.environ["LATE_SO"], "LATE_LOG": OUT} if os.environ.get("LATE_SO") else None)
 hand = s.hand
 if not s.eyes.until(lambda e: e.band("hum"), 20, "the song in the window"):
     s.app.terminate()

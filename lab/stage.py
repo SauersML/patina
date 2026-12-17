@@ -41,7 +41,7 @@ class Hand:
         if what[0] == "key":
             name = {SPACE: "Space", ENTER: "Enter", Z: "Z"}.get(what[1])
             if name:
-                self.keys.append((time.monotonic(), "Cmd-" + name if "cmd" in what[2:] else name))
+                self.keys.append((time.monotonic(), ("Cmd-" if MAC else "Ctrl-") + name if "cmd" in what[2:] else name))
         self.p.stdin.write(" ".join(map(str, what)) + "\n")
         said = []
         while True:

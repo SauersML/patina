@@ -63,7 +63,8 @@ length = end - start
 # film's, what is above it is Patina
 keys = [(t - start, name) for t, name in said.get("keys", []) if 0 < t - start < length - card
         and not (name == "Enter" and os.environ.get("ENTER") == "no")] if os.environ.get("KEYS") else []
-SHOWS, SAYS = {"Cmd-Z": 3.0}, {"Cmd-Z": "takes back only the hand's own last change"}
+SHOWS = {"Cmd-Z": 3.0, "Ctrl-Z": 3.0}  # (as it is called on the machine that films)
+SAYS = dict.fromkeys(SHOWS, "takes back only the hand's own last change")
 
 
 def keycap(name, key):
