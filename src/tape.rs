@@ -1430,6 +1430,8 @@ struct PeakingFilter {
     x2: f32,
     y1: f32,
     y2: f32,
+    double: bool,
+    wide: [f64; 2],
 }
 
 impl PeakingFilter {
@@ -1444,6 +1446,8 @@ impl PeakingFilter {
             x2: 0.0,
             y1: 0.0,
             y2: 0.0,
+            double: false,
+            wide: [0.0; 2],
         }
     }
 
@@ -1460,6 +1464,16 @@ impl PeakingFilter {
     }
 
     fn process(&mut self, input: f32) -> f32 {
+        if self.double {
+            let [y1, y2] = self.wide;
+            let y = self.b0 as f64 * input as f64 + self.b1 as f64 * self.x1 as f64 + self.b2 as f64 * self.x2 as f64
+                - self.a1 as f64 * y1
+                - self.a2 as f64 * y2;
+            self.wide = [y, y1];
+            self.x2 = self.x1;
+            self.x1 = input;
+            return y as f32;
+        }
         let output = self.b0 * input + self.b1 * self.x1 + self.b2 * self.x2
             - self.a1 * self.y1
             - self.a2 * self.y2;
@@ -1767,6 +1781,81 @@ mod tests {
         assert_eq!(heard.head_rng.next_u32(), unheard.head_rng.next_u32(), "the head's noise");
         assert!(off < 1e-5, "{off} off a deck that recorded the silence");
         assert!(wrong > 1e-2, "a fresh deck is only {wrong} off");
+    }
+
+    /// Lab only: which part of the deck keeps the two apart?
+    #[test]
+    fn where_the_difference_comes_from() {
+        let sr = 48000.0;
+        for case in [
+            "as it is", "spacing loss copied", "oxide copied", "bell copied", "dc and eq copied", "all copied",
+            "bell flat", "bell in double", "both heard, one step", "both heard, one step, double",
+        ] {
+            let deck = || {
+                let mut t = Tape::new(sr);
+                t.set_wow(0.5);
+                t.set_flutter(0.5);
+                t.set_drive(0.3);
+                t.set_age(0.7);
+                if case == "bell flat" {
+                    t.head_bump = [PeakingFilter::new(); 2];
+                }
+                for bell in &mut t.head_bump {
+                    bell.double = case.ends_with("double");
+                }
+                t
+            };
+            let (mut a, mut b) = (deck(), deck());
+            let both = case.starts_with("both");
+            for _ in 0..12 * 48000 {
+                a.process(0.0, 0.0);
+                if both {
+                    b.process(0.0, 0.0);
+                } else {
+                    b.run_on();
+                }
+            }
+            let mut rest = 0.0f32;
+            for _ in 0..24000 {
+                let (x, y) = (a.process(0.0, 0.0), b.process(0.0, 0.0));
+                rest = (x.0 - y.0).abs().max((x.1 - y.1).abs());
+            }
+            let all = case == "all copied";
+            if all || case == "spacing loss copied" {
+                b.oxide.alpha = a.oxide.alpha;
+                b.wallace_stale = a.wallace_stale;
+            }
+            if all || case == "oxide copied" {
+                b.oxide = a.oxide.clone();
+                b.wallace_stale = a.wallace_stale;
+            }
+            if all || case == "bell copied" {
+                b.head_bump = a.head_bump;
+            }
+            if all || case == "dc and eq copied" {
+                b.dc_block = a.dc_block;
+                b.playback_eq = a.playback_eq;
+            }
+            if all {
+                (b.down1, b.down2, b.down3) = (a.down1, a.down2, a.down3);
+                b.gap_hist = a.gap_hist;
+                b.print_buffer = a.print_buffer.clone();
+                b.print_index = a.print_index;
+                b.print_lp = a.print_lp;
+                b.crosstalk_lp = a.crosstalk_lp;
+                b.prev_out = a.prev_out;
+            }
+            let mut apart = [0.0f32; 16];
+            for n in 0..4 * 48000usize {
+                let x = 0.3 * (2.0 * PI * 440.0 * n as f32 / sr).sin();
+                let y = if both && n == 1000 { f32::from_bits(x.to_bits() + 1) } else { x };
+                let (p, q) = (a.process(x, x), b.process(y, y));
+                let slot = &mut apart[n / 12000];
+                *slot = slot.max((p.0 - q.0).abs()).max((p.1 - q.1).abs());
+            }
+            let line: Vec<String> = apart.iter().map(|d| format!("{d:.1e}")).collect();
+            println!("{case:30} rest {rest:.0e} | {}", line.join(" "));
+        }
     }
 
     #[test]
