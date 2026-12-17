@@ -1220,8 +1220,8 @@ mod tests {
             (Waveform::Square, 1.0005, [39.0, 37.5, 35.0, 32.5]),
             (Waveform::Square, 1.498, [37.5, 37.0, 34.5, 33.0]),
             (Waveform::Square, 2.747, [32.5, 30.0, 29.0, 26.0]),
-            (Waveform::Triangle, 1.498, [15.0; 4]),
-            (Waveform::Sine, 1.498, [15.0; 4]),
+            (Waveform::Triangle, 1.498, [37.0, 34.5, 31.0, 25.5]),
+            (Waveform::Sine, 1.498, [38.5, 36.0, 32.0, 25.5]),
         ] {
             for (cycles, limit) in FOLD_CYCLES.into_iter().zip(limits) {
                 let hz = 48000.0 * cycles as f32 / FOLD_N as f32;
