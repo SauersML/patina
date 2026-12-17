@@ -25,6 +25,7 @@
 //   look.rs     the notes to look at first; it moves nothing
 //   resynth.rs  TD-PSOLA on the take's own periods: new pitch curve and
 //               time map, the throat kept
+//   vowel.rs    what the grains lose of the vowel and its breath, given back
 //   check.rs    the result re-tracked and measured against the plan
 //   desk.rs     edits by hand, written into the song's text
 //   roll.rs     the page in the window where the hand makes them
@@ -54,6 +55,7 @@ pub mod resynth;
 pub mod roll;
 #[cfg(feature = "app")]
 pub mod splice;
+mod vowel;
 
 use crate::sampler::{Placed, SampleData};
 use notes::{Curves, Cuts, Note};
@@ -1198,6 +1200,7 @@ pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Co
         gain: &gn,
     };
     let mut outs = resynth::render(&[left, right], &marks, &from_lead, out_len, &ctl);
+    vowel::give_back(&mut outs, &mono, &marks, &from_lead, &ctl, rate);
     let right_out = outs.pop().unwrap_or_default();
     let left_out = outs.pop().unwrap_or_default();
     Corrected {
