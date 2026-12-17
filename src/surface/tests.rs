@@ -48,7 +48,7 @@ impl Drop for File {
 
 /// Somebody at the surface, in a window that is never drawn.
 pub(super) struct Player {
-    ctx: egui::Context,
+    pub ctx: egui::Context,
     pub page: Page,
     file: PathBuf,
     time: f64,

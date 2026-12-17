@@ -1000,4 +1000,241 @@ mod tests {
             println!("  the same with no answers: {:.2} ms, at most {:.2}", without.0, without.1);
         }
     }
+
+    /// Where the time of a frame goes, part by part: with a change, with none, and with a
+    /// note in the hand, from afar and close up.
+    #[test]
+    #[ignore = "a clock"]
+    fn where_a_frame_goes() {
+        const SCREEN: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(1200.0, 700.0) };
+        let ms = |start: Instant| start.elapsed().as_secs_f64() * 1e3;
+        let told = |name: &str, mut took: Vec<f64>| {
+            took.sort_by(f64::total_cmp);
+            println!("  {name:<44} {:>8.3} {:>8.3}", took[took.len() / 2], took[took.len() - 1]);
+        };
+        let song = std::fs::read_to_string("songs/one-note-at-a-time.song").unwrap();
+        let file = File::new("parts", &song);
+        let mut player = Player::new(&file);
+        let (hand, score) = (Arc::clone(&player.page.hand), Arc::clone(&player.page.score));
+        let all: usize = score.bands.iter().map(|band| band.bodies.len()).sum();
+        println!("{all} notes, {} bands, {} steps, {} bytes", score.bands.len(), hand.steps.len(), song.len());
+        println!("  {:<44} {:>8} {:>8}", "ms", "median", "longest");
+
+        // What the thread beside the window does
+        let place = if song.starts_with("# ") { 2 } else { song.find("\n# ").unwrap() + 3 };
+        let other = format!("{}x{}", &song[..place], &song[place..]);
+        let (mut reads, mut lays, mut goes) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..40 {
+            let start = Instant::now();
+            let read = hand.again(&other).unwrap();
+            reads.push(ms(start));
+            let start = Instant::now();
+            let laid = Score::of(&read, Some(&score), None);
+            lays.push(ms(start));
+            let start = Instant::now();
+            drop((read, laid));
+            goes.push(ms(start));
+        }
+        println!("beside the window");
+        told("the text read again", reads);
+        told("notes and bands laid out", lays);
+        told("both let go again", goes);
+
+        // The band with the most notes, and one of them from its middle
+        let lane = (0..score.bands.len()).filter(|lane| !score.bands[*lane].drums);
+        let lane = lane.max_by_key(|lane| score.bands[*lane].bodies.len()).unwrap();
+        let body = score.bands[lane].bodies[score.bands[lane].bodies.len() / 2].clone();
+        println!("the band in hand has {} notes", score.bands[lane].bodies.len());
+        let closest = paint::closest(SCREEN, score.end);
+        let mut letter = 'x';
+        let house = &player.page.house;
+        house.edit(house.version(), &[Splice { at: place, old: String::new(), new: letter.to_string() }]).unwrap();
+        player.look();
+
+        for closer in [0.0, 0.25 * closest, 0.5 * closest, closest - 1.4] {
+            player.page.closer = closer;
+            let near = View::new(SCREEN, player.page.extent, closer, 1.0);
+            let wide = (SCREEN.width() as f64 / near.zoom).min(score.end);
+            player.page.from = (body.beat - 0.5 * wide).max(0.0);
+            (player.page.top, player.page.seen) = (350.0 - lane as f32 * near.lane, None);
+            player.frame(vec![]);
+            player.frame(vec![]);
+            let view = player.view();
+            let seen = |b: &&Body| view.x(b.end) >= -60.0 && view.x(b.beat) <= SCREEN.right() && b.end > b.beat;
+            let count: usize = player.page.lanes(&view).map(|lane| score.bands[lane].bodies.iter().filter(seen).count()).sum();
+            println!("closer {closer:.2} of {closest:.2}: {count} notes in view, {} lanes", player.page.lanes(&view).count());
+
+            // A change that moves no note
+            let (mut takes, mut frames, mut arrives) = (Vec::new(), Vec::new(), Vec::new());
+            for _ in 0..60 {
+                let new = if letter == 'x' { 'y' } else { 'x' };
+                let begin = Instant::now();
+                let house = &player.page.house;
+                let splice = Splice { at: place, old: letter.to_string(), new: new.to_string() };
+                house.edit(house.version(), &[splice]).unwrap().expect("nothing has changed");
+                letter = new;
+                while player.page.looked != player.page.house.version() {
+                    if let Some(came) = player.page.runner.came() {
+                        arrives.push(ms(begin));
+                        let start = Instant::now();
+                        player.page.takes(came);
+                        takes.push(ms(start));
+                    } else if player.page.runner.is_out() {
+                        std::thread::sleep(Duration::from_micros(100));
+                    } else {
+                        player.page.runner.send(Errand::Look);
+                    }
+                }
+                let start = Instant::now();
+                player.frame(vec![]);
+                frames.push(ms(start));
+            }
+            told("a change: until the window has it", arrives);
+            told("a change: the window takes it", takes);
+            told("a change: the frame after it", frames);
+            let still = |player: &mut Player| {
+                let start = Instant::now();
+                player.frame(vec![]);
+                ms(start)
+            };
+            told("a frame with nothing new", (0..60).map(|_| still(&mut player)).collect());
+
+            // The same frame, part by part
+            let light = Light { screen: view.field, lamps: &[] };
+            let page = &player.page;
+            let lanes: Vec<usize> = page.lanes(&view).collect();
+            let time = |what: &dyn Fn()| -> Vec<f64> {
+                (0..40).map(|_| { let start = Instant::now(); what(); ms(start) }).collect()
+            };
+            told("  the bands: where their edges are", time(&|| {
+                lanes.iter().for_each(|lane| drop(std::hint::black_box(Edges::of(&view, page.band(*lane), *lane))));
+            }));
+            told("  the bands: edges and triangles", time(&|| drop(std::hint::black_box(page.paint_copper(&view, &light)))));
+            let forms = || -> Vec<paint::Form> {
+                let there = lanes.iter().flat_map(|lane| page.band(*lane).bodies.iter().filter(seen).map(move |b| (*lane, b)));
+                there.map(|(lane, b)| page.form(&view, page.band(lane), lane, b)).collect()
+            };
+            told("  the notes: their forms", time(&|| drop(std::hint::black_box(forms()))));
+            let known = forms();
+            told("  the notes: triangles of these forms", time(&|| {
+                let mut mesh = Mesh::default();
+                known.iter().for_each(|form| paint::note(&mut mesh, &view, &light, form, page.metal(0)));
+                std::hint::black_box(mesh);
+            }));
+            told("  the notes: as the window does it", time(&|| drop(std::hint::black_box(page.paint_notes(&view, &light)))));
+
+            let (mut names, mut parts, mut says, mut others) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let edges = player.page.paint_copper(&view, &light).edges;
+            for _ in 0..40 {
+                let page = &mut player.page;
+                let input = eframe::egui::RawInput { screen_rect: Some(SCREEN), focused: true, ..Default::default() };
+                let _ = player.ctx.run(input, |ctx| {
+                    let bare = egui::CentralPanel::default().frame(egui::Frame::NONE);
+                    bare.show(ctx, |ui| {
+                        let painter = ui.painter_at(view.field);
+                        let start = Instant::now();
+                        page.draw_names(&painter, &view, None, &edges);
+                        names.push(ms(start));
+                        let start = Instant::now();
+                        page.draw_parts(&painter, &view);
+                        page.draw_said(&painter, &view);
+                        page.draw_space(&painter, &view);
+                        parts.push(ms(start));
+                        let start = Instant::now();
+                        page.draw_say(&painter, &view);
+                        says.push(ms(start));
+                        let start = Instant::now();
+                        page.draw_others(&painter, &view);
+                        others.push(ms(start));
+                    });
+                });
+            }
+            told("  texts: tracks and notes", names);
+            told("  texts: parts, remarks, Space", parts);
+            told("  texts: wishes", says);
+            told("  the others", others);
+
+            // For the graphics card
+            let mut corners = 0;
+            let mut turns = Vec::new();
+            for _ in 0..40 {
+                let output = player.frame(vec![]);
+                let start = Instant::now();
+                let jobs = player.ctx.tessellate(output.shapes, output.pixels_per_point);
+                turns.push(ms(start));
+                corners = jobs.iter().map(|job| match &job.primitive {
+                    egui::epaint::Primitive::Mesh(mesh) => mesh.vertices.len(),
+                    egui::epaint::Primitive::Callback(_) => 0,
+                }).sum();
+            }
+            told("for the card: all shapes to triangles", turns);
+            println!("  {corners} corners");
+
+            // A note in the hand
+            let spots = page_spots(&player.page, &view, lane);
+            let Some(at) = spots.into_iter().find(|at| player.page.taken(&view, *at).is_some_and(|drag| drag.body.is_some())) else {
+                println!("  no note can be taken from so far away");
+                continue;
+            };
+            player.frame(vec![eframe::egui::Event::PointerMoved(at)]);
+            player.button(at, true);
+            assert!(player.page.drag.is_some(), "nothing in the hand");
+            let semi = view.semi_of(&player.page.score.bands[lane]).max(4.0);
+            let pull = |player: &mut Player, by: &dyn Fn(usize) -> f32| -> Vec<f64> {
+                (0..60).map(|i| {
+                    let to = at + vec2(0.0, by(i));
+                    let start = Instant::now();
+                    player.frame(vec![eframe::egui::Event::PointerMoved(to)]);
+                    ms(start)
+                }).collect()
+            };
+            let moved = pull(&mut player, &|i| -semi * (2 + i % 2) as f32);
+            let edit = player.page.drag.as_ref().and_then(|drag| drag.edit);
+            told("pulled: another key in every frame", moved);
+            told("pulled: the pointer moves, not the note", pull(&mut player, &|i| -2.0 * semi - 0.2 * (i % 2) as f32));
+            let page = &player.page;
+            let drag = page.drag.as_ref().unwrap();
+            println!("  (in the hand: {edit:?})");
+            if let (Some(edit), Some(step)) = (edit, drag.here) {
+                let band = &page.score.bands[drag.lane];
+                told("  its band laid out anew", time_of(|| drop_it(page.with(band, step, edit))));
+            }
+            let lamps = [Lamp { at, reach: 60.0 + 130.0 * view.z, color: WARM, strength: 0.3 }];
+            let lit = Light { screen: view.field, lamps: &lamps };
+            told("  all bands, with its light", time_of(|| drop_it(page.paint_copper(&view, &lit))));
+            told("  all notes, with its light", time_of(|| drop_it(page.paint_notes(&view, &lit))));
+            told("  its own band, with its light", time_of(|| {
+                let own = Edges::of(&view, page.band(lane), lane);
+                let mut mesh = Mesh::default();
+                paint::band(&mut mesh, &view, &lit, &own, lane);
+                drop_it(mesh);
+            }));
+            player.press(Modifiers::NONE, Key::Escape);
+            player.button(at, false);
+            assert!(player.page.drag.is_none() && player.page.landing.is_none());
+        }
+    }
+
+    fn drop_it<T>(what: T) {
+        drop(std::hint::black_box(what));
+    }
+
+    fn time_of(what: impl Fn()) -> Vec<f64> {
+        let once = |_| {
+            let start = Instant::now();
+            what();
+            start.elapsed().as_secs_f64() * 1e3
+        };
+        (0..40).map(once).collect()
+    }
+
+    /// Where notes of this lane lie in view, those in its middle first.
+    fn page_spots(page: &Page, view: &View, lane: usize) -> Vec<Pos2> {
+        let band = &page.score.bands[lane];
+        let mut spots: Vec<Pos2> = band.bodies.iter().map(|b| view.around(band, lane, b).center()).collect();
+        spots.retain(|at| view.field.shrink(40.0).contains(*at));
+        let middle = view.field.center().x;
+        spots.sort_by(|a, b| (a.x - middle).abs().total_cmp(&(b.x - middle).abs()));
+        spots
+    }
 }
