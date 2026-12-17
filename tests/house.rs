@@ -113,6 +113,21 @@ fn the_window_and_the_file_are_two_who_have_the_song_open() {
     assert!(house.news(0).aside.is_empty());
 }
 
+/// What the hand has taken back is nobody's beginning any more.
+#[test]
+fn a_save_after_a_step_back_counts() {
+    let file = File::new("back", BASS);
+    let house = House::open(&file.path(), Some("ada")).unwrap();
+    change(&house, "C4", "E4");
+    wait("the E4 in the file", || file.text() == BASS.replace("C4", "E4"));
+    house.undo().unwrap();
+    wait("the step back in the file", || file.text() == BASS);
+    let theirs = BASS.replace("C4", "E5");
+    file.save(&theirs);
+    wait("their E5", || house.news(0).text == theirs);
+    assert!(house.news(0).aside.is_empty());
+}
+
 #[test]
 fn a_file_that_cannot_be_read_is_nobody_elses_problem() {
     let file = File::new("broken", BASS);
