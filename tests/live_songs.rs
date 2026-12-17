@@ -954,6 +954,35 @@ fn what_never_stood_in_the_file_was_read_by_nobody() {
     assert_eq!(both(&song), (mine, 1));
 }
 
+/// Two new lines that are nearly the same look like one that was changed. Where nobody knows
+/// that the first ever stood in the file, or where it can't have been read, both stay.
+#[test]
+fn a_new_line_that_nobody_can_have_read_stays_beside_the_next() {
+    let [mine, theirs] = ["C5", "D5"].map(|last| format!("G4:1 A4 B4 {last}\n"));
+    let file = format!("{BASS}{theirs}");
+    for how in ["behind", "adopted", "late"] {
+        let mut song = open("a.1", BASS);
+        change(&mut song, "C4:1 D4\n", &format!("C4:1 D4\n{mine}"));
+        let made = match how {
+            "behind" => {
+                song.is_behind(BASS);
+                song.outside(&file)
+            }
+            "adopted" => {
+                assert!(song.adopt(&file));
+                song.outside(&file)
+            }
+            _ => {
+                song.save().unwrap();
+                song.outside_before(&file, hash(BASS.as_bytes()))
+            }
+        };
+        made.unwrap().unwrap();
+        assert!(song.text().contains(&mine) && song.text().contains(&theirs), "{how}: {}", song.text());
+        assert_eq!((song.text().len(), song.aside().len()), (file.len() + mine.len(), 0), "{how}");
+    }
+}
+
 /// Two saves in one breath. When the first is looked at, the file says something
 /// else already, and whoever saved again has read that.
 #[test]

@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, OnceLock, Weak};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How often a file is looked at. A text counts once two looks agree.
 const LOOK_EVERY: Duration = Duration::from_millis(40);
@@ -724,13 +724,13 @@ impl Host {
                 }
                 _ => {}
             }
-            let is_saved = sheet.answered() || stood.is_some();
+            let (is_saved, when) = (sheet.answered() || stood.is_some(), sheet.when());
             let mut room = self.inner.room.lock();
             room.saves += usize::from(is_saved);
             let was = room.broken.take();
             let before = room.song.text().to_string();
             room.broken = match read.and(text) {
-                Ok(text) => take(&mut room, &mut self.old, text, stood, asks).err().map(|why| why.to_string()),
+                Ok(text) => take(&mut room, &mut self.old, text, (stood, when), asks).err().map(|why| why.to_string()),
                 Err(why) => Some(why),
             };
             room.has_come_back(&self.song, &before);
@@ -764,7 +764,7 @@ impl Host {
         // (what can't be written now is tried again at the next look)
         let done = sheet.write(&text);
         if done == Ok(true) {
-            self.inner.room.lock().song.saved(version, text);
+            self.inner.room.lock().song.came(version, text, sheet.came());
         }
         self.trouble(done.err());
     }
@@ -1052,7 +1052,7 @@ fn take(
     room: &mut Room,
     old: &mut Option<String>,
     text: String,
-    stood: Option<u64>,
+    (stood, when): (Option<u64>, SystemTime),
     asks: bool,
 ) -> Result<(), Refused> {
     let song = &mut room.song;
@@ -1065,7 +1065,7 @@ fn take(
     } else if let Some(stood) = stood {
         song.outside_before(&text, stood)?
     } else {
-        song.outside(&text)?
+        song.outside_at(&text, when)?
     };
     let is_old = room.own && made.is_none() && text != song.text();
     room.stale += usize::from(is_old);

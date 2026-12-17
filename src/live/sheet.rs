@@ -45,6 +45,8 @@ pub(super) struct Sheet {
     moved: bool,
     /// Since when somebody has saved here and doesn't know yet what came of it.
     saved: Option<Instant>,
+    /// When what we wrote last had come there, by the disk's clock and by ours.
+    ours: Option<(SystemTime, Instant)>,
     /// It is empty, and nobody has been told yet.
     blank: bool,
     /// What it said last, whoever wrote it. None: what it says is news, whatever it is.
@@ -327,8 +329,8 @@ impl Sheet {
     fn with(path: &Path, seen: Stamp, text: String) -> Self {
         let (path, since, were, told) = (path.to_path_buf(), Instant::now(), Vec::new(), PathBuf::new());
         let (sure, moved, blank, gone, half) = (false, false, false, false, false);
-        let (says, odd, saved) = (Some(text), false, None);
-        Self { path, seen, since, sure, moved, blank, saved, says, odd, were, number: 0, told, gone, half, stuck: None }
+        let (says, odd, number, saved, ours, stuck) = (Some(text), false, 0, None, None, None);
+        Self { path, seen, since, sure, moved, saved, ours, blank, says, odd, were, number, told, gone, half, stuck }
     }
 
     /// A new one with this text. A file that is there already stays as it is.
@@ -449,6 +451,18 @@ impl Sheet {
     pub fn came_to_nothing(&self) -> bool {
         let goes_on = self.blank || self.is_unclear();
         !goes_on && self.saved.is_some_and(|since| since.elapsed() > TICK)
+    }
+
+    /// When the file was saved that stands there, as the disk says. (Whoever saves may have
+    /// another clock, or set the time themselves. But later than now it can't have been.)
+    pub fn when(&self) -> SystemTime {
+        let says = self.seen.map_or(UNIX_EPOCH, |(when, _)| when);
+        self.ours.map_or(says, |(came, since)| says.min(came + since.elapsed()))
+    }
+
+    /// When what we wrote last had come there, by the same clock.
+    pub fn came(&self) -> SystemTime {
+        self.ours.map_or_else(SystemTime::now, |(came, _)| came)
     }
 
     /// Whoever has saved here is told now what came of it. False: nobody has.
@@ -646,6 +660,7 @@ impl Sheet {
                 done => done.map(|()| true),
             }
         };
+        let began = Instant::now();
         let done = begin(&new, text.as_bytes()).and_then(|()| {
             let done = fill();
             if !matches!(done, Ok(true)) {
@@ -660,12 +675,21 @@ impl Sheet {
         self.half = half.get();
         if matches!(done, Ok(true)) {
             self.says = Some(text.to_string());
-            (self.seen, self.since, self.sure) = (stamp(&self.path.to_string_lossy()), Instant::now(), false);
+            let (seen, now) = (stamp(&self.path.to_string_lossy()), Instant::now());
+            self.ours = seen.map(|(when, _)| (stands(when, now - began), now));
+            (self.seen, self.since, self.sure) = (seen, now, false);
         } else {
             self.sure = false;
         }
         done
     }
+}
+
+/// When a file stands in its place at the latest, if the disk says that it was written `when`,
+/// and all of it `took` so long. (One that counts whole seconds may be two behind.)
+fn stands(when: SystemTime, took: Duration) -> SystemTime {
+    let is_coarse = when.duration_since(UNIX_EPOCH).is_ok_and(|since| since.subsec_nanos() == 0);
+    when + took + if is_coarse { TICK } else { Duration::ZERO }
 }
 
 /// `RENAME_SWAP` on a Mac, `RENAME_EXCHANGE` on Linux: the two change places.
@@ -854,14 +878,14 @@ fn come(new: &Path, path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{bring_back, change_places, clear_up, coming, give_way, hash, make_way, named, now, patiently};
-    use super::{place, put_away, take_place, Sheet, BLINK, STAYS, TICK};
+    use super::{place, put_away, stands, take_place, Sheet, BLINK, STAYS, TICK};
     use crate::hand::Splice;
     use crate::live::house::House;
     use std::cell::RefCell;
     use std::fs::File;
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     thread_local! {
         /// What somebody does between our two steps. With this there are two on every disk.
@@ -1219,6 +1243,30 @@ mod tests {
         assert!(Sheet::new(&path, "bpm 122\n").is_err());
         assert_eq!((names(&dir), std::fs::read_to_string(&path).unwrap()), (vec!["x.song".to_string()], "bpm 121\n".to_string()));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Some disks count whole seconds, the way there can be long, and an editor may have a clock
+    /// that is an hour ahead. What has just come seems no older for that.
+    #[test]
+    fn what_has_just_come_is_not_taken_for_older() {
+        let at = |millis| UNIX_EPOCH + Duration::from_millis(millis);
+        assert_eq!(stands(at(10_900), Duration::from_millis(300)), at(11_200));
+        assert_eq!(stands(at(10_000), Duration::from_millis(300)), at(10_300) + TICK);
+
+        let dir = std::env::temp_dir().join(format!("patina-ahead-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.song");
+        std::fs::write(&path, "bpm 120\n").unwrap();
+        let (mut sheet, _) = Sheet::open(&path).unwrap();
+        let began = Instant::now();
+        assert_eq!(sheet.write("bpm 121\n"), Ok(true));
+        std::fs::write(&path, "bpm 122\n").unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(3600)).unwrap();
+        drop(file);
+        assert_eq!(heard(&mut sheet), (Ok("bpm 122\n".to_string()), None));
+        assert!(sheet.when() <= sheet.came() + began.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The file has come back, and somebody saves over it before anyone has read it. What
