@@ -1,0 +1,35 @@
+# Lab only, not for main. A save in the instant the song's file changes hands: is it heard?
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song-*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  COMMIT: 3570eb99c1dd2e24f6a30b062c4fe60a40a3f4e0
+jobs:
+  gaps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - name: The last one leaves, five rounds
+        run: |
+          red=0
+          for i in 1 2 3 4 5; do
+            if ! cargo test -q --test house what_is_saved_once > out.txt 2>&1; then
+              red=$((red+1)); echo "round $i RED"; grep -A3 -E "panicked|^error" out.txt | head -8; fi
+          done
+          grep -h "test result" out.txt
+          echo "$red of 5 red"; [ $red = 0 ]
