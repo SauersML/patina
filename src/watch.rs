@@ -28,7 +28,9 @@
 // The window can ask for something else on the same way (`Line::play`): a song
 // from one of its seconds on, or silence. That place stands still, so the new
 // engine comes in as soon as it is ready, after the end of a song as well. Or it
-// has a text of its own (`Line::say`), which takes over as a saved one does.
+// has a text of its own (`Line::say`), which takes over as a saved one does. A song
+// that is opened at rest (`at_rest`) is over before it has begun, so it waits for
+// the window.
 
 use crate::audition::{channel_of, Audition, PREROLL_S, RING_S};
 use crate::drums::kit_for_channel;
@@ -235,6 +237,8 @@ struct Asked {
     place: Place,
     /// The tracks that are to be heard. None: all of them.
     only: Vec<String>,
+    /// `Line::has_read`.
+    read: Option<(String, Song)>,
     answer: Option<Result<(), String>>,
 }
 
@@ -302,6 +306,13 @@ impl Line {
     /// track that is no longer there doesn't count.
     pub fn only(&self, tracks: Vec<String>) {
         self.0.asked.lock().only = tracks;
+    }
+
+    /// This text has been read already, and this is its song: said now, it is heard
+    /// without its vocals being tuned and its bounces rendered once more. `song`
+    /// won't say it, because the window has it.
+    pub fn has_read(&self, text: String, song: Song) {
+        self.0.asked.lock().read = Some((text, song));
     }
 
     fn ask(&self, what: What, place: Option<Place>) {
@@ -444,6 +455,14 @@ fn find(path: &str) -> Option<Found> {
         FindClose(search);
         Some(found)
     }
+}
+
+/// Leave nothing of `song` but its sounds, for the keyboard. Given to `follow` and
+/// to a `Player` like this, it is silent until the window plays it, whatever is saved
+/// or said in the meantime.
+pub fn at_rest(song: &mut Song) {
+    song.events.retain(|e| e.time <= 0.0 && keys::is_a_setting(&e.kind));
+    song.tail_seconds = 0.0;
 }
 
 /// Follow the song at `path`, which was `seen`, then read as `song`, and is
@@ -670,6 +689,9 @@ impl Watcher {
             self.handover.bell.wait_for(&mut asked, within);
         }
         self.only.clone_from(&asked.only);
+        if let Some((text, mut song)) = asked.read.take() {
+            self.kept = Some(Kept { text, song: song.copy_to_play(), told: true });
+        }
         asked.wish.take()
     }
 
@@ -751,7 +773,7 @@ impl Watcher {
     /// callback fetches it within this time. Says on which beat, and what is new.
     fn go_on(&mut self, song: Song, patience: Duration) -> Result<(f64, String), String> {
         if self.is_over() {
-            return Err("the song is over; the new text is heard when it is played again".into());
+            return Err("nothing plays now; the new text is heard when the song is played".into());
         }
         let new = Text { only: self.only.clone(), ..Text::of(&song) };
         let what = differences(&self.plays.score, &new.score, &new.clock);
@@ -827,7 +849,7 @@ impl Watcher {
             let there = Audition { range: Some(format!("{from}s..")), preroll, ..Audition::default() };
             from - there.cut(&mut song)?.preroll_s
         } else {
-            song.events.retain(|e| e.time <= 0.0 && keys::is_a_setting(&e.kind));
+            at_rest(&mut song);
             0.0
         };
         // (0 is the panel's own sound)
@@ -1289,7 +1311,7 @@ mod tests {
             watcher.handover.played.store((seconds * RATE as f64) as u64, Ordering::Relaxed);
             watcher.change().unwrap_err()
         };
-        assert!(says(SONG, 9.5).starts_with("the song is over"));
+        assert!(says(SONG, 9.5).starts_with("nothing plays now"));
         let short = SONG.replace("x8", "x2").replace("x4", "x1");
         assert!(says(&short, 5.0).contains("before the place where the music is"));
         std::fs::remove_file(&path).unwrap();
@@ -1425,7 +1447,10 @@ mod tests {
         /// `text` with its tracks `keys` on the keyboard, following `path` if
         /// there is one.
         fn new(text: &str, keys: &str, path: Option<&str>) -> Live {
-            let mut song = song(text);
+            Live::of(song(text), keys, path)
+        }
+
+        fn of(mut song: Song, keys: &str, path: Option<&str>) -> Live {
             let sounds = if keys.is_empty() { Vec::new() } else { keys::twins(&mut song, keys).unwrap() };
             let offers: Vec<_> = sounds.iter().map(|s| s.offer.clone()).collect();
             let relay = follow(path.unwrap_or(""), path.map(look), None, &song, &offers, RATE, 10);
@@ -1583,6 +1608,38 @@ mod tests {
         assert!(live.line.song().is_none(), "the window has this song");
     }
 
+    /// Opened at rest, a song is silent until the window plays it, whether its file
+    /// is saved or a text said. The text it was opened with isn't read again.
+    #[test]
+    fn a_song_at_rest_waits_for_the_window() {
+        let path = std::env::temp_dir().join(format!("patina-watch-rest-{}.song", std::process::id()));
+        std::fs::write(&path, SONG).unwrap();
+        let mut at_first = song(SONG);
+        at_rest(&mut at_first);
+        let mut live = Live::of(at_first, "", path.to_str());
+        live.line.has_read(SONG.into(), song(SONG));
+        assert!(level(&live.hear(4.0)) < -80.0, "it has begun by itself");
+        live.line.say(SONG.into(), Some(3.0));
+        assert_eq!(live.hear_until(Line::answer), Ok(()));
+        assert!(level(&live.hear(0.5)) > -60.0 && live.player.place() > 3.03);
+        assert!(live.line.song().is_none(), "it was read again");
+
+        let mut at_first = song(SONG);
+        at_rest(&mut at_first);
+        let mut live = Live::of(at_first, "", path.to_str());
+        let (saved, said) = (SONG.replace("A3", "F#3"), SONG.replace("A3", "C3"));
+        std::fs::write(&path, &saved).unwrap();
+        for _ in 0..50 {
+            assert!(level(&live.hear(0.01)) < -80.0, "saving has started it");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        live.line.say(said.clone(), None);
+        assert!(live.hear_until(Line::answer).unwrap_err().starts_with("nothing plays now"));
+        assert!(level(&live.hear(0.5)) < -80.0 && live.relay.came == 0, "the text has started it");
+        assert_eq!(live.line.song().expect("the window has said it").0, said);
+        std::fs::remove_file(&path).unwrap();
+    }
+
     /// Some tracks play alone, where the song is, until the choice is another one:
     /// a track that ducks them isn't heard, but hands are.
     #[test]
@@ -1679,7 +1736,7 @@ mod tests {
         assert_eq!(live.hear_until(Line::answer), Ok(()));
         let new = SONG.replace("A3", "F#3");
         live.line.say(new.clone(), None);
-        assert!(live.hear_until(Line::answer).unwrap_err().starts_with("the song is over"));
+        assert!(live.hear_until(Line::answer).unwrap_err().starts_with("nothing plays now"));
         assert!(level(&live.hear(0.5)) < -80.0, "it has started");
         assert!(live.line.song().is_some_and(|it| it.0 == new));
         live.line.say(new, Some(3.0));
