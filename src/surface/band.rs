@@ -71,6 +71,7 @@ pub(super) struct Body {
 }
 
 /// The seconds of the song's beats.
+#[derive(PartialEq)]
 pub(super) struct Time(Vec<f64>);
 
 impl Time {
@@ -206,6 +207,17 @@ impl Score {
 }
 
 impl Band {
+    /// Would both be painted the same? (Which steps of the text their notes come from is
+    /// another matter.)
+    pub fn looks_like(&self, other: &Band) -> bool {
+        let Band { name: _, channel: _, drums, envelope, middle, reach, bodies, rows, gain, far, near, most, bend } = self;
+        let same = |(a, b): (&Body, &Body)| Body { step: b.step, ..a.clone() } == *b;
+        (*drums, *envelope, *middle, *reach, *most) == (other.drums, other.envelope, other.middle, other.reach, other.most)
+            && (rows, gain, far, near, bend) == (&other.rows, &other.gain, &other.far, &other.near, &other.bend)
+            && bodies.len() == other.bodies.len()
+            && bodies.iter().zip(&other.bodies).all(same)
+    }
+
     fn of(
         hand: &Hand,
         name: &str,
