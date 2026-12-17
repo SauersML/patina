@@ -122,8 +122,8 @@ pub struct Oscillator {
     /// conducting (`diode_knees`).
     knees: [f32; 4],
     settled: Settled,
-    /// Another oscillator moves this one's pitch from sample to sample (FM).
-    unsteady: bool,
+    /// One of a pair of which one moves the other's pitch (FM).
+    in_fm: bool,
     /// The width the pulse last fell at, and how far the output jumped
     /// (`fall_jump`).
     fall: (f32, f32),
@@ -188,12 +188,36 @@ fn corner(x: f32) -> f32 {
     }
 }
 
+/// `lacking` and `corner` over one sample on either side (polyBLEP and
+/// polyBLAMP), for both oscillators of an FM pair. The one that is moved
+/// guesses its next edge from the pitch of now, and two samples ahead that is
+/// too far off. The edges of the one that moves it are part of the FM, and
+/// spread wider they make it whistle.
+#[inline]
+fn lacking_short(x: f32) -> f32 {
+    let w = (1.0 - x).max(0.0);
+    0.5 * w * w
+}
+
+#[inline]
+fn corner_short(x: f32) -> f32 {
+    let w = (1.0 - x).max(0.0);
+    w * w * w / 6.0
+}
+
 /// Adds to `y` what rounds off corners at these places in a cycle, which turn
 /// this much, for a sample at `t`. All of them at once: on high notes a
 /// sample is seldom far from every one, and which one is near can't be
 /// guessed. `dt` is how far the ramp goes in a sample.
 #[inline(always)]
-fn round_corners<const N: usize>(mut y: f32, t: f32, dt: f32, places: [f32; N], turns: [f32; N]) -> f32 {
+fn round_corners<const N: usize>(
+    mut y: f32,
+    t: f32,
+    dt: f32,
+    places: [f32; N],
+    turns: [f32; N],
+    corner: impl Fn(f32) -> f32,
+) -> f32 {
     let mut round = [0.0; N];
     for n in 0..N {
         let far = (t - places[n]).abs();
@@ -268,7 +292,12 @@ impl Held {
     /// Round a jump by `height` on the four samples around it. It lies
     /// between the middle two, `x` samples before the later one.
     #[inline]
-    fn edge(height: f32, x: f32, round: &mut [f32; 4]) {
+    fn edge(height: f32, x: f32, short: bool, round: &mut [f32; 4]) {
+        if short {
+            round[1] += height * lacking_short(1.0 - x);
+            round[2] -= height * lacking_short(x);
+            return;
+        }
         round[0] += height * lacking(2.0 - x);
         round[1] += height * lacking(1.0 - x);
         round[2] -= height * lacking(x);
@@ -277,7 +306,12 @@ impl Held {
 
     /// The same for a corner where the slope rises by `turn` a sample.
     #[inline]
-    fn corner(turn: f32, x: f32, round: &mut [f32; 4]) {
+    fn corner(turn: f32, x: f32, short: bool, round: &mut [f32; 4]) {
+        if short {
+            round[1] += turn * corner_short(1.0 - x);
+            round[2] += turn * corner_short(x);
+            return;
+        }
         round[0] += turn * corner(2.0 - x);
         round[1] += turn * corner(1.0 - x);
         round[2] += turn * corner(x);
@@ -324,7 +358,7 @@ impl Oscillator {
             mix: [0.0; 4],
             knees: diode_knees(skew),
             settled: Settled::default(),
-            unsteady: false,
+            in_fm: false,
             fall: (f32::NAN, 0.0),
             last_hz: frequency,
             held: [Held::default(); 2],
@@ -533,11 +567,20 @@ impl Oscillator {
     /// volts, for a sample at `t`. `dt` is how far the ramp goes in a sample.
     #[inline(never)]
     fn corners(&self, t: f32, dt: f32) -> f32 {
+        if self.in_fm {
+            self.corners_by(t, dt, corner_short)
+        } else {
+            self.corners_by(t, dt, corner)
+        }
+    }
+
+    #[inline(always)]
+    fn corners_by(&self, t: f32, dt: f32, corner: impl Fn(f32) -> f32 + Copy) -> f32 {
         let mut y = 0.0;
         let Settled { sounds: [_, pulse, triangle, sine], tips: [wrap, down, up], knees, .. } = self.settled;
         if triangle {
             let half = if 0.5 < self.duty { up } else { down };
-            y = round_corners(y, t, dt, [0.0, 0.5], [wrap, half]);
+            y = round_corners(y, t, dt, [0.0, 0.5], [wrap, half], corner);
         }
         if sine && self.model == CircuitModel::Moog {
             let mut turns = knees[0];
@@ -547,7 +590,7 @@ impl Oscillator {
                     turns[n] = knees[(self.knees[n] < self.duty) as usize][n];
                 }
             }
-            y = round_corners(y, t, dt, self.knees, turns);
+            y = round_corners(y, t, dt, self.knees, turns, corner);
         }
         y
     }
@@ -655,13 +698,13 @@ impl Oscillator {
             if was != high && pulse {
                 let x = end + (left - end) * b / (b - a);
                 let t = (self.phase + (left - x) * dt) as f32;
-                Held::edge(self.jump((t, was), (t, high)), x as f32, &mut round);
+                Held::edge(self.jump((t, was), (t, high)), x as f32, self.in_fm, &mut round);
             }
             for &at in tip.iter().chain(knees) {
                 let far = at as f64 - self.phase;
                 if far > 0.0 && at as f64 <= phase {
                     let here = (at, at < self.duty);
-                    Held::corner(self.turn(here, here) * dt as f32, (left - far / dt) as f32, &mut round);
+                    Held::corner(self.turn(here, here) * dt as f32, (left - far / dt) as f32, self.in_fm, &mut round);
                 }
             }
             if wrap < stop && reset.take().is_none() {
@@ -671,9 +714,9 @@ impl Oscillator {
             // Down to 0 from wherever the ramp stood; the pulse goes up,
             // unless it was
             let (before, after) = ((phase as f32, high), (0.0, true));
-            Held::edge(self.jump(before, after), end as f32, &mut round);
+            Held::edge(self.jump(before, after), end as f32, self.in_fm, &mut round);
             if triangle || sine {
-                Held::corner(self.turn(before, after) * dt as f32, end as f32, &mut round);
+                Held::corner(self.turn(before, after) * dt as f32, end as f32, self.in_fm, &mut round);
             }
             self.phase = 0.0;
             left = end;
@@ -819,15 +862,10 @@ impl Oscillator {
         y
     }
 
-    /// `lacking`, but over one sample on either side while the pitch is
-    /// unsteady (polyBLEP; Valimaki and Huovilainen 2007). Where an edge will
-    /// come is guessed from the pitch of now, and two samples ahead that is
-    /// too far off.
     #[inline]
     fn lacks(&self, x: f32) -> f32 {
-        if self.unsteady {
-            let w = (1.0 - x).max(0.0);
-            0.5 * w * w
+        if self.in_fm {
+            lacking_short(x)
         } else {
             lacking(x)
         }
@@ -922,9 +960,9 @@ impl Oscillator {
         self.freq_mult = mult;
     }
 
-    /// Say when another oscillator starts and stops moving this one's pitch.
-    pub fn set_unsteady(&mut self, unsteady: bool) {
-        self.unsteady = unsteady;
+    /// Say when this one starts and stops being half of an FM pair.
+    pub fn set_in_fm(&mut self, in_fm: bool) {
+        self.in_fm = in_fm;
     }
 
     pub fn set_waveform(&mut self, waveform: Waveform) {
@@ -1206,21 +1244,25 @@ mod tests {
         }
     }
 
-    /// Under FM an edge only touches the sample before it and the one after.
+    /// In FM an edge or a corner only touches the sample before it and the
+    /// one after.
     #[test]
-    fn an_unsteady_pitch_rounds_edges_over_one_sample() {
-        for (unsteady, reach) in [(true, 1.0), (false, 2.0)] {
-            let mut osc = digital(Waveform::Sawtooth, 1000.7);
-            osc.set_unsteady(unsteady);
-            let (dt, mut furthest) = (1000.7 / 48000.0, 0.0f32);
-            for _ in 0..4800 {
-                let y = osc.step(0.0, 1.0, 0.5, true, Sub::Unused);
-                let t = osc.phase as f32;
-                if (y - osc.convert(t, t < osc.duty)).abs() > 1e-4 {
-                    furthest = furthest.max(t.min(1.0 - t) / dt);
+    fn in_fm_nothing_is_rounded_over_more_than_one_sample() {
+        for wave in [Waveform::Sawtooth, Waveform::Square, Waveform::Triangle] {
+            for (in_fm, reach) in [(true, 1.0), (false, 2.0)] {
+                let mut osc = digital(wave, 1000.7);
+                osc.set_in_fm(in_fm);
+                let (dt, mut furthest) = (1000.7 / 48000.0, 0.0f32);
+                for _ in 0..4800 {
+                    let y = osc.step(0.0, 1.0, 0.5, true, Sub::Unused);
+                    let t = osc.phase as f32;
+                    if (y - osc.convert(t, t < osc.duty)).abs() > 1e-4 {
+                        let from_half = if wave == Waveform::Sawtooth { 1.0 } else { (t - 0.5).abs() };
+                        furthest = furthest.max(t.min(1.0 - t).min(from_half) / dt);
+                    }
                 }
+                assert!(furthest < reach && furthest > reach - 0.4, "{wave:?}, FM {in_fm}: {furthest} samples away");
             }
-            assert!(furthest < reach && furthest > reach - 0.2, "unsteady {unsteady}: {furthest} samples from an edge");
         }
     }
 
