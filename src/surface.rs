@@ -14,6 +14,7 @@
 //   a rest, to the right                 a new note, as long as one pulls
 //   a band by its upper edge             how loud its track is
 //   Space                                plays from where the pointer is, and stops
+//                                        (until then the song stands still)
 //   Cmd-Z                                takes your own last change back
 //
 // What stands here is the song's text (hand.rs), and nothing is kept beside it. A
@@ -78,6 +79,8 @@ const NAMED: f32 = 18.0;
 const HINTED: f32 = 14.0;
 /// So wide are the names of a drum machine's rows at the left edge.
 const ROW_NAMES: f32 = 46.0;
+/// Until so long after Space the place may still be that of the song before.
+const SETTLES: Duration = Duration::from_millis(300);
 /// Bars this far apart have a line, and beats this far apart count for Space.
 const BAR_SEEN: f32 = 64.0;
 const BEAT_SEEN: f64 = 64.0;
@@ -235,8 +238,8 @@ pub struct Page {
     hand: Hand,
     score: Score,
     booth: Arc<Booth>,
-    /// To the song that plays, unless `--osc` plays on its engine too.
-    line: Option<Line>,
+    /// To the song that plays, or stands still.
+    line: Line,
     /// How close one is: 0 with the whole song in view, and so far still to go.
     closer: f64,
     to_go: f64,
@@ -259,9 +262,13 @@ pub struct Page {
     looked: Instant,
     /// The thread has a text that it hasn't answered for.
     told: bool,
-    /// What Space has made of the song, and what it has asked for since.
+    /// What Space has made of the song: it plays `From` a beat, since then, or it is
+    /// `Silent`, as at first. And what Space has asked for since.
     course: Course,
+    since: Instant,
     coming: Option<Course>,
+    /// Nobody has pressed Space yet.
+    new_here: bool,
     /// The beat the song was on in the frame before this one.
     played: Option<f64>,
     /// The copper and the notes on it, while nothing about them moves, and what they
@@ -271,8 +278,9 @@ pub struct Page {
 }
 
 impl Page {
-    /// The surface for the song at `path`, with a line to the song that plays.
-    pub fn open(path: &str, booth: Arc<Booth>, line: Option<Line>) -> Result<Page, String> {
+    /// The surface for the song at `path`, which stands still (`Relay::stand`), with a
+    /// line to it.
+    pub fn open(path: &str, booth: Arc<Booth>, line: Line) -> Result<Page, String> {
         let path = PathBuf::from(path);
         if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("song")) {
             return Err(format!("{}: only a .song has a text that a hand could change", path.display()));
@@ -300,8 +308,10 @@ impl Page {
             seen,
             looked: Instant::now(),
             told: false,
-            course: Course::Own,
+            course: Course::Silent,
+            since: Instant::now(),
             coming: None,
+            new_here: true,
             played: None,
             copper: None,
             notes: None,
@@ -372,17 +382,19 @@ impl Page {
         true
     }
 
-    /// The song that plays goes on with the text as it is.
+    /// The song that plays goes on with the text as it is. (One that stands still gets
+    /// it from Space.)
     fn say(&mut self) {
-        let Some(line) = &self.line else { return };
-        let from = match self.coming.unwrap_or(self.course) {
-            // (Space plays the text as it is then)
-            Course::Silent => return,
-            Course::From { secs, .. } if self.coming.is_some() => Some((secs - BEFORE_BAR_S).max(0.0)),
-            _ => None,
-        };
-        line.say(self.hand.text.clone(), from);
+        let Course::From { secs, .. } = self.coming.unwrap_or(self.course) else { return };
+        let from = self.coming.map(|_| (secs - BEFORE_BAR_S).max(0.0));
+        self.line.say(self.hand.text.clone(), from);
         self.told = true;
+    }
+
+    /// The song's second, while it plays.
+    fn now(&self) -> Option<f64> {
+        let Course::From { ends, .. } = self.course else { return None };
+        self.booth.song().filter(|now| *now < ends)
     }
 
     /// Space: the song from where the pointer is. Once more, and it stops.
@@ -390,16 +402,13 @@ impl Page {
         if self.drag.is_some() || !space_struck(ui) {
             return;
         }
-        let Some(line) = &self.line else {
-            self.remark("Space can't play the song together with --osc", None);
-            return;
-        };
         self.booth.stop();
         self.said = None;
+        self.new_here = false;
         self.told = true;
         let heard = self.coming.is_some() || self.booth.song().is_some();
         if heard && matches!(self.coming.unwrap_or(self.course), Course::From { .. }) {
-            line.play(self.hand.song.copy_to_play(), None);
+            self.line.play(self.hand.song.copy_to_play(), None);
             self.coming = Some(Course::Silent);
             return;
         }
@@ -408,23 +417,31 @@ impl Page {
         let bars = &self.hand.song.clock.bars;
         let beat = if view.zoom < BEAT_SEEN { bars.line_before(pointed) } else { (pointed + 1e-6).floor() };
         let secs = self.score.time.secs(beat);
-        line.say(self.hand.text.clone(), Some((secs - BEFORE_BAR_S).max(0.0)));
+        self.line.say(self.hand.text.clone(), Some((secs - BEFORE_BAR_S).max(0.0)));
         self.coming = Some(Course::From { beat, secs, ends: end_seconds(&self.hand.song) });
     }
 
     /// What became of the text that the thread got, or of Space.
     fn hear(&mut self) {
         let over = |now: f64| matches!(self.course, Course::From { ends, .. } if now >= ends);
-        if self.coming.is_none() && self.booth.song().is_some_and(over) {
-            self.course = Course::Own;
+        if self.coming.is_none() && self.since.elapsed() > SETTLES && self.booth.song().is_some_and(over) {
+            self.course = Course::Silent;
         }
-        let answer = self.line.as_ref().filter(|_| self.told).and_then(Line::answer);
+        let answer = self.told.then(|| self.line.answer()).flatten();
         let Some(answer) = answer else { return };
         self.told = false;
         match (answer, self.coming.take()) {
-            (Ok(()), Some(coming)) => self.course = coming,
+            (Ok(()), coming) => {
+                if let Some(coming) = coming {
+                    (self.course, self.since) = (coming, Instant::now());
+                }
+                // (with a note behind the last one it ends later)
+                if let Course::From { ends, .. } = &mut self.course {
+                    *ends = end_seconds(&self.hand.song);
+                }
+            }
             (Err(e), Some(_)) => self.remark(&e, None),
-            (Err(e), None) if self.booth.song().is_some() => self.remark(&format!("What plays stays as it was: {e}"), None),
+            (Err(e), None) if self.now().is_some() => self.remark(&format!("What plays stays as it was: {e}"), None),
             // (a song that is over gets its new text when Space plays it)
             _ => {}
         }
@@ -478,13 +495,17 @@ impl Page {
         if !self.go_on(theirs) {
             return Err(self.broken.clone().unwrap_or_default());
         }
-        let from = if again { &mut self.redo } else { &mut self.undo };
-        let Some(splices) = from.pop() else { return Ok(()) };
-        let text = put(&self.hand.text, &splices).ok_or("that place has changed since, so it stays as it is")?;
+        let (from, to) = if again { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
+        let Some(splices) = from.last() else { return Ok(()) };
+        let Some(text) = put(&self.hand.text, splices) else {
+            from.pop();
+            return Err("that place has changed since, so it stays as it is".into());
+        };
         let hand = Hand::read(&text, self.path.parent())?;
         desk::write(&self.path, &text)?;
+        // (it is off the pile once it is in the file)
+        to.extend(from.pop().map(|splices| back(&splices)));
         self.seen = stamp(&self.path.to_string_lossy());
-        (if again { &mut self.undo } else { &mut self.redo }).push(back(&splices));
         self.has(hand);
         self.say();
         Ok(())
@@ -807,7 +828,7 @@ impl Page {
         if let Some(plate) = plate {
             painter.add(Shape::mesh(paint::plate(plate, view.field)));
         }
-        let now = self.booth.song().map(|secs| self.score.time.beat(secs));
+        let now = self.now().map(|secs| self.score.time.beat(secs));
         self.run_along(view, now);
 
         let mut lamps = Vec::new();
@@ -860,6 +881,7 @@ impl Page {
         }
         self.draw_parts(&painter, view);
         self.draw_said(&painter, view);
+        self.draw_space(&painter, view);
         self.point(ui, view, pointer);
 
         let moves = now != self.played;
@@ -1164,9 +1186,10 @@ impl Page {
         let size = 16.0 + 4.0 * view.z;
         let text = painter.layout(text.clone(), FontId::proportional(size), YOU, 340.0);
         let field = view.field.shrink(14.0);
-        let place = match at {
-            Some((beat, lane, high)) => {
-                let band = &self.score.bands[lane.min(self.score.bands.len() - 1)];
+        // (the note may have been the last one of its track, and then there is no band)
+        let there = at.and_then(|(beat, lane, high)| Some((beat, lane, high, self.score.bands.get(lane)?)));
+        let place = match there {
+            Some((beat, lane, high, band)) => {
                 let y = view.lane_y(lane) - (high - band.middle) as f32 * view.semi_of(band);
                 pos2(view.x(beat), y + 0.5 * view.note + 12.0)
             }
@@ -1177,6 +1200,14 @@ impl Page {
         let shade = Rect::from_min_size(place, text.size()).expand2(vec2(10.0, 6.0));
         painter.rect_filled(shade, CornerRadius::same(8), Color32::from_black_alpha(150));
         painter.galley(place, text, YOU);
+    }
+
+    /// The one thing that nobody can see: it is said until somebody has done it.
+    fn draw_space(&self, painter: &Painter, view: &View) {
+        if self.new_here {
+            let at = pos2(view.field.center().x, view.field.bottom() - 0.5 * UNDER);
+            painter.text(at, Align2::CENTER_CENTER, "Space to play", FontId::proportional(16.0), TXT_LOW);
+        }
     }
 
     /// The pointer says what the hand would take.

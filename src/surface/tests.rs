@@ -32,11 +32,11 @@ impl File {
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(self.path(), text).unwrap();
     }
-    /// The surface for it, beside a song that nobody plays.
+    /// The surface for it, beside a song that stands still.
     pub(crate) fn page(&self) -> Page {
         let (booth, speaker) = booth::open(24000.0, Arc::default());
         std::mem::forget(speaker);
-        Page::open(self.path().to_str().unwrap(), booth, Some(Line::idle(false))).unwrap()
+        Page::open(self.path().to_str().unwrap(), booth, Line::idle(false)).unwrap()
     }
 }
 
@@ -59,6 +59,22 @@ impl Player {
         let mut player = Player { ctx: egui::Context::default(), page, time: 0.0, keys: Modifiers::NONE };
         player.frame(vec![]);
         player
+    }
+
+    /// At a song that Space plays already.
+    fn playing(page: Page) -> Player {
+        let mut player = Player::new(page);
+        player.press(Modifiers::NONE, Key::Space);
+        assert!(player.line().said().is_some(), "Space plays nothing");
+        player.is_at(1.0);
+        player
+    }
+
+    /// What was asked for is heard now, from this second on.
+    fn is_at(&mut self, second: f64) {
+        self.line().say_became(Ok(()));
+        self.page.booth.song_is_at(second);
+        self.frame(vec![]);
     }
 
     fn frame(&mut self, events: Vec<Event>) -> FullOutput {
@@ -140,7 +156,7 @@ impl Player {
     }
 
     fn line(&self) -> &Line {
-        self.page.line.as_ref().unwrap()
+        &self.page.line
     }
 
     /// So late that the surface looks at its file again.
@@ -205,7 +221,7 @@ fn a_wheel_goes_from_the_whole_song_to_one_note() {
 #[test]
 fn a_note_pulled_up_moves_everywhere_and_is_heard() {
     let file = File::new("up", SONG);
-    let mut player = Player::new(file.page());
+    let mut player = Player::playing(file.page());
     let at = player.note(4.0, 60.0).center();
     let up = player.up(2.0);
     player.take(at, up);
@@ -401,7 +417,7 @@ fn a_guitar_has_notes_too() {
 fn what_cannot_be_moved_says_why_beside_it() {
     let text = SONG.replace("(C4:1", "(440hz:1");
     let file = File::new("why", &text);
-    let mut player = Player::new(file.page());
+    let mut player = Player::playing(file.page());
     let r = player.note(0.0, 69.0);
     let up = player.up(1.0);
     player.drag(r.center(), up);
@@ -417,12 +433,61 @@ fn what_cannot_be_moved_says_why_beside_it() {
     assert_eq!(file.text(), text);
 }
 
+/// The song's only note is gone, by the hand or by somebody else while the hand had it.
+/// What there is to say about it stands where words for the whole song do, and the note
+/// can come back.
+#[test]
+fn a_song_without_a_note_is_still_a_song() {
+    let text = "bpm 100\nautomate volume\n0.5\ntrack g guitar=steel\nE3:4\n";
+    let file = File::new("last", text);
+    let mut player = Player::new(file.page());
+    let r = player.note(0.0, 52.0);
+    player.drag(pos2(r.right() - 2.0, r.center().y), vec2(-1.2 * r.width(), 0.0));
+    assert!(player.page.score.bands.is_empty() && !file.text().contains("E3"), "{}", file.text());
+    assert!(player.find("The player looks for the strings anew").is_some());
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file.text(), text);
+
+    let at = player.note(0.0, 52.0).center();
+    let up = vec2(0.0, -2.0 * player.view().semi_of(&player.page.score.bands[0]));
+    player.take(at, up);
+    let theirs = text.replace("E3:4", "R:4");
+    file.write(&theirs);
+    player.button(at + up, false);
+    assert!(player.page.score.bands.is_empty());
+    assert!(player.find("Somebody else has just changed this note").is_some());
+    assert_eq!(file.text(), theirs);
+}
+
+/// An edit that can't be taken back right now can be later.
+#[test]
+fn an_edit_is_kept_until_it_is_taken_back() {
+    let file = File::new("kept", SONG);
+    let mut player = Player::new(file.page());
+    let at = player.note(18.0, 69.0).center();
+    let down = player.up(-2.0);
+    player.drag(at, down);
+    let text = SONG.replace("A4:1", "G4:1");
+    assert_eq!(file.text(), text);
+    // (a folder where the new text would be written first)
+    let taken = file.0.join(format!(".a.song.{}.tmp", std::process::id()));
+    std::fs::create_dir(&taken).unwrap();
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file.text(), text);
+    assert!(player.page.said.is_some(), "it doesn't say that nothing was written");
+    std::fs::remove_dir(&taken).unwrap();
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file.text(), SONG);
+    player.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    assert_eq!(file.text(), text);
+}
+
 /// Somebody else has written in the file while the hand was on a note: both are
 /// in the file, theirs glows, and the pull can still be taken back.
 #[test]
 fn two_can_write_in_one_song() {
     let file = File::new("two", SONG);
-    let mut player = Player::new(file.page());
+    let mut player = Player::playing(file.page());
     let at = player.note(18.0, 69.0).center();
     let down = player.up(-2.0);
     player.take(at, down);
@@ -473,6 +538,44 @@ fn an_edit_is_carried_over_what_somebody_else_writes() {
     }
 }
 
+/// The song stands still until Space, whoever writes in it, and one line says so. It is
+/// gone with the first Space and stays away.
+#[test]
+fn it_opens_silent_and_says_how_to_play() {
+    let file = File::new("silent", SONG);
+    let mut player = Player::new(file.page());
+    // (the song is over before it has begun, and its place is behind its end)
+    player.page.booth.song_is_at(1000.0);
+    assert!(player.find("Space to play").is_some());
+    file.write(&SONG.replace("A4:1", "B4:1"));
+    player.look();
+    let at = player.note(18.0, 71.0).center();
+    let down = player.up(-2.0);
+    player.drag(at, down);
+    assert_eq!(file.text(), SONG);
+    assert_eq!(player.line().said(), None);
+    assert!(player.page.now().is_none() && player.find("Space to play").is_some());
+
+    player.press(Modifiers::NONE, Key::Space);
+    assert!(player.line().said().is_some_and(|(text, from)| text == SONG && from.is_some()));
+    assert_eq!(player.find("Space to play"), None);
+    // (the window may hear of it before the sound output has said where the song is)
+    player.is_at(1000.0);
+    player.page.booth.song_is_at(8.0);
+    player.frame(vec![]);
+    assert_eq!(player.page.now(), Some(8.0));
+
+    // the song is over: an edit doesn't start it again, and Space does
+    std::thread::sleep(SETTLES);
+    player.page.booth.song_is_at(1000.0);
+    player.frame(vec![]);
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(player.line().said(), None);
+    assert_eq!(player.find("Space to play"), None);
+    player.press(Modifiers::NONE, Key::Space);
+    assert!(player.line().said().is_some());
+}
+
 /// Space plays from the bar the pointer is in, close up from the beat, with the
 /// text as it is, and stops it.
 #[test]
@@ -497,14 +600,12 @@ fn space_plays_from_where_the_pointer_is_and_stops() {
     player.drag(at, down);
     let text = SONG.replace("A4:1", "G4:1");
     assert_eq!(from(&player, 6.0), text);
-    player.line().say_became(Ok(()));
-    player.page.booth.song_is_at(6.6);
-    player.frame(vec![]);
+    player.is_at(6.6);
 
     player.press(Modifiers::NONE, Key::Space);
     assert_eq!(player.line().wished().map(|(_, from)| from), Some(None));
-    player.line().say_became(Ok(()));
-    player.frame(vec![]);
+    player.is_at(0.1);
+    assert!(player.page.now().is_none(), "it is stopped, and the line goes on");
     // stopped, a pull doesn't start it
     let at = player.note(18.0, 67.0).center();
     let up = player.up(2.0);
