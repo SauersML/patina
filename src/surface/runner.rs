@@ -6,16 +6,15 @@
 // in another order than it was sent.
 
 use super::band::Score;
+use super::errand::{fresh, Came, Errand, Version};
 use super::others::named;
-use super::{same_tracks, sentence, sign, Sign};
+use super::sentence;
 use crate::hand::{put, Also, Edit, Hand, Moved, Splice};
 use crate::live::house::House;
-use crate::live::{Aside, Change, Refused};
-use crate::song::places::Step;
+use crate::live::{Aside, Refused};
 use eframe::egui;
 use parking_lot::Mutex;
-use std::collections::HashSet;
-use std::ops::Range;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
@@ -25,55 +24,12 @@ use std::time::Duration;
 /// The window waits so long for an errand at most, when the hand needs what comes of it.
 const PATIENCE: Duration = Duration::from_millis(500);
 
-/// The song in one of its versions, read.
-#[derive(Clone)]
-pub(super) struct Version {
-    pub number: usize,
-    pub hand: Arc<Hand>,
-    pub score: Arc<Score>,
-}
-
-pub(super) enum Errand {
-    /// See what others have done.
-    Look,
-    /// The hand has let go of a note that it took in this version.
-    Edit { of: Version, step: usize, edit: Edit },
-    /// Other characters in this version.
-    Splices { of: Version, splices: Vec<Splice> },
-    /// Take my last change back, and make it again.
-    Undo,
-    Redo,
-    /// Take back what somebody did, and once more what was set aside.
-    TakeBack(usize),
-    Again(usize),
-}
-
-/// What came of an errand.
-pub(super) struct Came {
-    /// The version that was looked at, and the last one that can be read.
-    pub looked: usize,
-    pub now: Version,
-    /// What plays otherwise than before, and whose doing that is.
-    pub fresh: Vec<(Sign, Arc<str>, bool)>,
-    /// What was done, and where that is in the text.
-    pub changes: Vec<Change>,
-    pub aside: Vec<Aside>,
-    pub here: Vec<String>,
-    /// Why there is a later version that can't be read, or what else is wrong with the
-    /// song; and if two changes don't go together, the last of them.
-    pub broken: Option<String>,
-    pub torn: Option<usize>,
-    /// The hand's own errand: what is there to say about it, or why it was not done.
-    pub said: Option<Result<Option<String>, String>>,
-    /// It was to take my last change back, and that can't be: who has changed it since, and
-    /// where it is.
-    pub stays: Option<(String, Range<usize>)>,
-    /// It was about the note that the hand let go of.
-    pub landed: bool,
-}
-
 /// The window's side.
 pub(super) struct Runner {
+    house: House,
+    me: String,
+    /// The version that was looked at last.
+    looked: usize,
     /// (None: it is over)
     errands: Option<Sender<Errand>>,
     came: Receiver<Came>,
@@ -87,7 +43,17 @@ pub(super) struct Runner {
 }
 
 impl Runner {
-    pub fn new(house: House, now: Version) -> Runner {
+    pub fn open(path: &Path) -> Result<(Runner, Came), String> {
+        let house = House::open(path, None)?;
+        let news = house.news(0);
+        let hand = Arc::new(Hand::read(&news.text, path.parent())?);
+        let score = Arc::new(Score::of(&hand, None, None));
+        let now = Version { number: news.version, hand, score };
+        let came = Came { changes: news.changes, aside: news.aside, here: news.here, ..Came::just(now.clone()) };
+        Ok((Runner::new(house, now), came))
+    }
+
+    fn new(house: House, now: Version) -> Runner {
         let (errands, todo) = channel();
         let (done, came) = channel();
         let holds: Arc<Mutex<Option<String>>> = Arc::default();
@@ -101,7 +67,8 @@ impl Runner {
                 window.request_repaint();
             }
         });
-        let mut legs = Legs { house, now, aside: Vec::new(), undone: Vec::new(), holds: Arc::clone(&holds) };
+        let (me, looked) = (house.name(), now.number);
+        let mut legs = Legs { house: house.clone(), now, aside: Vec::new(), undone: Vec::new(), holds: Arc::clone(&holds) };
         let bell = Arc::clone(&window);
         let thread = std::thread::spawn(move || {
             // (until the page is gone)
@@ -114,7 +81,16 @@ impl Runner {
                 }
             }
         });
-        Runner { errands: Some(errands), came, thread: Some(thread), out: 0, rang, holds, window }
+        Runner { house, me, looked, errands: Some(errands), came, thread: Some(thread), out: 0, rang, holds, window }
+    }
+
+    pub fn me(&self) -> &str {
+        &self.me
+    }
+
+    /// Can what somebody did still be taken back?
+    pub fn can_take_back(&self, edit: usize) -> bool {
+        self.house.can_take_back(edit)
     }
 
     /// The window that has to be woken when something comes.
@@ -135,7 +111,15 @@ impl Runner {
 
     /// Has anything come from somebody else since this was asked last?
     pub fn rang(&self) -> bool {
-        self.rang.swap(false, Ordering::AcqRel)
+        self.rang.swap(false, Ordering::AcqRel) || self.house.version() != self.looked
+    }
+
+    /// Is nothing on its way, and is this what the song says? Or can't its file be read
+    /// (`torn`)?
+    #[cfg(test)]
+    pub fn rests(&self, drawn: &str, torn: bool) -> bool {
+        let news = self.house.news(0);
+        !self.is_out() && news.version == self.looked && news.text == drawn && news.broken.is_some() == torn
     }
 
     pub fn is_out(&self) -> bool {
@@ -145,7 +129,7 @@ impl Runner {
     /// What came of the next errand, if it is back.
     pub fn came(&mut self) -> Option<Came> {
         let came = self.came.try_recv().ok()?;
-        self.out -= 1;
+        (self.out, self.looked) = (self.out - 1, came.looked);
         Some(came)
     }
 
@@ -155,7 +139,7 @@ impl Runner {
             return None;
         }
         let came = self.came.recv_timeout(PATIENCE).ok()?;
-        self.out -= 1;
+        (self.out, self.looked) = (self.out - 1, came.looked);
         Some(came)
     }
 }
@@ -256,16 +240,9 @@ impl Legs {
         let broken = news.broken.map(|why| format!("The file can't be read right now: {why}"));
         let mut came = Came {
             looked: news.version,
-            now: was.clone(),
-            fresh: Vec::new(),
-            changes: Vec::new(),
-            aside: Vec::new(),
             here: news.here,
             broken: broken.or(news.trouble.or(news.left).map(|why| sentence(&why))),
-            torn: None,
-            said: None,
-            stays: None,
-            landed: false,
+            ..Came::just(was.clone())
         };
         match hand {
             Ok(hand) => {
@@ -293,24 +270,5 @@ impl Legs {
     }
 }
 
-/// The notes of `is` that didn't play so in `was`, each with whose it is: the change that
-/// stands closest to it in the text did that, and the last of those. If that was a step
-/// back, it's the one who wrote what came back.
-fn fresh(was: &Hand, is: &Hand, changes: &[Change], me: &str) -> Vec<(Sign, Arc<str>, bool)> {
-    let now = same_tracks(&was.song, &is.song);
-    let before = was.steps.iter().filter_map(sign);
-    let before: HashSet<Sign> = before.map(|sign| (now(sign.0), sign.1, sign.2, sign.3, sign.4)).collect();
-    let far = |step: &Step, at: &Range<usize>| {
-        at.start.saturating_sub(step.place.to).max(step.place.from.saturating_sub(at.end))
-    };
-    let new = is.steps.iter().filter_map(|step| Some((step, sign(step)?)));
-    let new = new.filter(|(_, sign)| !before.contains(sign));
-    new.filter_map(|(step, sign)| {
-        let to = |change: &Change| change.at.iter().map(|at| far(step, at)).min().unwrap_or(usize::MAX);
-        let by = changes.iter().rev().min_by_key(|change| to(change))?;
-        let wrote = by.wrote.iter().find(|(at, _)| at.start < step.place.to && step.place.from < at.end);
-        let who = wrote.map_or(&by.who, |(_, who)| who);
-        Some((sign, Arc::from(who.as_str()), who == me))
-    })
-    .collect()
-}
+#[cfg(test)]
+mod tests;

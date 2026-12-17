@@ -23,19 +23,18 @@
 //   Enter                                what the words say: puts in what was set aside,
 //                                        or throws back what can't be read with the rest
 //
-// What stands here is the song's text (hand.rs), and nothing is kept beside it. The
-// text is everybody's (live/house.rs): whoever has the song open changes it, each at
-// their own place, and the file goes along. A note that is let go is in it at once, and
-// the song that plays goes on with it (`Line::say`, watch.rs). A note that is written
-// once and plays eight times moves in all eight places.
+// What stands here is the song's text (hand.rs), and nothing is kept beside it. A note
+// that is let go is in its file at once (surface/runner.rs brings it there), and the song
+// that plays goes on with it (`Line::say`, watch.rs). A note that is written once and plays
+// eight times moves in all eight places.
 //
-// What others do is there as soon as it comes, also while one pulls: it glows, and cools
+// What others do is seen too (surface/others.rs shows who did what): it glows, and cools
 // down in a minute. It moves nothing that is yours: not the place you look at, not what
 // you hear alone, and not the note in your hand. That one counts from the song as it was
-// when you took it, and whether it still fits is said when you let it go
-// (surface/runner.rs brings it there, surface/others.rs shows who did what).
+// when you took it, and whether it still fits is said when you let it go.
 
 mod band;
+mod errand;
 mod others;
 mod paint;
 mod runner;
@@ -43,7 +42,6 @@ mod say;
 mod sing;
 
 use crate::hand::{Edit, Hand, Splice};
-use crate::live::house::House;
 use crate::live::wish::sounds_same;
 use crate::live::Aside;
 use crate::metal::lerp;
@@ -54,13 +52,14 @@ use crate::tune::booth::Booth;
 use crate::tune::roll::{space_struck, Course, BEFORE_BAR_S};
 use crate::watch::Line;
 use band::{notes_of, Band, Body, Score};
+use errand::{Came, Errand, Version};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Mesh, Modifiers, Painter, Pos2, Rect, Sense, Shape,
     Stroke, TextureId,
 };
 use others::Others;
 use paint::{blend, Edges, Extent, Lamp, Light, View, BRASS, LEFT, OVER, REST, SOUND, UNDER};
-use runner::{Came, Errand, Runner, Version};
+use runner::Runner;
 use say::Say;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
@@ -234,14 +233,11 @@ struct Said {
 }
 
 pub struct Page {
-    /// Everybody's song, and what brings the hand's changes there and theirs here.
-    house: House,
+    /// Brings the hand's changes into the song, and what others have done here.
     runner: Runner,
     /// For each errand of the hand that is out: where words about it belong.
     spots: VecDeque<Option<Spot>>,
-    /// The version that was looked at last, and the one that is drawn: its number, its
-    /// text, and what that looks like. (They differ only while nobody can read the last.)
-    looked: usize,
+    /// The version that is drawn: its number, its text, and what that looks like.
     version: usize,
     hand: Arc<Hand>,
     score: Arc<Score>,
@@ -317,18 +313,13 @@ impl Page {
         if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("song")) {
             return Err(format!("{}: only a .song has a text that a hand could change", path.display()));
         }
-        let house = House::open(path, None)?;
-        let news = house.news(0);
-        let hand = Arc::new(Hand::read(&news.text, path.parent())?);
-        let score = Arc::new(Score::of(&hand, None, None));
-        let now = Version { number: news.version, hand: Arc::clone(&hand), score: Arc::clone(&score) };
-        let others = Others::new(&house.name(), &news.aside, &hand, &score);
+        let (runner, came) = Runner::open(path)?;
+        let Version { number, hand, score } = came.now;
+        let others = Others::new(runner.me(), &came.aside, &hand, &score);
         let mut page = Page {
-            runner: Runner::new(house.clone(), now),
-            house,
+            runner,
             spots: VecDeque::new(),
-            looked: news.version,
-            version: news.version,
+            version: number,
             hand,
             booth,
             line,
@@ -350,8 +341,8 @@ impl Page {
             broken: None,
             torn: None,
             glow: HashMap::new(),
-            aside: news.aside,
-            here: news.here,
+            aside: came.aside,
+            here: came.here,
             others,
             saying: Say::default(),
             told: false,
@@ -368,7 +359,7 @@ impl Page {
             copper: None,
             notes: None,
         };
-        page.heard_wishes(&news.changes);
+        page.heard_wishes(&came.changes);
         Ok(page)
     }
 
@@ -399,7 +390,7 @@ impl Page {
             self.takes(came);
         }
         // (a file that can't be read rings too, and is no new version)
-        if !self.runner.is_out() && (self.runner.rang() || self.house.version() != self.looked) {
+        if !self.runner.is_out() && self.runner.rang() {
             self.runner.send(Errand::Look);
         }
     }
@@ -440,7 +431,6 @@ impl Page {
     }
 
     fn takes(&mut self, came: Came) {
-        self.looked = came.looked;
         (self.broken, self.torn) = (came.broken, came.torn);
         (self.aside, self.here) = (came.aside, came.here);
         if came.landed {
@@ -455,6 +445,9 @@ impl Page {
             self.others.stays(&by, at, &self.hand, &self.score);
         }
         self.heard_wishes(&came.changes);
+        if let Some(lost) = came.lost {
+            self.remark(&lost, None);
+        }
         let Some(said) = came.said else { return };
         let spot = self.spots.pop_front().flatten();
         match said {
