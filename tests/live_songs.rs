@@ -464,6 +464,78 @@ fn what_was_set_aside_and_is_saved_again_is_made_again() {
     assert_eq!(song.text(), "bpm 120\ntrack bass\nB3:1 F4\nR:2\n");
 }
 
+/// Three places in one save, and one of them was just taken, so none of them is in. What
+/// they save next is one change to what they had read, however much of the first is in it.
+#[test]
+fn what_was_set_aside_is_nobodys_beginning() {
+    let text = "bpm 120\ntrack bass\nC4:1 D4 E4 F4\nG4:1 A4 B4 C5\nR:4\n";
+    let with = |first: &str| text.replace("D4", first).replace("A4", "A3").replace("R:4\n", "R:4\nC3:4\n");
+    let begin = |other: &str| {
+        let mut song = open("a.1", text);
+        change(&mut song, "D4", "D5");
+        song.outside(&with("D3")).unwrap().unwrap();
+        change(&mut song, "B4", other);
+        let now = text.replace("D4", "D5").replace("B4", other);
+        assert_eq!((song.text(), song.aside().len()), (now.as_str(), 1));
+        assert_eq!(song.save(), Some(now.as_str()));
+        song
+    };
+    // They have read the D5, or put back what stood there before: the other two are in,
+    // and what others did meanwhile stays
+    for first in ["D5", "D4"] {
+        let mut song = begin("B5");
+        song.outside(&with(first)).unwrap().unwrap();
+        assert_eq!((song.text(), song.aside().len()), (with("D5").replace("B4", "B5").as_str(), 1), "{first}");
+        let mut song = begin("B5");
+        song.outside(&with(first).replace("B4", "B5")).unwrap().unwrap();
+        assert_eq!((song.text(), song.aside().len()), (with("D5").replace("B4", "B5").as_str(), 1), "{first}");
+    }
+    // They want yet another note there, and may not have seen the D5: all of it waits
+    // again, until they insist
+    let mut song = begin("B5");
+    song.outside(&with("D2")).unwrap().unwrap();
+    assert_eq!((song.text(), song.aside().len()), (text.replace("D4", "D5").replace("B4", "B5").as_str(), 2));
+    assert!(song.save().is_some());
+    song.outside(&with("D2")).unwrap().unwrap();
+    assert_eq!(song.text(), with("D2").replace("B4", "B5"));
+}
+
+/// Both put the same new line in the same place, and one of them lost another place of that
+/// save. Whatever they save next, the line stands there once.
+#[test]
+fn the_same_new_line_from_two_stands_there_once() {
+    let text = "bpm 120\ntrack bass\nC4:1 D4 E4 F4\nG4:1 A4 B4 C5\nE2:4 F2 G2 A2\nR:8\n";
+    let with = |first: &str| text.replace("D4", first).replace("A4", "A3").replace("F2", "F3") + "C3:4\n";
+    for beside in ["", "# low\n"] {
+        let begin = || {
+            let mut song = open("a.1", text);
+            let hand = text.replace("D4", "D5") + beside + "C3:4\n";
+            song.edit(song.version(), &[splice(0, text, &hand)]).unwrap().unwrap();
+            song.outside(&with("D3")).unwrap().unwrap();
+            assert_eq!((song.text(), song.aside().len()), (hand.as_str(), 1));
+            assert_eq!(song.save(), Some(hand.as_str()));
+            song
+        };
+        let end = |first: &str| with(first).replace("C3:4\n", "") + beside + "C3:4\n";
+        // Without the place that was taken, and once more as it was
+        for first in ["D5", "D3"] {
+            let mut song = begin();
+            song.outside(&with(first)).unwrap().unwrap();
+            assert_eq!(song.text(), end(first), "{first} {beside:?}");
+        }
+        // The same by hand
+        let mut song = begin();
+        let edit = song.aside()[0].edit;
+        song.again(edit).unwrap().unwrap();
+        assert_eq!(song.text(), end("D3"), "{beside:?}");
+    }
+    // A line that only ends like it is another one
+    let mut song = open("a.1", text);
+    song.edit(song.version(), &[splice(0, text, &format!("{text}# C3:4\n"))]).unwrap().unwrap();
+    song.outside(&format!("{text}C3:4\n")).unwrap().unwrap();
+    assert_eq!((song.text().matches("C3:4").count(), song.aside().len()), (2, 0));
+}
+
 /// A hand tries another note, and may take it back. What somebody saves then belongs to the
 /// note that stands there, however much more the other one looks like theirs.
 #[test]
