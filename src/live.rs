@@ -609,22 +609,17 @@ impl Song {
     }
 
     /// Somebody called this has written `file` from a text that nobody knows any more, for
-    /// their program was killed. They had read all that was there when they last changed
-    /// something, or not even that: it may be one that the song never said (live/unheard.rs).
-    /// So it's the closest of these, and the oldest if several are as close: from one that is
-    /// too old they only seem to bring what the song has already, but from one that is too new
-    /// they would take something back. This gives its hash, for `outside_left`. None: they have
-    /// changed nothing lately, or perhaps they had missed more than this goes back to.
+    /// their program was killed. It may be one that the song never said (live/unheard.rs). So
+    /// this is the song without what the file doesn't show: from a text that is too old they
+    /// only seem to bring what the song has already, but from one that is too new they would
+    /// take something back. This gives its hash, for `outside_left`. None: they have changed
+    /// nothing lately, or perhaps they had missed more than this goes back to.
     pub fn read_by(&mut self, name: &str, file: &str) -> Option<u64> {
-        let lately = self.lately();
-        let first = lately.clone().rev().find(|version| called(self.who(version - 1)) == name)?;
-        let mut past = Past::default();
-        // (of those that are as close it takes the last)
-        for version in (first..=*lately.end()).rev() {
-            past.add((version, Vec::new()), &self.page_in(version, &[]).text(&self.edits));
+        if !self.lately().any(|version| called(self.who(version - 1)) == name) {
+            return None;
         }
         let unheard = Unheard::by(self, name);
-        let past = unheard.less(past, file);
+        let past = unheard.less(self.all_of_it(), file);
         if !unheard.is_sure(&past, file) {
             return None;
         }
@@ -761,6 +756,14 @@ impl Song {
         past
     }
 
+    /// The song as it is now, and nothing else. Whoever may have had a later edit without an
+    /// earlier one is found from here: from an older text the later one would look new.
+    fn all_of_it(&self) -> Past {
+        let mut past = Past::default();
+        past.add((self.version(), Vec::new()), &self.text);
+        past
+    }
+
     /// The file says this, as the song did a while ago. (`unsaved` has something to
     /// write then.)
     pub fn is_behind(&mut self, file: &str) {
@@ -776,7 +779,11 @@ impl Song {
     /// never said this: `outside` will compare it with what the song said lately.
     /// False: it's another song.
     pub fn adopt(&mut self, file: &str) -> bool {
-        self.past = Unheard::by(self, called(&self.me)).less(self.recalled(), file);
+        self.past = self.recalled();
+        let read = Unheard::by(self, called(&self.me)).less(self.all_of_it(), file);
+        if let Some((knew, text)) = read.closest(file) {
+            self.past.add(knew, &text);
+        }
         let ours = self.past.closest(file).is_some();
         self.file.clear();
         ours

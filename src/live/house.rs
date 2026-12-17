@@ -1017,8 +1017,9 @@ impl Host {
 
 /// Take what somebody has written in the file. An older text may be an old copy, so
 /// it does nothing. But whoever saves it in their own file twice wants it back. One
-/// that `asks` is set aside first. (What was `left` by somebody who was killed may lie there
-/// twice, and was saved once, or by nobody.)
+/// that `asks` is set aside first. (What is found where the file stood before is no second
+/// save: the same text may lie there twice, or come back into its place. And an old one that
+/// was `left` by somebody who was killed is nothing they have to be told of.)
 fn take(
     room: &mut Room,
     old: &mut Option<String>,
@@ -1028,7 +1029,7 @@ fn take(
     left: bool,
 ) -> Result<(), Refused> {
     let song = &mut room.song;
-    let made = if !left && old.as_ref() == Some(&text) {
+    let made = if stood.is_none() && old.as_ref() == Some(&text) {
         let all = Splice { at: 0, old: song.text().to_string(), new: text.clone() };
         song.edit(song.version(), &[all])?
     } else if asks {
@@ -1042,7 +1043,9 @@ fn take(
     };
     let is_old = room.own && !left && made.is_none() && text != song.text();
     room.stale += usize::from(is_old);
-    *old = is_old.then_some(text);
+    if stood.is_none() {
+        *old = is_old.then_some(text);
+    }
     Ok(())
 }
 
