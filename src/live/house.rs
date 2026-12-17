@@ -132,7 +132,9 @@ struct Room {
     trouble: Option<String>,
     /// Files with what came too late for the song, and since when.
     left: Option<(Vec<String>, Instant)>,
-    /// What an old copy has undone since everybody left, and since when we are here again.
+    /// What the last ones who were here have changed, and what an old copy has undone of it
+    /// since they left, and when we heard of that (since.rs).
+    note: String,
     undone: Option<(String, Instant)>,
     /// The way to the one that has the file.
     home: Option<usize>,
@@ -146,6 +148,16 @@ struct Room {
     /// more.
     checked: usize,
     shut: bool,
+}
+
+impl Room {
+    /// Does the song say again what it said before the last ones changed it, and didn't `before`?
+    /// It's said once.
+    fn has_come_back(&mut self, song: &Path, before: &str) {
+        if let Some(what) = since::undone(song, &self.note, before, self.song.text()) {
+            (self.note, self.undone) = (String::new(), Some((what, Instant::now())));
+        }
+    }
 }
 
 /// Who is at the other end.
@@ -315,6 +327,7 @@ impl House {
             broken: None,
             trouble: None,
             left: None,
+            note: String::new(),
             undone: None,
             home: None,
             far: false,
@@ -730,10 +743,12 @@ impl Host {
             let mut room = self.inner.room.lock();
             room.saves += usize::from(is_saved);
             let was = room.broken.take();
+            let before = room.song.text().to_string();
             room.broken = match read.and(text) {
                 Ok(text) => take(&mut room, &mut self.old, text, stood, asks, left).err().map(|why| why.to_string()),
                 Err(why) => Some(why),
             };
+            room.has_come_back(&self.song, &before);
             // (what can't be read in the song's file still stands there)
             if stood.is_some() && room.broken.is_none() {
                 room.broken.clone_from(&was);
@@ -883,7 +898,8 @@ impl Host {
                     return Ok(());
                 };
                 room.song.start(&text).map_err(|why| format!("{}: {why}", self.song.display()))?;
-                room.undone = since::come(&self.song, &text).map(|what| (what, Instant::now()));
+                room.note = since::come(&self.song).unwrap_or_default();
+                room.has_come_back(&self.song, "");
                 sheet
             }
             _ if !has || !room.song.is_told() => return Ok(()),
