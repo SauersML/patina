@@ -162,8 +162,9 @@ fn who_leaves_leaves_a_whole_file() {
     change(&house, "C4", "E4");
     drop(house);
     assert_eq!(file.text(), BASS.replace("C4", "E4").replace("D4", "F4"));
-    let left = std::fs::read_dir(&file.0).unwrap().map(|f| f.unwrap().file_name()).collect::<Vec<_>>();
-    assert_eq!(left, ["x.song"]);
+    // (some disks keep what is deleted for an instant, under a name of their own)
+    let left = || std::fs::read_dir(&file.0).unwrap().map(|f| f.unwrap().file_name()).collect::<Vec<_>>();
+    wait("a folder with only the song in it", || left() == ["x.song"]);
 }
 
 /// On a network drive a file can be gone for an instant while it is replaced.
