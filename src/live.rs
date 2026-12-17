@@ -43,6 +43,7 @@ mod lines;
 mod page;
 mod past;
 mod sheet;
+pub mod wish;
 mod words;
 
 use crate::hand::Splice;
