@@ -441,3 +441,70 @@ fn main() {
         }
     }
 }
+
+#[cfg(test)]
+mod leftovers {
+    use super::*;
+
+    /// How far do sung notes and leftovers of the song stand over the song?
+    #[test]
+    fn how_far_over_the_song() {
+        for loud in [-60.0, -6.0, 0.0, 6.0] {
+            let (mut real, mut left, mut other) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut alone, mut alone_was) = (0, 0);
+            for singer in &SINGERS {
+                let mut rng = Rng::new(77);
+                for _ in 0..FEW {
+                    let piece = piece(&mut rng, 0.04);
+                    let sung = sing(&piece, singer, &mut rng);
+                    let start = Steady(piece.bpm).secs(15.0);
+                    let mut x = voice(&sung, start, &mut rng);
+                    let chord = |c: &[i32; 3]| format!("[{} {} {}]:4", c[0], c[1], c[2]);
+                    let chords: Vec<String> = piece.chords.iter().map(chord).collect();
+                    let text = format!("bpm {}\ntrack chords\n({})x4\ntrack lead\n", piece.bpm, chords.join(" "));
+                    let song = patina::song::parse_song_text(&text).unwrap();
+                    let from = (start * RATE as f64) as usize;
+                    let (l, r): (Vec<f32>, Vec<f32>) =
+                        patina::song::render_offline(&song, RATE as f32).skip(from).take(x.len()).unzip();
+                    let sides = [l, r];
+                    let echo = room(&sides, &x, loud, 0.031, &mut rng);
+                    let played = [sides[0].as_slice(), sides[1].as_slice()];
+                    let hand = Hand::read(&text, None).unwrap();
+                    let quiet: Vec<f32> = echo.iter().map(|e| e + 0.0005 * rng.bipolar()).collect();
+                    let nobody = Take { x: &quiet, rate: RATE, played: Some(played), from: start, late: 0.0 };
+                    alone += sing::hear(&hand, &nobody, "lead", None).map_or(0, |heard| heard.tones.len());
+                    alone_was += patina::tune::analyze(&echo::without(&quiet, played, RATE), RATE).notes.len();
+                    x.iter_mut().zip(echo).for_each(|(x, echo)| *x += echo);
+                    let v = echo::without(&x, played, RATE);
+                    let take = Take { x: &x, rate: RATE, played: Some(played), from: start, late: 0.0 };
+                    let mut notes = Sung::all(&patina::tune::analyze(&v, RATE), start);
+                    let loudest = notes.iter().map(|n| n.level).fold(f64::NEG_INFINITY, f64::max);
+                    notes.retain(|n| n.level > loudest - 25.0);
+                    for note in &notes {
+                        let over = sing::over_the_song(&take, &v, note);
+                        let shared = |s: &&Sung| s.end.min(note.end) - s.start.max(note.start) > 0.5 * (note.end - note.start);
+                        match sung.iter().find(shared) {
+                            Some(s) if (s.pitch - note.pitch).abs() < 1.0 => real.push(over),
+                            Some(_) => other.push(over),
+                            None => left.push(over),
+                        }
+                    }
+                }
+            }
+            for all in [&mut real, &mut left, &mut other] {
+                all.sort_by(f64::total_cmp);
+            }
+            println!("\nsong {loud} dB over the voice: dB over the song at the note's own pitch (least, 1, 5, 25, 50, 75, 95, 99 %, most)");
+            for (name, all) in [("sung", &real), ("between notes", &left), ("wrong pitch", &other)] {
+                let at = |q: f64| all.get((q * all.len().saturating_sub(1) as f64).round() as usize).copied().unwrap_or(f64::NAN);
+                let row: Vec<String> = [0.0, 0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99, 1.0].iter().map(|q| format!("{:.1}", at(*q))).collect();
+                println!("  {name:<14} {:>4}: {}", all.len(), row.join(" "));
+            }
+            println!("  nobody sings: {alone_was} notes found, {alone} written");
+            for limit in [-16.0, -14.0, -12.0, -10.0, -8.0, -6.0, -4.0, -2.0, 0.0] {
+                let under = |all: &[f64]| all.iter().filter(|x| **x <= limit).count();
+                println!("  limit {limit:>4}: drops {:>3} sung, {:>3} between notes, {:>3} wrong pitch", under(&real), under(&left), under(&other));
+            }
+        }
+    }
+}
