@@ -778,6 +778,35 @@ fn what_newt_had_not_heard_before_a_kill_stays() {
     }
 }
 
+/// Newt has taken out Ada's line, and Newt's program was killed before anybody heard of it.
+/// Nobody can tell that from a file that Ada's line had never come to. So it stands, and the
+/// next Newt says so. If Newt has saved something else with it, that comes in.
+#[test]
+fn who_took_out_a_line_before_a_kill_is_told_that_it_stands() {
+    for new in ["", "# late\n"] {
+        let file = File::new("taken", BASS);
+        let window = House::open(&file.path(), Some("ada")).unwrap();
+        let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        std::fs::write(&own, format!("{BASS}# newt\n")).unwrap();
+        wait("Newt's line", || window.news(0).text.contains("# newt"));
+        assert!(newt.news(0).unheard.is_empty());
+        drop(newt);
+        file.has_only(&["x.song"]);
+        change(&window, "bpm 120\n", "bpm 120\n# ada\n");
+        let now = window.news(0).text;
+        std::fs::write(&own, now.replace("# ada\n", "") + new).unwrap();
+
+        let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        wait("word of it", || !newt.news(0).unheard.is_empty());
+        let said = newt.news(0).unheard;
+        let said: Vec<_> = said.iter().map(|(who, line)| (called(who), line.as_str())).collect();
+        assert_eq!(said, [("ada", "# ada")]);
+        let all = now + new;
+        wait("all of it", || window.news(0).text == all && says(&own) == all && file.text() == all);
+        file.has_only(&["x.newt.song", "x.song"]);
+    }
+}
+
 /// Newt's program had read what Newt saved, and written it back with Ada's note in it. Then
 /// it was killed, before anybody had heard of it. So the file says what that program put
 /// there itself, but the song doesn't know Newt's line. It comes in, or if nobody can tell
@@ -810,6 +839,7 @@ fn what_nobody_has_heard_before_a_kill_is_not_lost() {
             file.has_only(&["x.newt.before.song", "x.newt.song", "x.song"]);
             assert_eq!(says(&file.0.join("x.newt.before.song")), came);
             assert_eq!((window.news(0).text, says(&own)), (now.clone(), now));
+            assert!(newt.news(0).unheard.is_empty(), "that file lies beside the song");
         }
     }
 }

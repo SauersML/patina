@@ -636,6 +636,27 @@ impl Song {
         Some(stood)
     }
 
+    /// The lines of the song that this text hasn't got, each with who wrote there last. (What
+    /// it began with is nobody's.)
+    pub fn lacks(&self, file: &str) -> Vec<(String, String)> {
+        let mut has: BTreeMap<&str, usize> = BTreeMap::new();
+        file.lines().for_each(|line| *has.entry(line.trim_end()).or_default() += 1);
+        let (mut all, mut at) = (Vec::new(), 0);
+        for whole in self.text.split_inclusive('\n') {
+            let line = whole.trim_end();
+            match has.get_mut(line).filter(|n| **n > 0) {
+                Some(n) => *n -= 1,
+                None if line.is_empty() => {}
+                None => {
+                    let last = self.page.1.standing(at..at + line.len()).iter().map(|(_, c)| c.by).max();
+                    all.push((self.whose(last.unwrap_or(0)).to_string(), line.to_string()));
+                }
+            }
+            at += whole.len();
+        }
+        all
+    }
+
     fn found(&mut self, file: &str) -> Result<Option<usize>, Refused> {
         if file.len() > LONGEST_SONG {
             return Err(Refused::TooLong);

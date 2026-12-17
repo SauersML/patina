@@ -98,6 +98,9 @@ pub struct News {
     /// How often my own file was saved as the song was before others changed it.
     /// That does nothing, unless it's saved once more.
     pub stale: usize,
+    /// My last program was killed, and my own file didn't say this then: who wrote it, and the
+    /// line. It's in the song, for nobody can tell whether I had taken it out.
+    pub unheard: Vec<(String, String)>,
 }
 
 struct Inner {
@@ -114,6 +117,7 @@ struct Room {
     /// There is a file of one's own.
     own: bool,
     stale: usize,
+    unheard: Vec<(String, String)>,
     broken: Option<String>,
     trouble: Option<String>,
     /// Files with what came too late for the song, and since when.
@@ -293,6 +297,7 @@ impl House {
             ways: Vec::new(),
             own: false,
             stale: 0,
+            unheard: Vec::new(),
             broken: None,
             trouble: None,
             left: None,
@@ -318,6 +323,7 @@ impl House {
             hand: None,
             late: None,
             old: None,
+            before: None,
             doubt: None,
             tried: Instant::now(),
             portion: 10,
@@ -404,6 +410,7 @@ impl House {
                 format!("somebody saved too late, and that isn't in the song. It's in {}", files.join(" and "))
             }),
             stale: room.stale,
+            unheard: room.unheard.clone(),
         }
     }
 
@@ -530,6 +537,8 @@ struct Host {
     late: Option<(String, u64)>,
     /// An older text that was saved in one's own file last.
     old: Option<String>,
+    /// What one's own file said when we came, until all that was left there is in the song.
+    before: Option<String>,
     /// Since when the file's text can't be read, and when that was last tried.
     doubt: Option<Instant>,
     tried: Instant,
@@ -710,12 +719,19 @@ impl Host {
             }
         }
         let Paper::Open(sheet) = &mut self.paper else { return };
-        let room = self.inner.room.lock();
+        let mut room = self.inner.room.lock();
         if sheet.is_unclear() || sheet.is_gone() || room.broken.is_some() {
             return;
         }
         let unsaved = room.song.unsaved();
+        let before = self.before.take();
+        if let Some(before) = &before {
+            room.unheard = room.song.lacks(before);
+        }
         drop(room);
+        if before.is_some() {
+            self.inner.ring();
+        }
         let Some((version, text)) = unsaved else {
             sheet.is_written();
             return self.trouble(None);
@@ -734,7 +750,11 @@ impl Host {
     fn set_aside(&mut self) {
         let Paper::Open(sheet) = &mut self.paper else { return };
         match sheet.set_aside() {
-            Ok(to) => self.say_where(&to),
+            Ok(to) => {
+                // (they can compare it with the song themselves)
+                self.before.take_if(|before| std::fs::read_to_string(&to).is_ok_and(|text| text == *before));
+                self.say_where(&to);
+            }
             Err(why) => self.trouble(Some(why)),
         }
     }
@@ -854,6 +874,7 @@ impl Host {
             }
             Paper::Own(path) => {
                 if path.exists() {
+                    self.before = std::fs::read_to_string(path).ok();
                     let song = &room.song;
                     make_way(path, song.text(), |text| song.remembers(text))
                         .map_err(|e| format!("{}: {e}", path.display()))?;

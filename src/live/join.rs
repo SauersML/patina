@@ -208,6 +208,7 @@ struct Told<'a> {
     trouble: Option<String>,
     left: Option<String>,
     stale: usize,
+    unheard: Vec<(String, String)>,
     /// The song as it could be read last, to see whether all that everybody wrote
     /// can be read together.
     hand: Option<Hand>,
@@ -229,6 +230,7 @@ impl<'a> Told<'a> {
             trouble: None,
             left: None,
             stale: news.stale,
+            unheard: Vec::new(),
             hand: None,
             unread: None,
             wishes: BTreeSet::new(),
@@ -303,6 +305,10 @@ impl<'a> Told<'a> {
             say.push(format!("{why}. If you want it back that way, save it once more"));
             self.stale = news.stale;
         }
+        if news.unheard != self.unheard {
+            say.extend(self.missing(text, &news.unheard, &news.me));
+            self.unheard = news.unheard;
+        }
 
         if news.broken != self.broken {
             say.extend(news.broken.as_ref().map(|why| {
@@ -332,6 +338,28 @@ impl<'a> Told<'a> {
         }
         self.version = news.version;
         say
+    }
+
+    /// What my own file didn't say when my last program was killed, if it's still in the song.
+    fn missing(&self, text: &str, unheard: &[(String, String)], me: &str) -> Option<String> {
+        let row = |(who, line): &(String, String)| {
+            let n = 1 + text.lines().position(|it| it.trim_end() == line)?;
+            let who = match called(who) {
+                "" => "somebody",
+                name if name == called(me) => "you",
+                _ => self.name(who),
+            };
+            Some(format!("\n  {n} {who}  {}", short(line)))
+        };
+        let mut rows: Vec<String> = unheard.iter().filter_map(row).collect();
+        let more = rows.len().saturating_sub(LINES);
+        rows.truncate(LINES);
+        if more > 0 {
+            rows.push(format!("\n  and {more} more lines, see your file"));
+        }
+        let why = "when your last program was killed your file didn't say this, and it's in the song";
+        let again = "If you had changed it or taken it out, do that once more";
+        (!rows.is_empty()).then(|| format!("{why}:{}\n{again}", rows.concat()))
     }
 }
 
@@ -531,6 +559,7 @@ mod tests {
             trouble: None,
             left: None,
             stale: 0,
+            unheard: Vec::new(),
         }
     }
 
@@ -694,6 +723,29 @@ mod tests {
         let said = told[0].tell(news(&lark, told[0].version, &[]));
         assert_eq!(said, [format!("set aside: what you {what}. If you mean it, save it once more")]);
         assert_eq!(told[1].tell(news(&wren, told[1].version, &[])), [format!("set aside: what lark {what}")]);
+    }
+
+    /// Whoever comes back after a kill hears once what their file didn't say, with what each
+    /// line is now. What isn't there any more isn't said.
+    #[test]
+    fn what_was_missing_after_a_kill_is_said() {
+        let mut lark = Song::open("lark.1", BASS).unwrap();
+        let mut wren = Song::join("wren.2");
+        talk(&mut lark, &mut wren);
+        change(&mut lark, "bpm 120\n", "bpm 120\n# lark\n");
+        change(&mut wren, "D4\n", "D4\n# wren\n");
+        talk(&mut lark, &mut wren);
+        let mut told = Told::new(&news(&lark, 0, &[]), "x.song", None);
+        let mut now = news(&lark, told.version, &[]);
+        now.unheard = lark.lacks(BASS);
+        now.unheard.push(("wren.1".to_string(), "# gone".to_string()));
+        let said = told.tell(News { unheard: now.unheard.clone(), ..news(&lark, told.version, &[]) });
+        assert_eq!(said.len(), 1, "{said:?}");
+        let rows: Vec<&str> = said[0].lines().skip(1).collect();
+        let again = "If you had changed it or taken it out, do that once more";
+        assert_eq!(rows, ["  2 you  # lark", "  5 wren  # wren", again]);
+        assert!(told.tell(now).is_empty());
+        assert!(lark.lacks(lark.text()).is_empty());
     }
 
     /// A line that went is said where it was, not after all the others.
