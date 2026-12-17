@@ -6,7 +6,7 @@
 //! An ordinary run plays one short session a song. Longer ones, and more:
 //! `LIVE_STEPS=2000 LIVE_SEEDS=10 cargo test --release --test live_songs`
 
-use patina::hand::{put, Splice};
+use patina::hand::{put, Hand, Splice};
 use patina::live::{hash, new_name, LONGEST_LINE, Refused, Song};
 use patina::rng::{seed, Rng};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -219,6 +219,206 @@ fn what_fits_and_what_does_not() {
     both(row, splice(5, ".", "x"), splice(9, ".", "5"), "BD=x.x.x.5.\n");
     first(row, splice(5, ".", "x"), splice(5, ".", "9"));
     first(row, splice(5, ".", "x"), splice(11, "", "x..."));
+    // Two parts of a word that is no note
+    let part = "partials 1:0.5 8:0.02:0.8\n";
+    both(part, swap(part, "0.02", "0.03"), swap(part, "0.8", "0.7"), "partials 1:0.5 8:0.03:0.7\n");
+}
+
+/// Two in one line at the same moment. Each change fits, but together they would leave a
+/// word that neither has written: then the first stands and the other is set aside, and
+/// made again it goes beside the first. (The first of these was seen in a take.)
+#[test]
+fn two_changes_never_make_one_word() {
+    for (text, a, b, again) in [
+        ("A2:1@0.6  C4", "F#3  E2 C4", "A2:1@0.6 A2:0.5@0.6 C4", "F#3  E2 A2:0.5@0.6 C4"),
+        ("E2 G2", "A2:0.5@0.6 G2", "E2:2 G2", "A2:2@0.6 G2"),
+        ("E2 G2", "E2:2 G2", "A2:0.5@0.6 G2", "A2:0.5@0.6 G2"),
+        ("C4:1 D4", "C4:1 [D4 F4]", "C4:1 R", "C4:1 R"),
+        // What others gave the note stays, and so does the group it is in
+        ("C2:1 G2", "C2 G2", "E2:0.5@0.6 G2", "E2:0.5@0.6 G2"),
+        ("C2:1 G2", "E2:0.5@0.6 G2", "C2 G2", "E2@0.6 G2"),
+        ("C2:1 G2", "(C2:1)x2 G2", "C2:1@0.6 G2", "(C2:1@0.6)x2 G2"),
+        ("C2:1 G2", "C2:1@0.6 G2", "(C2:1)x2 G2", "(C2:1@0.6)x2 G2"),
+        // Two have written one passage: mine goes in the place of theirs
+        ("C4 D4 E4 F4", "C4:2 E4:2", "C4:4", "C4:4"),
+    ] {
+        let [text, a, b, again] = [text, a, b, again].map(|line| format!("bpm 120\ntrack bass\n{line}\n"));
+        let mut room = meet(&text, &[splice(0, &text, &a)], &[splice(0, &text, &b)]);
+        assert_eq!((room.text(), room.songs[1].aside().len()), (a.as_str(), 1), "{b}");
+        let edit = room.songs[1].aside()[0].edit;
+        room.songs[1].again(edit).unwrap().unwrap();
+        room.meet();
+        assert_eq!(room.text(), again);
+    }
+}
+
+/// Every two changes to one note, in both orders: whoever was second is in too, or is set
+/// aside whole. The line can always be read, and also once that is made again.
+#[test]
+fn every_two_changes_to_one_note_leave_a_song() {
+    let ways = [
+        "E2:1", "C2:2", "C2", "C2:1@0.6", "E2:0.5@0.6", "R:1", "R", "[C2 E2]:1", "C2>G2:1", "C2:1 D2:1", "D2:1 C2:1",
+        "(C2:1)x2", "|", ">8", "",
+    ];
+    let reads = |text: &str| Hand::read(text, None).is_ok();
+    let mut wrong = Vec::new();
+    let notes = |note: &str| note.contains(char::is_alphabetic);
+    for (before, after) in [("G2:1 ", " A2:1"), ("G2:1  ", "  A2:1"), ("", " A2:1"), ("G2:1 ", "")] {
+        let line = |note: &str| format!("bpm 120\ntrack bass\n{before}{note}{after}\n");
+        let text = line("C2:1");
+        for (first, second) in ways.iter().flat_map(|a| ways.iter().map(move |b| (*a, *b))).filter(|(a, b)| a != b) {
+            let (a, b) = (line(first), line(second));
+            assert!(reads(&a) && reads(&b), "{a}{b}");
+            let mut room = meet(&text, &[splice(0, &text, &a)], &[splice(0, &text, &b)]);
+            let name = format!("{first:?}, then {second:?} in {:?}", line("_"));
+            if !reads(room.text()) {
+                wrong.push(format!("{name}: {:?}", room.text()));
+            }
+            let Some(aside) = room.songs[1].aside().pop() else { continue };
+            assert_eq!(room.text(), a, "{name}");
+            let again = room.songs[1].again(aside.edit);
+            if !reads(room.songs[1].text()) {
+                wrong.push(format!("{name}, made again: {:?}", room.songs[1].text()));
+            }
+            // It goes in, if the note is still there. A rest or a group has no glide
+            let is_there = notes(first) && !(first.starts_with('R') && second.contains(">G"));
+            if is_there || second.contains("D2") || second.starts_with('(') || second.is_empty() {
+                assert!(again.is_ok(), "{name}: {again:?}");
+            } else {
+                assert_eq!((again, room.songs[1].text()), (Err(Refused::NotThere), &*a), "{name}");
+            }
+        }
+    }
+    let all = wrong.len();
+    wrong.truncate(40);
+    assert!(wrong.is_empty(), "{all} can't be read:\n{}", wrong.join("\n"));
+}
+
+/// From a take. One save changes the last note of a bar, takes out the wish below it, which
+/// it answers, and writes the next bar anew. Meanwhile a hand has pulled the first note of
+/// that next bar.
+#[test]
+fn what_was_set_aside_stays_at_its_note() {
+    let head = "bpm 120\ntrack floor\nBb1:1.25 R:0.75 Bb1:0.5 F2:0.5@0.6 R:0.5 ";
+    let text = format!(
+        "{head}A1:0.5@0.7 |\n#? 5 higher\nG1:1.25 R:0.75 G1:0.5 D2:0.5@0.6 R:0.5 B1:0.5@0.7 |\n\
+         C2:1.25 R:0.75 C2:0.5 G2:0.5@0.6 R:0.5 G1:0.5@0.7 |\n"
+    );
+    let lark = format!(
+        "{head}A2:0.5@0.6 |\nG2:1.75 R:0.75 G2:0.5@0.9 D3:0.5@0.6 D2:0.5@0.7 |        # long, with the slow snap\n\
+         C2:0.5 R:0.25 C2:1@0.8 R:0.75 C2:0.5@0.9 G2:0.5@0.6 G1:0.5@0.7 |\n"
+    );
+    let pull = splice(text.find("G1:1.25").unwrap(), "G1", "E2");
+    let mut room = meet(&text, &[splice(0, &text, &lark)], &[pull.clone()]);
+    let aside = room.songs[1].aside().remove(0);
+    assert_eq!((room.text(), aside.at.start), (lark.as_str(), lark.find("G2:1.75").unwrap()));
+    assert_eq!(&lark[aside.at.clone()], "G2");
+    room.songs[1].again(aside.edit).unwrap().unwrap();
+    room.meet();
+    assert_eq!(room.text(), lark.replace("G2:1.75", "E2:1.75"));
+
+    // The same if the note has got a velocity as well
+    let louder = lark.replace("G2:1.75", "G2:1.75@0.8");
+    let mut room = meet(&text, &[splice(0, &text, &louder)], &[pull.clone()]);
+    let aside = room.songs[1].aside().remove(0);
+    room.songs[1].again(aside.edit).unwrap().unwrap();
+    assert_eq!(room.songs[1].text(), louder.replace("G2:1.75", "E2:1.75"));
+
+    // Another note in a line of which that save changed only the end is no quarrel
+    let other = splice(text.find("F2").unwrap(), "F2", "C3");
+    let room = meet(&text, &[splice(0, &text, &lark)], &[other]);
+    assert_eq!((room.text(), room.songs[1].aside().len()), (lark.replace("F2:", "C3:").as_str(), 0));
+
+    // If the whole line went, nobody can say where the note would be
+    let short = format!("{head}A1:0.5@0.7 |\nC2:1.25 R:0.75 C2:0.5 G2:0.5@0.6 R:0.5 G1:0.5@0.7 |\n");
+    let mut room = meet(&text, &[splice(0, &text, &short)], &[pull]);
+    let aside = room.songs[1].aside().remove(0);
+    assert_eq!(room.songs[1].again(aside.edit), Err(Refused::NotThere));
+    assert_eq!((room.text(), aside.wanted.as_str()), (short.as_str(), "E2"));
+    assert_eq!(aside.lost, ["E2:1.25"]);
+}
+
+/// The same at random: notes, chords, rests, glides, jumps, bars and groups. If each of two
+/// has a song that can be read, so is what they have together, whoever was first, and also
+/// after what was set aside is made again. And whatever one mistypes alone goes in.
+#[test]
+fn two_in_one_line_always_leave_a_song() {
+    let mut rng = Rng::new(seed(79));
+    let mut below = |n: usize| (rng.next_u32() >> 8) as usize % n;
+    let pitch = ["E2", "A2", "G2", "C4", "F#3"];
+    let end = ["", "", "", ":0.5", ":1", ":2", "@0.6", ":0.5@0.6"];
+    let reads = |text: &str| Hand::read(text, None).is_ok();
+    let (mut tried, mut fit, mut again, mut wrong) = (0, 0, 0, Vec::new());
+    const HEAD: &str = "bpm 120\ntrack lead\nC5\ntrack bass\n";
+    for _ in 0..12000 {
+        let item = |below: &mut dyn FnMut(usize) -> usize| {
+            let (p, q, e) = (pitch[below(5)], pitch[below(5)], end[below(8)]);
+            match below(12) {
+                0 => format!("[{p} {q}]{e}"),
+                1 => format!("{p}>{}{e}", [q, "-12", "7"][below(3)]),
+                2 => "|".to_string(),
+                3 => [">8", ">4"][below(2)].to_string(),
+                4 => ["R", "R:1", "R:0.5"][below(3)].to_string(),
+                _ => format!("{p}{e}"),
+            }
+        };
+        let mut words: Vec<String> = Vec::new();
+        for _ in 0..1 + below(8) {
+            words.push(item(&mut below));
+            // (two spaces)
+            words.extend((below(5) == 0).then(String::new));
+        }
+        let [text, a, b] = [0, 1, 1].map(|changes| {
+            let mut words = words.clone();
+            for _ in 0..changes * (1 + below(3)) {
+                let (i, j) = (below(words.len()), below(words.len()));
+                let (i, j) = (i.min(j), i.max(j));
+                match below(11) {
+                    0 | 1 => words[i] = item(&mut below),
+                    2 if words.len() > 1 => drop(words.remove(i)),
+                    3 => words.insert(i, item(&mut below)),
+                    4 => words.insert(i + 1, item(&mut below)),
+                    n @ (5 | 6) => {
+                        words[i].insert(0, ['(', '['][n - 5]);
+                        words[j].push_str([")x2", "]"][n - 5]);
+                    }
+                    7 => words[i] = words[i].split([':', '@']).next().unwrap_or("").to_string(),
+                    8 => words[i].push_str(end[below(8)]),
+                    9 => words.insert(i, String::new()),
+                    _ => words[i] = words[i].replacen(pitch[below(5)], pitch[below(5)], 1),
+                }
+            }
+            // (without a note anywhere it is no song)
+            format!("{HEAD}{}\n", words.join(" "))
+        });
+        if a == text || b == text || ![&text, &a, &b].iter().all(|text| reads(text)) {
+            continue;
+        }
+        tried += 1;
+        let mut room = meet(&text, &[splice(0, &text, &a)], &[splice(0, &text, &b)]);
+        let aside = room.songs[1].aside();
+        fit += aside.is_empty() as usize;
+        if !reads(room.text()) {
+            wrong.push(format!("{text}{a}{b}{}", room.text()));
+        } else if let [aside] = &aside[..] {
+            assert_eq!(room.text(), a);
+            again += room.songs[1].again(aside.edit).is_ok() as usize;
+            if !reads(room.songs[1].text()) {
+                wrong.push(format!("again\n{text}{a}{b}{}", room.songs[1].text()));
+            }
+        }
+        // Alone
+        let k = below(a.len() - HEAD.len()) + HEAD.len();
+        let slip = ["", ":", "@", " ", "[", "]", ">", ":1"][below(8)];
+        let typed = [&a[..k], slip, &a[(k + below(3)).min(a.len())..]].concat();
+        let mut song = open("a.1", &text);
+        song.outside(&typed).unwrap();
+        assert_eq!((song.text(), song.aside().len()), (typed.as_str(), 0));
+    }
+    let short: Vec<String> = wrong.iter().map(|w| w.replace(HEAD, "")).take(25).collect();
+    assert!(wrong.is_empty(), "{} of {tried} can't be read ({fit} fit):\n{}", wrong.len(), short.join("\n"));
+    assert!(tried > 2000 && fit * 5 > tried * 2, "{fit} of {tried} fit");
+    assert!(again * 3 > (tried - fit) * 2, "{again} of {} go in when made again", tried - fit);
 }
 
 /// A wish is a line in the song. Who answers it changes the notes and takes
@@ -879,8 +1079,8 @@ fn a_person_can_read_the_lines() {
     otter.edit(1, &[swap(BASS, "C4", "E4"), splice(27, "", "R:2\n")]).unwrap();
     let (to, from) = (otter.connect(), lark.connect());
     let hello = lark.lines(from);
-    assert_eq!(hello, ["patina 1 lark.9q2a has nothing"]);
-    assert!(otter.lines(to)[0].starts_with("patina 1 otter.k3x9 has 27 "));
+    assert_eq!(hello, ["patina 2 lark.9q2a has nothing"]);
+    assert!(otter.lines(to)[0].starts_with("patina 2 otter.k3x9 has 27 "));
     otter.hear(to, &hello[0]).unwrap();
     assert_eq!(otter.lines(to), [r#"song "bpm 120\ntrack bass\nC4:1 D4\n""#, "ready"]);
     otter.hear(to, "ready").unwrap();
@@ -953,11 +1153,12 @@ fn broken_and_lying_lines_are_refused() {
         assert_eq!(say(line), (Err(why), text.clone()), "{}", &line[..line.len().min(99)]);
     }
     for (line, why) in [
-        ("patina 2 c.1 has nothing", OtherVersion),
-        ("patina 1 a.1 has nothing", SameName),
-        ("patina 1 c/1 has nothing", Unclear),
-        ("patina 1 c.1", Unclear),
-        ("patina 1 c.1 has 27 0", OtherSong),
+        ("patina 1 c.1 has nothing", OtherVersion),
+        ("patina 3 c.1 has nothing", OtherVersion),
+        ("patina 2 a.1 has nothing", SameName),
+        ("patina 2 c/1 has nothing", Unclear),
+        ("patina 2 c.1", Unclear),
+        ("patina 2 c.1 has 27 0", OtherSong),
         (r#"edit 2 b.1/2 | start@22 "1" => "2""#, Unclear),
     ] {
         let link = song.connect();
@@ -973,6 +1174,21 @@ fn broken_and_lying_lines_are_refused() {
     assert_eq!((song.text(), song.aside().len()), (text.as_str(), 3));
 }
 
+/// Another version puts changes together by other rules, and the two would end with two
+/// songs. So each hears that from the other's first line, and then nothing more.
+#[test]
+fn another_version_hears_nothing_of_the_song() {
+    let mut song = open("a.1", BASS);
+    let link = song.connect();
+    let hello = song.lines(link);
+    assert!(hello.len() == 1 && hello[0].starts_with("patina 2 a.1 has 27 "), "{hello:?}");
+    assert_eq!(song.hear(link, "patina 1 b.1 has nothing"), Err(Refused::OtherVersion));
+    song.edit(1, &[swap(BASS, "C4", "E4")]).unwrap();
+    assert_eq!((song.lines(link), song.is_linked(link)), (vec![], false));
+    assert!(song.hear(link, r#"edit 1 b.1/1 | start@19 "C4" => "F4""#).is_err());
+    assert_eq!(song.text(), BASS.replace("C4", "E4"));
+}
+
 /// Real lines with something broken in them. What still gets in has to be
 /// the same for everyone.
 #[test]
@@ -983,7 +1199,7 @@ fn lines_broken_at_random_do_no_harm() {
     session.end();
     let writer = &mut session.room.songs[0];
     let link = writer.connect();
-    writer.hear(link, "patina 1 x.1 has nothing").unwrap();
+    writer.hear(link, "patina 2 x.1 has nothing").unwrap();
     let lines = writer.lines(link);
     assert!(lines.len() > 50);
     let mut rng = Rng::new(seed(3));
@@ -1008,7 +1224,7 @@ fn lines_broken_at_random_do_no_harm() {
         }
         let mut song = Song::join("y.1");
         let link = song.connect();
-        song.hear(link, "patina 1 x.1 has nothing").unwrap();
+        song.hear(link, "patina 2 x.1 has nothing").unwrap();
         song.hear(link, &lines[1..line].join("\n")).unwrap();
         let before = song.text().to_string();
         if song.hear(link, &words.join(" ")).is_err() {
