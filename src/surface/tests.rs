@@ -697,6 +697,29 @@ fn a_round_comes_round() {
     }
 }
 
+/// Somebody's name is where something of theirs lies. A line without a note is its
+/// track's; a tempo and a comment lie nowhere, and no name hangs over the first beat.
+#[test]
+fn nobody_is_where_nothing_is() {
+    let file = File::new("nowhere", SONG);
+    let mut player = Player::new(&file);
+    let fast = SONG.replace("bpm 120\n", "bpm 124\n# faster\n");
+    file.write(&fast);
+    player.look();
+    assert_eq!(player.page.hand.text, fast);
+    assert_eq!(player.find("The file"), None);
+
+    let lane = player.page.score.bands.iter().position(|band| band.name == "keys").unwrap();
+    for text in [fast.replace("track keys\n", "track keys gain=0.8\n"), fast.clone() + "automate keys.cutoff\n500 R:8 900:8\n"] {
+        file.write(&text);
+        player.look();
+        let (view, name) = (player.view(), player.sign("The file").expect("a name"));
+        let off = (name.center().y - view.lane_y(lane)).abs();
+        assert!(off < view.lane, "the name is {off} from the track");
+        player.page.others = Default::default();
+    }
+}
+
 /// A line that is longer than the round: what isn't heard is in view with it, pale. Of a
 /// long song there is a little, and one can go on to all of it.
 #[test]

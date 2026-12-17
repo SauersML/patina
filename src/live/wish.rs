@@ -160,6 +160,21 @@ pub fn wishes(text: &str) -> Vec<Wish> {
     found
 }
 
+/// What the lines at this place are about, each once. Comments are about nothing.
+pub fn abouts(text: &str, at: &Range<usize>) -> Vec<About> {
+    let (mut reader, mut end, mut all) = (Reader::default(), 0, Vec::new());
+    for line in text.split_inclusive('\n') {
+        let from = end;
+        end += line.len();
+        if from >= at.end.max(at.start + 1) {
+            break;
+        }
+        let about = reader.about(line).filter(|_| at.start < end);
+        all.extend(about.filter(|about| !all.contains(about)));
+    }
+    all
+}
+
 /// A new wish, right above the line that begins at `above`. If it would be about that
 /// line and shouldn't, an empty line keeps them apart.
 pub fn wish(text: &str, above: usize, bars: (u32, u32), words: &str, about: &About) -> Splice {
@@ -293,6 +308,21 @@ mod tests {
         assert!(both.iter().all(|w| &text[w.under.clone()] == "C2:2 G2\n"));
         assert_eq!(&text[both[1].at.clone()], "#? 2 more\n");
         assert_eq!(both[1].to_string(), "2 more (track bass)");
+    }
+
+    #[test]
+    fn lines_are_about_their_track() {
+        let about = |line: &str| {
+            let at = SONG.find(line).unwrap();
+            abouts(SONG, &(at..at + line.len()))
+        };
+        let track = |name: &str| About::Track(name.into());
+        assert_eq!(about("automate"), [track("keys")]);
+        assert_eq!(about("C2:2"), [track("bass")]);
+        assert_eq!(about("bpm"), [About::Song]);
+        assert_eq!(about("# low"), []);
+        assert_eq!(abouts(SONG, &(SONG.len()..SONG.len())), []);
+        assert!(abouts(SONG, &(0..SONG.len())).contains(&track("bass")));
     }
 
     /// Wherever it stands, nothing sounds different, and a hand that moves the note
