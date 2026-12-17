@@ -996,6 +996,114 @@ fn what_was_saved_late_twice_comes_in_once_for_the_next_one_too() {
     assert_eq!(room.text(), format!("{text}# end\n"));
 }
 
+/// Whoever had the song's file was killed. Lark changes a line, and somebody who still has
+/// the file open takes it out there, as it was before. The next one can't tell that from the
+/// text, but Lark's line stays, and the other one hears why.
+#[test]
+fn what_the_songs_file_never_had_is_not_taken_out_there() {
+    let text = format!("{BASS}# one\n");
+    let mut room = Room::new(vec![open("file.1", &text), open("lark.1", &text)], 1);
+    room.meet();
+    room.cut(0);
+    change(&mut room.songs[1], "# one", "# two");
+    room.songs[0] = Song::join("file.2");
+    room.meet();
+    let next = &mut room.songs[0];
+    assert!(next.adopt(BASS));
+    next.outside(BASS).unwrap().unwrap();
+    assert_eq!(next.text(), format!("{BASS}# two\n"));
+    assert_eq!(next.aside().iter().map(|aside| aside.by.as_str()).collect::<Vec<_>>(), ["lark.1"]);
+}
+
+/// Somebody writes a line of comment, or something else in one that is there. Gives back
+/// both.
+fn scribble(song: &mut Song, mark: usize, at: usize) -> [String; 2] {
+    let text = song.text().to_string();
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let n = at % (lines.len() + 1);
+    let new = format!("# m{mark:05}\n");
+    let old = lines.get(n).filter(|line| line.starts_with("# m") && at % 3 > 0).unwrap_or(&"");
+    let start = lines[..n].concat().len();
+    song.edit(song.version(), &[splice(start, old, &new)]).unwrap().unwrap();
+    [old.to_string(), new]
+}
+
+/// Newt's program is killed at any moment. Its file says what had come there by then, in the
+/// order in which it came. The next Newt hears the song in everyone's order. What the file
+/// lacks nobody has taken out, and what Newt has saved in it comes in, once. So does what
+/// Newt's program had read, but not told anybody yet.
+#[test]
+fn what_a_killed_program_had_not_heard_stays() {
+    let (mut told, mut bad) = (0, Vec::new());
+    for n in 0..300 {
+        let names = ["file.1", "newt.1", "wren.1", "lark.1"];
+        let mut room = Room::new(names.map(|name| open(name, BASS)).into(), n);
+        room.meet();
+        let wires = room.wires.len();
+        let mut mark = 0;
+        let mut write = |room: &mut Room, who: usize| {
+            let at = room.below(1000);
+            mark += 1;
+            scribble(&mut room.songs[who], mark, at)
+        };
+        let mut newts = Vec::new();
+        for _ in 0..8 + n % 30 {
+            let who = room.below(4);
+            let wrote = write(&mut room, who);
+            if who == 1 {
+                newts.push(wrote);
+            }
+            for _ in 0..3 {
+                let (w, from, most) = (room.below(wires), room.below(2), 1 + room.below(3));
+                room.carry(w, from, most);
+            }
+        }
+        // All that Newt has done is heard, or not, and then the program is gone
+        for w in (0..wires).filter(|w| room.wires[*w].ends.contains(&1)).collect::<Vec<_>>() {
+            let from = usize::from(room.wires[w].ends[1] == 1);
+            if n % 3 > 0 {
+                room.carry(w, from, usize::MAX);
+            }
+            room.cut(w);
+        }
+        let mut file = room.songs[1].text().to_string();
+        room.songs[1] = Song::join("newt.2");
+        for _ in 0..n % 4 {
+            write(&mut room, 2);
+        }
+        room.meet();
+        let now = room.text().to_string();
+        if n % 2 == 0 {
+            file.push_str("# newt\n");
+            newts.push([String::new(), "# newt\n".to_string()]);
+        }
+        let newt = &mut room.songs[1];
+        let unheard = newts.split_off((1..newt.version()).filter(|edit| newt.who(*edit) == "newt.1").count());
+        if newt.remembers(hash(file.as_bytes())) {
+            continue;
+        }
+        let Some(stood) = newt.read_by("newt", &file) else { continue };
+        newt.save().unwrap();
+        newt.outside_left(&file, stood).unwrap();
+        told += 1;
+        let lines = |text: &str| text.split_inclusive('\n').map(str::to_string).collect::<Vec<_>>();
+        let aside: String = newt.aside().into_iter().map(|aside| aside.wanted).collect();
+        // (what was changed once more by Newt is in the file no more)
+        let is_aside = |line: &String| aside.contains(line.trim_start_matches("# ").trim_end());
+        let new = unheard.iter().map(|[_, new]| new).filter(|new| file.contains(*new) && !is_aside(new));
+        let old = lines(&now).into_iter().filter(|line| !unheard.iter().any(|[old, _]| old == line));
+        let there = lines(newt.text());
+        let lost: Vec<String> = old.chain(new.cloned()).filter(|line| !there.contains(line)).collect();
+        let twice = there.iter().any(|line| line.starts_with('#') && there.iter().filter(|it| *it == line).count() > 1);
+        if !lost.is_empty() || twice {
+            bad.push(format!("{n}: {lost:?} lost, the file said\n{file}the song\n{now}and now\n{}", newt.text()));
+        }
+    }
+    println!("{told} files said something that nobody remembered");
+    assert!(told > 100, "only {told} files said something new");
+    assert!(bad.is_empty(), "{} of {told}: {}", bad.len(), bad[..bad.len().min(3)].join("\n"));
+}
+
 /// It has been saved so often since that whole copies of it all would be too
 /// much to keep.
 #[test]

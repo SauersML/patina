@@ -44,8 +44,9 @@ An agent that can't keep a command open while it works asks with
 If the program is killed, start it again under the same name. What had been saved in `x.lark.song`
 and heard by nobody comes in then. If Patina can't tell what it was meant to change, it is put
 beside the song as `x.lark.before.song`, and the command says so, at every start until that file
-is gone. If that last save had only gone back to something the song said before, it looks like an
-old copy then: it changes nothing, and nobody is told.
+is gone. If that last save had only gone back to something the song said before, or had only taken
+out what somebody else had just written, it looks like an old copy then: it changes nothing, and
+nobody is told.
 If nobody of that name comes back, look into `x.lark.song` for what was saved last.
 
 Everybody needs a file of their own, and `patina join` gives them one. Two who open x.song
@@ -54,6 +55,7 @@ what the other has saved since. Everyone in the song sees that change. As long a
 the song open in Patina, what comes from the window or from somebody's own file stays, even if an
 editor saves x.song without having seen it. Once everyone has left, x.song is a file like any
 other: an editor that still shows an older text writes over what is new. So read it again there first.
+vim, nano and Emacs ask before they do that; VS Code only if the length has changed.
 
 - A wish is a line in the song: `#? 17-18 less busy`. The bars come first, counted from 1. The line right under it says whose it is: a track's line means that track alone, a `section` line that part, and an empty line the whole song, notes by others included. Whoever does it does all of it and takes the line out in the same save.
 - To say anything else, write it the same way: `#? 7 is the D5 meant to be here?` Whoever has answered takes it out.
