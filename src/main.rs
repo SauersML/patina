@@ -860,12 +860,23 @@ fn without_services() {
     }
 }
 
-/// Cmd-Q ends the program without asking the window to close first.
+/// Cmd-Q ends the program without asking the window to close first. The window goes, and
+/// who was there before Patina is in front again.
 #[cfg(target_os = "macos")]
 fn out_of_sight() {
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
     let Some(here) = objc2_foundation::MainThreadMarker::new() else { return };
-    // SAFETY: AppKit's own, on its own thread
-    unsafe { objc2_app_kit::NSApplication::sharedApplication(here).hide(None) };
+    let app = NSApplication::sharedApplication(here);
+    for window in &app.windows() {
+        window.orderOut(None);
+    }
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    // A window that has been told to go still stands there until the program is idle, and
+    // that would be once the song has been left.
+    // SAFETY: what this thread has asked of the screen, on this thread
+    unsafe {
+        let _: () = objc2::msg_send![objc2::class!(CATransaction), flush];
+    }
 }
 
 /// Why there is no window, for whoever wanted one.
