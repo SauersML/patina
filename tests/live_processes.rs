@@ -159,6 +159,9 @@ struct Table {
     saves: Vec<Save>,
     watcher: Guest,
     rng: Rng,
+    /// Who went last, when, and how long that took.
+    went: String,
+    when: Instant,
 }
 
 impl Table {
@@ -174,6 +177,7 @@ impl Table {
     fn kill(&mut self, i: usize) {
         self.people[i].program.take().unwrap().kill();
         let name = self.people[i].name;
+        (self.went, self.when) = (format!("{name} was killed"), Instant::now());
         let late = |save: &&mut Save| save.who == name && save.at.elapsed() < Duration::from_millis(400);
         self.saves.iter_mut().filter(late).for_each(|save| save.late = true);
     }
@@ -210,7 +214,8 @@ impl Table {
         let until = Instant::now() + Duration::from_millis(ms as u64);
         while Instant::now() < until {
             self.watcher.look();
-            assert!(!self.watcher.diary.contains(&"mine"), "nobody was next");
+            let is_ours = self.watcher.diary.contains(&"mine");
+            assert!(!is_ours, "{}, and {:?} later nobody was next", self.went, self.when.elapsed());
             std::thread::sleep(Duration::from_millis(2));
         }
     }
@@ -251,7 +256,7 @@ impl Table {
         self.saves.push(save);
     }
 
-    /// Everyone's file says what the watcher has, for a while.
+    /// Everyone's file says what the watcher has, and so does the song's, for a while.
     fn settle(&mut self) -> String {
         let start = Instant::now();
         let mut same = Instant::now();
@@ -260,10 +265,14 @@ impl Table {
             self.rest(20);
             let text = self.watcher.song.text().to_string();
             let other = self.people.iter().find(|p| p.program.is_some() && read(&p.file).as_ref() != Some(&text));
-            if other.is_some() || text != before {
+            let song = self.ends.iter().find(|song| read(song).as_ref() != Some(&text));
+            if other.is_some() || song.is_some() || text != before {
                 same = Instant::now();
             }
             before = text;
+            if let Some(song) = song.filter(|_| other.is_none() && start.elapsed() > Duration::from_secs(20)) {
+                panic!("nobody looks at the song's file: {:#?}\nand the others have {before:#?}", read(song));
+            }
             if let Some(other) = other.filter(|_| start.elapsed() > Duration::from_secs(20)) {
                 let said = other.program.as_ref().map(|program| program.said.lock().unwrap().clone());
                 let theirs = read(&other.file);
@@ -315,7 +324,16 @@ fn table(song: &Path, far: &Path, people: Vec<Person>, n: usize) -> Table {
     let mut watcher = Guest::at(song, "watcher");
     watcher.modest = true;
     let rng = Rng::new(seed((number("LIVE_SEED", 1) * 100 + n) as u32));
-    Table { people, ends: [song.to_path_buf(), far.to_path_buf()], cable: None, saves: Vec::new(), watcher, rng }
+    Table {
+        people,
+        ends: [song.to_path_buf(), far.to_path_buf()],
+        cable: None,
+        saves: Vec::new(),
+        watcher,
+        rng,
+        went: String::new(),
+        when: Instant::now(),
+    }
 }
 
 fn soon(what: &str, is: impl Fn() -> bool) {
@@ -379,7 +397,9 @@ fn programs_come_and_go_and_nothing_is_lost() {
             // The first one goes, with the door and the song's file
             table.settle();
             let mut first = table.people.pop().unwrap();
+            let start = Instant::now();
             first.program.take().unwrap().leaves();
+            (table.went, table.when) = (format!("the first one left in {:?}", start.elapsed()), Instant::now());
         } else if program && table.people[i].program.is_none() {
             table.sit(i);
         } else if program && table.below(12) == 0 {
