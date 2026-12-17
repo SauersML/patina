@@ -597,6 +597,8 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         Box::new(|cc| {
             #[cfg(windows)]
             dark_until_drawn(cc);
+            #[cfg(target_os = "macos")]
+            without_services();
             let mut by_hand = false;
             // The WGSL sky pipeline lives in egui's callback resources
             if let Some(rs) = cc.wgpu_render_state.as_ref() {
@@ -624,6 +626,27 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     .map_err(|e| no_window(&e))?;
 
     Ok(())
+}
+
+/// winit's menu has a Services entry. macOS fills it at the first key with Cmd and
+/// waits for the Shortcuts app to answer: the window stood still for three seconds
+/// at the first Cmd-Z. No service has anything to work on in Patina, so the entry
+/// goes. Hide and Quit stay.
+#[cfg(target_os = "macos")]
+fn without_services() {
+    let Some(here) = objc2_foundation::MainThreadMarker::new() else { return };
+    let app = objc2_app_kit::NSApplication::sharedApplication(here);
+    // SAFETY: AppKit's own menus, on its own thread
+    unsafe {
+        let Some(services) = app.servicesMenu() else { return };
+        if let Some(menu) = app.mainMenu().and_then(|bar| bar.itemAtIndex(0)?.submenu()) {
+            let at = menu.indexOfItemWithSubmenu(Some(&services));
+            if at >= 0 {
+                menu.removeItemAtIndex(at);
+            }
+        }
+        app.setServicesMenu(None);
+    }
 }
 
 /// Why there is no window, for whoever wanted one.
