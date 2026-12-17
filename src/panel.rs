@@ -1053,6 +1053,23 @@ mod tests {
         assert_eq!(picture(), picture());
     }
 
+    /// Words stand apart in the smallest letters too. The text library puts every
+    /// letter on a whole pixel, and a space of two of them is no space.
+    #[test]
+    fn a_space_is_three_pixels_wide_in_the_smallest_letters() {
+        let ctx = egui::Context::default();
+        let mut space = 0.0;
+        for first in [true, false] {
+            let _ = ctx.run(Default::default(), |ctx| {
+                if first {
+                    dress(ctx);
+                }
+                space = ctx.fonts(|f| f.glyph_width(&FontId::proportional(12.0), ' '));
+            });
+        }
+        assert!(space.round() >= 3.0, "{space}");
+    }
+
     #[test]
     fn a_wide_panel_stretches_its_plate() {
         let _ = egui::Context::default().run(Default::default(), |ctx| {
