@@ -290,18 +290,25 @@ impl Table {
         }
     }
 
-    /// Somebody adds a line. If their program runs, nobody goes on before the song on their
-    /// side has it, and everyone's file there.
+    /// Somebody adds a line: at the end, below the last one of their own, or anywhere, as the
+    /// round has it. If their program runs, nobody goes on before the song on their side has it,
+    /// and everyone's file there.
     fn add(&mut self, i: usize) {
         let (file, song) = (self.people[i].file.clone(), self.people[i].song.clone());
         let text = read(&file).unwrap();
         let new = format!("# w{:05}", self.saves.len());
         let mut lines: Vec<&str> = text.lines().collect();
-        let at = self.below(lines.len() + 1);
+        let who = self.people[i].name;
+        let is_own = |line: &&str| self.saves.iter().any(|save| save.who == who && save.new.as_deref() == Some(*line));
+        let at = match number("LIVE_SEED", 1) % 3 {
+            0 => lines.len(),
+            1 => lines.iter().rposition(is_own).map_or(lines.len(), |last| last + 1),
+            _ => self.below(lines.len() + 1),
+        };
         lines.insert(at, &new);
         let now = Instant::now();
         self.put(&file, &(lines.join("\n") + "\n"));
-        self.saves.push(Save { who: self.people[i].name, gone: None, new: Some(new.clone()), at: now, read: now });
+        self.saves.push(Save { who, gone: None, new: Some(new.clone()), at: now, read: now });
         let has = |file: &Path| read(file).is_some_and(|text| text.lines().any(|line| line == new));
         let runs = |person: &&Person| person.song == song && person.program.is_some();
         while self.people[i].program.is_some() {
