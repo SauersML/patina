@@ -141,9 +141,9 @@ mod tests {
         let written = written.map(|(this, who)| (at(this)..at(this) + this.len(), who.to_string()));
         assert_eq!(changed(SONG, now, &written), "1 0\nwren\nC4:1 D4\nC4:1 F4\n");
         // (two lines went above it)
-        let (now, at) = ("bpm 120\ntrack bass\nC4:1 F4\n", 25);
+        let now = "bpm 120\ntrack bass\nC4:1 F4\n";
+        let at = now.find("F4").unwrap();
         let written = [(at..at + 2, "wren.2".to_string())];
-        assert_eq!(&now[at..at + 2], "F4");
         assert_eq!(changed(&SONG.replacen("C4:1 D4", "A2 B2 C3", 1), now, &written), "0 0\nwren\nC4:1 D4\nC4:1 F4\n");
     }
 
