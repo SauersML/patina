@@ -27,6 +27,7 @@ pub mod sung;
 use crate::hand::{Hand, Tone};
 use crate::song::places::{By, Step, What};
 use crate::tune;
+use std::f64::consts::TAU;
 use std::sync::Arc;
 use sung::{Clock, Sung};
 
@@ -51,6 +52,11 @@ pub struct Heard {
 
 /// A note this far under the loudest is somebody in the next room, dB.
 const NEXT_ROOM: f64 = 25.0;
+/// A note that stands less than this over what was taken out at its own pitch is what is
+/// left of the song there, dB.
+const LEFT_OVER: f64 = -10.0;
+/// A note is compared with the song in pieces this long, seconds.
+const PIECE_S: f64 = 0.064;
 /// The notes around a take say more about its key than those far away, beats.
 const NEARBY: f64 = 32.0;
 /// A held note counts as this many beats at most.
@@ -101,6 +107,9 @@ pub fn hear(hand: &Hand, take: &Take, track: &str, row: Option<i32>) -> Result<H
             let mut notes = Sung::all(&tune::analyze(x, take.rate), take.from);
             let loudest = notes.iter().map(|n| n.level).fold(f64::NEG_INFINITY, f64::max);
             notes.retain(|n| n.level > loudest - NEXT_ROOM);
+            if let Some(voice) = &voice {
+                notes.retain(|n| over_the_song(take, voice, n) > LEFT_OVER);
+            }
             (notes, Vec::new())
         }
     };
@@ -142,6 +151,32 @@ pub fn hear(hand: &Hand, take: &Take, track: &str, row: Option<i32>) -> Result<H
         return Err("there was no note in that".into());
     }
     Ok(Heard { tones, late: beats.late })
+}
+
+/// How far a note stands over what was taken out of the take at its own pitch, dB. Whoever
+/// wears headphones stands far over it: there was nothing to take out.
+pub fn over_the_song(take: &Take, voice: &[f32], note: &Sung) -> f64 {
+    let rate = take.rate as f64;
+    let at = |secs: f64| (((secs - take.from) * rate).max(0.0) as usize).min(voice.len());
+    let (from, to, long) = (at(note.start), at(note.end), (PIECE_S * rate) as usize);
+    let hz = 440.0 * 2f64.powf((note.pitch - 69.0) / 12.0);
+    let (mut own, mut song) = (0.0, 0.0);
+    for begin in (from..to.saturating_sub(long).max(from + 1)).step_by(long / 2) {
+        for h in 1..=4 {
+            let turn = TAU * h as f64 * hz / rate;
+            let mut sums = [0.0f64; 4];
+            for i in begin..(begin + long).min(voice.len()) {
+                let ease = 0.5 - 0.5 * (TAU * (i - begin) as f64 / long as f64).cos();
+                let (sin, cos) = (turn * (i - begin) as f64).sin_cos();
+                let (left, gone) = (ease * voice[i] as f64, ease * (take.x[i] - voice[i]) as f64);
+                let parts = [left * sin, left * cos, gone * sin, gone * cos];
+                sums.iter_mut().zip(parts).for_each(|(sum, part)| *sum += part);
+            }
+            own += sums[0].powi(2) + sums[1].powi(2);
+            song += sums[2].powi(2) + sums[3].powi(2);
+        }
+    }
+    10.0 * (own.max(f64::MIN_POSITIVE) / song.max(f64::MIN_POSITIVE)).log10()
 }
 
 /// What has a pitch in the song, but not the drums.
