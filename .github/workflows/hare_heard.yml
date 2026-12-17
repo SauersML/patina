@@ -1,0 +1,40 @@
+name: hare heard
+# A throwaway: how long until a change of the text is heard. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-heard-after"]
+permissions: { contents: read }
+concurrency: { group: hare-heard-after, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+jobs:
+  heard:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: { os: [macos-15, ubuntu-24.04] }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: |
+          if command -v apt-get > /dev/null; then sudo apt-get update -q; sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null; fi
+          cargo build --release --no-default-features --example heard 2>&1 | tail -n 60
+          exit "${PIPESTATUS[0]}"
+      - name: Heard
+        run: |
+          ./target/release/examples/heard --every 0 --for 20 || true
+          ./target/release/examples/heard --every 3 --hands 1 --what notes --for 40 || true
+          ./target/release/examples/heard --every 0.6 --hands 3 --what notes --for 60 || true
+          ./target/release/examples/heard --every 0.6 --hands 3 --what knobs --for 30 || true
+          ./target/release/examples/heard --every 3 --hands 1 --what tracks --for 30 || true
+          ./target/release/examples/heard --every 0.6 --hands 3 --what tracks --for 20 || true
+          ./target/release/examples/heard songs/the-long-way-home.song --from 20 --every 0 --for 20 || true
+          ./target/release/examples/heard songs/the-long-way-home.song --from 20 --every 3 --hands 1 --for 40 || true
+          ./target/release/examples/heard songs/the-long-way-home.song --from 20 --every 0.6 --hands 3 --for 60 || true
+          ./target/release/examples/heard songs/polaris.song --from 5 --every 0 --for 20 || true
+          ./target/release/examples/heard songs/polaris.song --from 5 --every 3 --hands 1 --for 45 || true
+          ./target/release/examples/heard songs/polaris.song --from 5 --every 0.6 --hands 3 --for 45 || true
