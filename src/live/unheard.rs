@@ -78,7 +78,7 @@ impl<'a> Unheard<'a> {
         let mut gone = vec![false; self.song.edits.len()];
         these.iter().for_each(|i| gone[*i] = true);
         for i in version..gone.len() {
-            gone[i] |= needs(self.song, i).iter().any(|before| gone[*before]);
+            gone[i] |= false;
         }
         let stays = |i: &usize| knows(knew, *i) && !gone[*i] && !self.song.edits[*i].asks;
         (version, (version..gone.len()).filter(stays).collect())
