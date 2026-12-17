@@ -145,6 +145,20 @@ pub struct Change {
     pub wrote: Vec<(Range<usize>, String)>,
 }
 
+impl Change {
+    /// What was done to come from one text to the other, by somebody who has only the file.
+    pub fn between(old: &str, new: &str, edit: usize, who: &str, yours: bool) -> Change {
+        let (mut at, mut gone, mut longer) = (Vec::new(), Vec::new(), 0isize);
+        for (was, is) in words::differences(old, new) {
+            let from = was.start.wrapping_add_signed(longer);
+            longer += is.len() as isize - was.len() as isize;
+            at.push(from..from + is.len());
+            gone.push(old[was].to_string());
+        }
+        Change { edit, who: who.to_string(), yours, at, gone, wrote: Vec::new() }
+    }
+}
+
 /// Somebody at the other end.
 #[derive(Default)]
 struct Link {
