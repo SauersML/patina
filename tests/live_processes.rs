@@ -146,6 +146,8 @@ struct Save {
     gone: Option<String>,
     new: Option<String>,
     at: Instant,
+    /// When they had read the text that they changed.
+    read: Instant,
 }
 
 /// Cut by killing the programs at both ends.
@@ -246,13 +248,19 @@ impl Table {
         if self.people[i].program.as_ref().is_some_and(|program| !program.is_ready()) {
             return;
         }
+        if let Some(text) = read(&self.people[i].file) {
+            self.write(i, &text, Instant::now());
+        }
+    }
+
+    /// They change one line in what they read then, and save that. Gives what they saved.
+    fn write(&mut self, i: usize, text: &str, read: Instant) -> String {
         let file = self.people[i].file.clone();
-        let Some(text) = read(&file) else { return };
         let mut lines: Vec<&str> = text.lines().collect();
         let marks: Vec<usize> = (0..lines.len()).filter(|i| lines[*i].starts_with("# w")).collect();
         let new = format!("# w{:05}", self.saves.len());
         let who = self.people[i].name;
-        let mut save = Save { who, gone: None, new: Some(new.clone()), at: Instant::now() };
+        let mut save = Save { who, gone: None, new: Some(new.clone()), at: Instant::now(), read };
         if marks.len() > 6 && self.below(3) > 0 {
             let at = marks[self.below(marks.len())];
             save.gone = Some(lines[at].to_string());
@@ -275,6 +283,7 @@ impl Table {
             patiently(|| std::fs::rename(&beside, &file)).unwrap();
         }
         self.saves.push(save);
+        text
     }
 
     /// Everyone's file says what the watcher has, and so does the song's, for a while.
@@ -311,7 +320,7 @@ impl Table {
         // (all of an edit is set aside, also what would have fitted)
         let aside = |mark: &str| all.iter().any(|aside| self.watcher.edits[&aside.edit].contains(mark));
         let gone: BTreeSet<&str> = self.saves.iter().filter_map(|save| save.gone.as_deref()).collect();
-        let (mut lost, mut away) = (Vec::new(), 0);
+        let (mut lost, mut away, mut twice) = (Vec::new(), 0, 0);
         for save in &self.saves {
             let Some(new) = &save.new else { continue };
             // (an edit may be the word alone)
@@ -320,13 +329,15 @@ impl Table {
             let heard: Vec<_> = self.watcher.edits.values().filter(|line| line.contains(word)).collect();
             // Two changed the same line before either saw the other's. The later file says only
             // what became of the line, so it goes for what stood there last, and that may be this.
-            let near = |a: &Save, b: &Save| a.at.max(b.at) - a.at.min(b.at) < Duration::from_millis(300);
+            let unseen = |a: &Save, b: &Save| b.read < a.at + Duration::from_millis(300);
+            let near = |a: &Save, b: &Save| unseen(a, b) && unseen(b, a);
             let both = |a: &Save| {
                 let same = |b: &Save| a.gone.is_some() && a.gone == b.gone && a.who != b.who && near(a, b);
                 near(a, save) && self.saves.iter().any(same)
             };
             let taken = heard.len() > 1 && self.saves.iter().any(both);
             if kept || taken {
+                twice += usize::from(!kept);
                 continue;
             }
             let its = files.iter().filter(|(_, text)| text.contains(new)).map(|(name, _)| name.as_str());
@@ -353,9 +364,23 @@ impl Table {
             ));
         }
         let marks = text.lines().filter(|line| line.starts_with("# w")).count();
-        println!("{} saves, {marks} stand, {} set aside, {away} in a file by themselves", self.saves.len(), all.len());
+        println!(
+            "{} saves, {marks} stand, {} set aside, {away} in a file by themselves, {twice} where two changed a line",
+            self.saves.len(),
+            all.len()
+        );
         assert!(lost.is_empty(), "{} of {} saves are lost: {}", lost.len(), self.saves.len(), lost.join("\n"));
-        assert_eq!(marks, there.len(), "something is there twice: {text}");
+        for mark in &there {
+            let word = mark.trim_start_matches("# ");
+            let heard: Vec<_> = self.watcher.edits.iter().filter(|(_, line)| line.contains(word)).collect();
+            let its = |save: &&Save| [&save.new, &save.gone].iter().any(|line| line.as_deref() == Some(*mark));
+            let saves: Vec<_> = self.saves.iter().filter(its).collect();
+            let times = text.lines().filter(|line| line == mark).count();
+            assert_eq!(
+                times, 1,
+                "{mark} is there more than once. Its saves: {saves:#?}\nIts edits: {heard:#?}\nThe song: {text}"
+            );
+        }
     }
 }
 
@@ -367,6 +392,8 @@ fn table(song: &Path, far: &Path, people: Vec<Person>, n: usize) -> Table {
     let mut watcher = Guest::at(song, "watcher");
     watcher.modest = true;
     let rng = Rng::new(seed((number("LIVE_SEED", 1) * 100 + n) as u32));
+    let there = |person: &Person| Some((person.name, Instant::now(), Arc::clone(&person.program.as_ref()?.said)));
+    let said = people.iter().filter_map(there).collect();
     Table {
         people,
         ends: [song.to_path_buf(), far.to_path_buf()],
@@ -376,7 +403,7 @@ fn table(song: &Path, far: &Path, people: Vec<Person>, n: usize) -> Table {
         rng,
         went: String::new(),
         kills: Vec::new(),
-        said: Vec::new(),
+        said,
         when: Instant::now(),
     }
 }
@@ -413,7 +440,9 @@ fn who_works_alone_loses_nothing() {
         }
         let text = table.settle();
         assert_eq!(read(&song).as_deref(), Some(&text[..]));
-        assert!(table.watcher.song.aside().is_empty(), "nobody was in the way");
+        let aside = table.watcher.song.aside();
+        let said: Vec<_> = aside.iter().map(|aside| &table.watcher.edits[&aside.edit]).collect();
+        assert!(aside.is_empty(), "{name}: nobody was in the way of {aside:#?}, which came as {said:#?}");
         table.count(&text);
     }
 }
@@ -499,6 +528,45 @@ fn a_cable_that_is_cut_and_mended_brings_everything() {
     }
     let text = table.settle();
     assert_eq!((read(&song), read(&far)), (Some(text.clone()), Some(text.clone())));
+    table.count(&text);
+}
+
+/// Three who think before they save. Two have files of their own and read them again before each
+/// change, as they are told to. The third has the song itself in an editor that goes on showing
+/// what it once read: it saves that, seconds later, over what the others have done since.
+#[test]
+#[ignore = "takes a minute and a half"]
+fn three_at_a_human_pace_lose_nothing() {
+    let folder = Folder::new("slow");
+    let song = folder.0.join("x.song");
+    std::fs::write(&song, BASS).unwrap();
+    let has_file =
+        |who: &Person| who.program.as_ref().is_some_and(Program::is_ready) && read(&who.file).as_deref() == Some(BASS);
+    // (the watcher never keeps the song, so somebody has to be there first)
+    let mut lark = person("lark", &song);
+    lark.program = Some(Program::start(&song, &["--as", "lark"]).0);
+    soon("lark's file", || has_file(&lark));
+    let mut table = table(&song, &song, vec![lark, person("wren", &song)], 5);
+    table.sit(1);
+    soon("wren's file", || has_file(&table.people[1]));
+    table.people.push(Person { name: "editor", song: song.clone(), file: song.clone(), program: None });
+    let mut shown: Option<(String, Instant)> = None;
+    for _ in 0..number("LIVE_SAVES", 30) {
+        let i = table.below(3);
+        if i < 2 {
+            table.save(i);
+        } else if let Some((text, since)) = shown.take() {
+            let text = table.write(i, &text, since);
+            // (some look at the file again after that, and some never do)
+            shown = Some((text, since)).filter(|_| table.below(2) == 0);
+        } else {
+            shown = read(&song).map(|text| (text, Instant::now()));
+        }
+        let ms = 300 + table.below(5000);
+        table.rest(ms);
+    }
+    let text = table.settle();
+    assert_eq!(read(&song).as_deref(), Some(&text[..]));
     table.count(&text);
 }
 
