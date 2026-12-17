@@ -1265,6 +1265,8 @@ fn what_a_killed_program_had_not_heard_stays() {
             room.cut(w);
         }
         let mut file = room.songs[1].text().to_string();
+        let had: Vec<_> = (1..room.songs[1].version()).map(|e| room.songs[1].who(e).to_string()).collect();
+        let had = ["file.1", "newt.1", "wren.1", "lark.1"].map(|who| (who, had.iter().filter(|it| *it == who).count()));
         room.songs[1] = Song::join("newt.2");
         for _ in 0..n % 4 {
             write(&mut room, 2);
