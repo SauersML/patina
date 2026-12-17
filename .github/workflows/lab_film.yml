@@ -1,0 +1,165 @@
+# Lab only, not for main: the film itself, on a Linux screen. Real players on another machine, over the wire.
+name: lab film
+on:
+  push:
+    branches: ["lab/render-rocket-film"]
+permissions:
+  contents: read
+concurrency:
+  group: wire
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: never
+  # (the short film: one view, one wish; the view moves in 1.4 seconds)
+  SHORT: "1"
+  BAR8: "no"
+  WHEEL: "1.4"
+  ENTER: "yes"
+jobs:
+  # (named like main's job, so that it finds main's cache)
+  test-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # (the folder is never put up)
+      - name: The wire's key
+        id: key
+        env:
+          WIRE: ${{ secrets.WIRE_WINDOW }}
+        run: |
+          [ -n "$WIRE" ] || { echo "there is no key"; exit 1; }
+          umask 077 && mkdir -p "$RUNNER_TEMP/wire" && printf %s "$WIRE" > "$RUNNER_TEMP/wire/key"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: A screen, a sound output, a hand
+        run: bash lab/linux.sh setup
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: "false"
+      - name: Patina, with eyes for the hand
+        run: |
+          python3 -I lab/eyes.py
+          cargo build --release --bin patina
+          gcc -O2 -shared -fPIC -o "$RUNNER_TEMP/late.so" lab/late_linux.c -ldl -lpthread
+      - name: What the wire needs
+        id: need
+        run: python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install --quiet cryptography
+      # (scripts play the two: it shows in five minutes whether the minute works, before anybody else is needed)
+      - name: A trial with stand-ins
+        id: trial
+        if: ${{ !cancelled() && steps.need.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/up/trial"
+          timeout -k 10 900 bash lab/film_linux.sh trial 0 "$RUNNER_TEMP/up/trial" > "$RUNNER_TEMP/up/trial/log.txt" 2>&1 < /dev/null || true
+          cat "$RUNNER_TEMP/up/trial/log.txt"
+      - name: Nothing of the key in the trial
+        id: nokey0
+        if: always() && steps.trial.outcome != 'skipped'
+        run: python3 -I lab/nokey.py "$RUNNER_TEMP/wire/key" "$RUNNER_TEMP/up/trial"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.nokey0.outcome == 'success'
+        with:
+          name: trial
+          path: ${{ runner.temp }}/up/trial
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: The other side, for take 1
+        id: wire1
+        if: ${{ !cancelled() && steps.key.outcome == 'success' && steps.need.outcome == 'success' }}
+        run: bash lab/film_linux.sh wire 1
+      # (while this one runs, the machine is ready and waits for the players' sign, or films)
+      - name: Take 1
+        id: take1
+        if: ${{ !cancelled() && steps.wire1.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/up/1"
+          end=0; timeout -k 10 3000 bash lab/film_linux.sh take 1 "$RUNNER_TEMP/up/1" > "$RUNNER_TEMP/up/1/log.txt" 2>&1 < /dev/null || end=$?
+          cat "$RUNNER_TEMP/up/1/log.txt"; exit $end
+      - name: Nothing of the key in take 1
+        id: nokey1
+        if: always() && steps.take1.outcome != 'skipped'
+        run: python3 -I lab/nokey.py "$RUNNER_TEMP/wire/key" "$RUNNER_TEMP/up/1"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.nokey1.outcome == 'success'
+        with:
+          name: take-1
+          path: ${{ runner.temp }}/up/1
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: The other side, for take 2
+        id: wire2
+        if: ${{ !cancelled() && steps.key.outcome == 'success' && steps.need.outcome == 'success' }}
+        run: bash lab/film_linux.sh wire 2
+      # (while this one runs, the machine is ready and waits for the players' sign, or films)
+      - name: Take 2
+        id: take2
+        if: ${{ !cancelled() && steps.wire2.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/up/2"
+          end=0; timeout -k 10 3000 bash lab/film_linux.sh take 2 "$RUNNER_TEMP/up/2" > "$RUNNER_TEMP/up/2/log.txt" 2>&1 < /dev/null || end=$?
+          cat "$RUNNER_TEMP/up/2/log.txt"; exit $end
+      - name: Nothing of the key in take 2
+        id: nokey2
+        if: always() && steps.take2.outcome != 'skipped'
+        run: python3 -I lab/nokey.py "$RUNNER_TEMP/wire/key" "$RUNNER_TEMP/up/2"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.nokey2.outcome == 'success'
+        with:
+          name: take-2
+          path: ${{ runner.temp }}/up/2
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: The other side, for take 3
+        id: wire3
+        if: ${{ !cancelled() && steps.key.outcome == 'success' && steps.need.outcome == 'success' }}
+        run: bash lab/film_linux.sh wire 3
+      # (while this one runs, the machine is ready and waits for the players' sign, or films)
+      - name: Take 3
+        id: take3
+        if: ${{ !cancelled() && steps.wire3.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/up/3"
+          end=0; timeout -k 10 3000 bash lab/film_linux.sh take 3 "$RUNNER_TEMP/up/3" > "$RUNNER_TEMP/up/3/log.txt" 2>&1 < /dev/null || end=$?
+          cat "$RUNNER_TEMP/up/3/log.txt"; exit $end
+      - name: Nothing of the key in take 3
+        id: nokey3
+        if: always() && steps.take3.outcome != 'skipped'
+        run: python3 -I lab/nokey.py "$RUNNER_TEMP/wire/key" "$RUNNER_TEMP/up/3"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.nokey3.outcome == 'success'
+        with:
+          name: take-3
+          path: ${{ runner.temp }}/up/3
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: The other side, for take 4
+        id: wire4
+        if: ${{ !cancelled() && steps.key.outcome == 'success' && steps.need.outcome == 'success' }}
+        run: bash lab/film_linux.sh wire 4
+      # (while this one runs, the machine is ready and waits for the players' sign, or films)
+      - name: Take 4
+        id: take4
+        if: ${{ !cancelled() && steps.wire4.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/up/4"
+          end=0; timeout -k 10 3000 bash lab/film_linux.sh take 4 "$RUNNER_TEMP/up/4" > "$RUNNER_TEMP/up/4/log.txt" 2>&1 < /dev/null || end=$?
+          cat "$RUNNER_TEMP/up/4/log.txt"; exit $end
+      - name: Nothing of the key in take 4
+        id: nokey4
+        if: always() && steps.take4.outcome != 'skipped'
+        run: python3 -I lab/nokey.py "$RUNNER_TEMP/wire/key" "$RUNNER_TEMP/up/4"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.nokey4.outcome == 'success'
+        with:
+          name: take-4
+          path: ${{ runner.temp }}/up/4
+          if-no-files-found: ignore
+          retention-days: 7
