@@ -41,6 +41,48 @@ struct Heard {
     made: Instant,
 }
 
+/// What a thread has had so far.
+#[derive(Clone, Copy, Default)]
+struct Spent {
+    /// Pages of memory that the system had to hand out when they were first touched.
+    pages: i64,
+    /// How often another thread was given its processor.
+    aside: i64,
+    /// Seconds of a processor.
+    cpu: f64,
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn spent() -> Spent {
+    extern "C" {
+        fn getrusage(who: i32, usage: *mut [i64; 34]) -> i32;
+        fn clock_gettime(clock: i32, time: *mut [i64; 2]) -> i32;
+    }
+    const THIS_THREAD: i32 = 1;
+    const ITS_PROCESSOR_TIME: i32 = 3;
+    let (mut usage, mut time) = ([0; 34], [0; 2]);
+    // SAFETY: on 64-bit Linux both structs are nothing but longs, at most this many
+    unsafe {
+        getrusage(THIS_THREAD, &mut usage);
+        clock_gettime(ITS_PROCESSOR_TIME, &mut time);
+    }
+    Spent { pages: usage[8], aside: usage[17], cpu: time[0] as f64 + 1e-9 * time[1] as f64 }
+}
+
+/// Only Linux says it for one thread.
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+fn spent() -> Spent {
+    Spent::default()
+}
+
+/// One block: its number, how long it took, what it cost, and whether a change came in.
+struct Took {
+    block: usize,
+    seconds: f64,
+    cost: Spent,
+    changed: bool,
+}
+
 struct Blocks {
     all: usize,
     /// Those that took longer than they last. (Not those that this thread was woken too
@@ -49,6 +91,7 @@ struct Blocks {
     /// The longest one took, seconds.
     worst: f64,
     busy: f64,
+    each: Vec<Took>,
 }
 
 fn main() -> Result<(), String> {
@@ -113,7 +156,7 @@ fn main() -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(1));
     }
     stop.store(true, Ordering::Relaxed);
-    let blocks = sound.join().map_err(|_| "the sound thread broke")?;
+    let mut blocks = sound.join().map_err(|_| "the sound thread broke")?;
 
     println!(
         "{path}, {what}, every {every} s from {hands}, blocks of {block}: {} blocks, {} late, the longest {:.1} ms of {:.1}, busy {:.0} %",
@@ -123,6 +166,21 @@ fn main() -> Result<(), String> {
         1e3 * block as f64 / RATE as f64,
         100.0 * blocks.busy
     );
+    if cfg!(target_os = "linux") {
+        // (while it starts, everything is touched for the first time)
+        blocks.each.retain(|b| b.block as f64 * block as f64 > 2.0 * RATE as f64);
+        for changed in [true, false] {
+            let such = || blocks.each.iter().filter(|b| b.changed == changed);
+            let (most, all) = such().fold((0, 0), |(most, all), b| (b.cost.pages.max(most), all + b.cost.pages));
+            println!("  {} blocks {} a change: {all} new pages, at most {most} in one", such().count(), if changed { "with" } else { "without" });
+        }
+        blocks.each.sort_by(|a, b| b.seconds.total_cmp(&a.seconds));
+        for b in blocks.each.iter().take(10) {
+            let Spent { pages, aside, cpu } = b.cost;
+            let news = if b.changed { ", a change came in" } else { "" };
+            println!("  block {}: {:.1} ms, {:.1} of a processor, {pages} new pages, put aside {aside} times{news}", b.block, 1e3 * b.seconds, 1e3 * cpu);
+        }
+    }
     if said.is_empty() {
         return Ok(());
     }
@@ -166,12 +224,12 @@ fn play(
     stop: &AtomicBool,
 ) -> Blocks {
     let seconds = |frames: usize| Duration::from_secs_f64(frames as f64 / RATE as f64);
-    let mut out = Blocks { all: 0, late: 0, worst: 0.0, busy: 0.0 };
+    let mut out = Blocks { all: 0, late: 0, worst: 0.0, busy: 0.0, each: Vec::with_capacity(100_000) };
     let (began, mut known, mut sum) = (Instant::now(), 0, 0.0f32);
     while !stop.load(Ordering::Relaxed) {
         let asked = began + seconds(out.all * block);
         std::thread::sleep(asked.saturating_duration_since(Instant::now()));
-        let start = Instant::now();
+        let (start, before) = (Instant::now(), spent());
         let mut news = None;
         for k in 0..block {
             player.step(&mut vm);
@@ -181,7 +239,9 @@ fn play(
                 (known, news) = (relay.changes(), Some(k));
             }
         }
-        let took = start.elapsed().as_secs_f64();
+        let (took, after) = (start.elapsed().as_secs_f64(), spent());
+        let cost = Spent { pages: after.pages - before.pages, aside: after.aside - before.aside, cpu: after.cpu - before.cpu };
+        out.each.push(Took { block: out.all, seconds: took, cost, changed: news.is_some() });
         out.all += 1;
         out.late += usize::from(took > seconds(block).as_secs_f64());
         out.worst = out.worst.max(took);
