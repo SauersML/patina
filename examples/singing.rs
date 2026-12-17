@@ -10,8 +10,8 @@
 //! The rival is what most programs do: the nearest semitone and the nearest sixteenth.
 use patina::hand::Hand;
 use patina::sing::sung::{self, Clock, Sung};
-use patina::sing::{self, hits, Take};
 use patina::rng::Rng;
+use patina::sing::{self, echo, hits, Take};
 use std::f64::consts::TAU;
 use std::path::{Path, PathBuf};
 
@@ -188,6 +188,10 @@ fn voice(sung: &[Sung], from: f64, rng: &mut Rng) -> Vec<f32> {
     (0..(secs * RATE as f64) as usize).map(sample).collect()
 }
 
+fn power(x: &[f32]) -> f64 {
+    x.iter().map(|x| (*x as f64).powi(2)).sum::<f64>()
+}
+
 /// What a microphone gets of the song from two loudspeakers in a room, `loud` dB over the
 /// voice; `late` seconds after it was played.
 fn room(played: &[Vec<f32>; 2], voice: &[f32], loud: f64, late: f64, rng: &mut Rng) -> Vec<f32> {
@@ -201,7 +205,6 @@ fn room(played: &[Vec<f32>; 2], voice: &[f32], loud: f64, late: f64, rng: &mut R
             out[at..].iter_mut().zip(side).for_each(|(out, x)| *out += level * x);
         }
     }
-    let power = |x: &[f32]| x.iter().map(|x| (*x as f64).powi(2)).sum::<f64>();
     let level = (power(voice) / power(&out).max(1e-12) * 10f64.powf(loud / 10.0)).sqrt() as f32;
     out.iter_mut().for_each(|x| *x *= level);
     out
@@ -228,6 +231,8 @@ fn heard(how: Song) {
     }
     println!("{:<8} {:>6} {:>6} {:>8} {:>8} {:>8} {:>9}", "singer", "notes", "right", "key off", "beat off", "missing", "invented");
     let (mut sung_for, mut took) = (0.0, 0.0);
+    // What is left of the song, dB over the voice, line by line
+    let mut rests: Vec<f64> = Vec::new();
     for singer in &SINGERS {
         let mut rng = Rng::new(5);
         let (mut notes, mut right, mut key_off, mut beat_off, mut missing, mut invented) = (0, 0, 0, 0, 0, 0);
@@ -242,6 +247,7 @@ fn heard(how: Song) {
             let chords: Vec<String> = piece.chords.iter().map(chord).collect();
             let text = format!("bpm {}\ntrack chords\n({})x4\ntrack lead\n", piece.bpm, chords.join(" "));
             let hand = Hand::read(&text, None).unwrap_or_else(|e| panic!("{e}\n{text}"));
+            let voice = x.clone();
             let mut x = x;
             let mut played = None;
             if let Song::Loudspeakers(loud, out) = how {
@@ -252,7 +258,12 @@ fn heard(how: Song) {
                 let sides = [left, right];
                 let echo = room(&sides, &x, loud, 0.031, &mut rng);
                 x.iter_mut().zip(echo).for_each(|(x, echo)| *x += echo);
-                played = out.then_some(sides);
+                if out {
+                    let rest = echo::without(&x, [&sides[0], &sides[1]], RATE);
+                    let rest: Vec<f32> = rest.iter().zip(&voice).map(|(x, voice)| x - voice).collect();
+                    rests.push(10.0 * (power(&rest) / power(&voice)).log10());
+                    played = Some(sides);
+                }
             }
             let played = played.as_ref().map(|sides| [sides[0].as_slice(), sides[1].as_slice()]);
             sung_for += x.len() as f64 / RATE as f64;
@@ -292,6 +303,11 @@ fn heard(how: Song) {
         key_off += notes - right - beat_off - missing;
         println!("{:<8} {:>6} {:>6} {:>8} {:>8} {:>8} {:>9}", singer.name, notes, right, key_off, beat_off, missing, invented);
         println!("         wrong keys: {octaves} an octave off, {short} in short notes (of {all_short} short ones)");
+    }
+    if !rests.is_empty() {
+        rests.sort_by(f64::total_cmp);
+        let rests: Vec<String> = rests.iter().map(|db| format!("{db:.0}")).collect();
+        println!("what is left of the song, dB against the voice, line by line: {}", rests.join(" "));
     }
     println!("(ten seconds of singing are worked out in {:.2} s)", 10.0 * took / sung_for);
 }
@@ -416,8 +432,10 @@ fn main() {
         None => {
             meant();
             heard(Song::Headphones);
-            for loud in [-6.0, 6.0] {
-                heard(Song::Loudspeakers(loud, false));
+            for loud in [-6.0, 0.0, 6.0] {
+                if loud != 0.0 {
+                    heard(Song::Loudspeakers(loud, false));
+                }
                 heard(Song::Loudspeakers(loud, true));
             }
         }

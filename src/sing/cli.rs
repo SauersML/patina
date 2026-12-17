@@ -27,6 +27,8 @@ OPTIONS:
     --late MS      how late the take is as a whole, if that is known; what is left of it
                    is found out
     --drum NAME    a drum track: if all hits sound alike, they are this one (SD)
+    --speakers     the song came from loudspeakers while the take was made: what it played
+                   is taken out
     --print        only say the line, and leave the song as it is
 ";
 
@@ -36,7 +38,8 @@ pub fn cli(args: &[String]) -> Result<(), String> {
         return if args.is_empty() { Err("sing needs a song and a take (.wav)".into()) } else { Ok(()) };
     }
     let mut files: Vec<&str> = Vec::new();
-    let (mut track, mut at, mut late, mut drum, mut print) = (None, "0", 0.0, None, false);
+    let (mut track, mut at, mut late, mut drum) = (None, "0", 0.0, None);
+    let (mut speakers, mut print) = (false, false);
     let mut words = args.iter().map(String::as_str);
     while let Some(word) = words.next() {
         let mut value = || words.next().ok_or_else(|| format!("{word} needs a value"));
@@ -49,6 +52,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 let voice = DrumVoice::from_name(name).ok_or_else(|| format!("there is no drum {name}"))?;
                 drum = Some(voice.gm_note() as i32);
             }
+            "--speakers" => speakers = true,
             "--print" => print = true,
             _ if word.starts_with("--") => return Err(format!("sing: unknown option '{word}' (patina sing --help)")),
             _ => files.push(word),
@@ -67,7 +71,13 @@ pub fn cli(args: &[String]) -> Result<(), String> {
 
     let take = crate::sampler::load_wav_stereo(wav)?;
     let x = crate::tune::mono_of(&take.left, &take.right);
-    let heard = hear(&hand, &Take { x: &x, rate: take.rate, played: None, from, late }, track, drum)?;
+    let played: Option<(Vec<f32>, Vec<f32>)> = speakers.then(|| {
+        let song = crate::song::render_offline(&hand.song, take.rate as f32);
+        song.skip((from * take.rate as f64) as usize).take(x.len()).unzip()
+    });
+    let played = played.as_ref().map(|(left, right)| [left.as_slice(), right.as_slice()]);
+    let heard = hear(&hand, &Take { x: &x, rate: take.rate, played, from, late }, track, drum)?;
+    eprintln!("(all of it was {:.0} ms late, and stands on the beat now)", 1e3 * heard.late);
     let line = hand.write_line(track, &heard.tones)?;
     line.splices.iter().for_each(|s| println!("{}", s.new.trim()));
     if print {
