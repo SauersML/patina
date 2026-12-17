@@ -172,6 +172,16 @@ impl ParamDef {
         }
     }
 
+    /// Where this knob stood in everything that was saved before it existed:
+    /// where a new sound has it, too. But there are several 909s only since
+    /// there is a knob for them, and what is older was made with the first.
+    pub fn unsaid(&self) -> f32 {
+        match self.param() {
+            Param::Drum909 => crate::drums::SAVED_909,
+            _ => self.default_value(),
+        }
+    }
+
     /// A host value as text, and the value a typed text means.
     pub fn text(&self, value: f32) -> String {
         match self {
@@ -459,6 +469,8 @@ const NOISE_MODE_NAMES: &[&str] = &["Lowpass", "Bandpass", "Highpass"];
 const SPREAD_MODE_NAMES: &[&str] = &["Rotate", "Fan"];
 const DRUM_KIT_NAMES: &[&str] = &["909", "Break"];
 const KEYS_PLAY_NAMES: &[&str] = &["Synth", "Drums"];
+/// As a song calls them
+pub(crate) const DRUM_909_NAMES: &[&str] = &["909", "909-first-kick", "909-first"];
 
 /// One presentation row: an engine parameter plus its host cosmetics.
 struct Row {
@@ -654,6 +666,7 @@ const PRESENTATION: &[Row] = &[
     flt (Param::Macro8,         "Macro 8",               Percent),
     sel (Param::EchoBeats,      "Echo Sync",             ECHO_SYNC_NAMES),
     flt (Param::TapeAzimuth,    "Tape Azimuth",          Plain(" us")),
+    sel (Param::Drum909,        "909 Version",           DRUM_909_NAMES),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
@@ -959,10 +972,11 @@ pub fn state_text(defs: &[ParamDef], value: impl Fn(usize) -> f32, wiring: &Wiri
     knobs + &wiring.text(&wiring.starts())
 }
 
-/// Where every knob stands in a saved sound. One without a line is at its
-/// default. A line for no knob of ours, or without a number, says nothing.
+/// Where every knob stands in a saved sound. One without a line is where it was
+/// before it existed (`unsaid`). A line for no knob of ours, or without a number,
+/// says nothing.
 pub fn state_values(defs: &[ParamDef], text: &str) -> Vec<f32> {
-    let mut values: Vec<f32> = defs.iter().map(ParamDef::default_value).collect();
+    let mut values: Vec<f32> = defs.iter().map(ParamDef::unsaid).collect();
     for (id, value) in text.lines().filter_map(|line| line.split_once(' ')) {
         let knob = defs.iter().position(|def| def.id() == id);
         if let (Some(i), Ok(value)) = (knob, value.trim().parse()) {
@@ -1203,7 +1217,7 @@ mod tests {
 
     /// A sound may say little, or things nobody understands.
     #[test]
-    fn a_short_sound_has_the_rest_at_its_default() {
+    fn a_short_sound_has_the_rest_as_it_was() {
         let defs = param_defs();
         let at = |id: &str| defs.iter().position(|d| d.id() == id).unwrap();
         let values = state_values(&defs, "cutoff 02500.\n\nresonance much\nwarble 0.3\nalone\nwaveform 3\n");
@@ -1211,9 +1225,66 @@ mod tests {
             let want = match i {
                 _ if i == at("cutoff") => 2500.0,
                 _ if i == at("waveform") => 3.0,
+                _ if i == at("dr_909") => crate::drums::SAVED_909,
                 _ => def.default_value(),
             };
             assert_eq!(values[i], want, "`{}`", def.id());
+        }
+    }
+
+    /// The 909s are called what a song calls them, and `kit=` puts the knob there.
+    #[test]
+    fn a_909_has_one_name() {
+        for (at, name) in DRUM_909_NAMES.iter().enumerate() {
+            let song = crate::song::parse_song_text(&format!("track a kit={name}\nBD\n")).unwrap();
+            let mut vm = VoiceManager::new(48000.0, 1);
+            let mut player = crate::song::Player::new(&mut vm, song);
+            // (a song begins a little after its player)
+            (0..96000).for_each(|_| player.step(&mut vm));
+            assert_eq!(vm.params.dr_909, at as f32, "{name}");
+        }
+    }
+
+    /// The 909 Kit as Patina 0.1.1 saved it with a project, and how a build from
+    /// before 0.1.0 saved its 115 knobs where they start. All drums are what they
+    /// were: the energy of four hits of each, as those two played them. (To the bit
+    /// it is only on the same machine: a Mac's sine isn't Linux's.)
+    #[test]
+    fn a_saved_909_has_the_drums_it_had() {
+        const WAS: [(&str, &[(u8, f64)]); 2] = [
+            (include_str!("../tests/data/909_kit_saved_by_0_1_1.txt"), &[
+                (36, 316.60396), (37, 12.057553), (38, 39.985866), (39, 12.30662), (42, 0.63062411),
+                (44, 0.63062411), (46, 9.7479612), (43, 123.66366), (47, 85.377313), (50, 53.918922),
+                (49, 24.142937), (51, 1.3876101), (53, 4.7609446),
+            ]),
+            (include_str!("../tests/data/start_saved_before_0_1_0.txt"), &[
+                (0, 414.90255), (1, 6.0473094), (2, 58.142287), (3, 4.0565033), (4, 0.11420356),
+                (5, 1.3546769),
+            ]),
+        ];
+        let defs = param_defs();
+        let play = |text: &str, note: u8| {
+            let mut vm = engine(48000.0);
+            for (def, value) in defs.iter().zip(state_values(&defs, text)) {
+                def.apply(&mut vm, value);
+            }
+            let mut energy = 0.0f64;
+            for velocity in [1.0, 0.3, 0.7, 0.5] {
+                note_on(&mut vm, 0, note, velocity);
+                for _ in 0..12000 {
+                    energy += (vm.render_next().0 as f64).powi(2);
+                }
+            }
+            energy
+        };
+        for (case, (saved, drums)) in WAS.iter().enumerate() {
+            for &(note, was) in *drums {
+                let is = play(saved, note);
+                assert!((is / was - 1.0).abs() < 1e-4, "case {case}, note {note}: {is}, and it was {was}");
+            }
+            let (note, was) = drums[0];
+            let todays = play(&format!("{saved}dr_909 0.0\n"), note);
+            assert!((todays / was - 1.0).abs() > 0.01, "case {case}: today's kick is the first one's");
         }
     }
 

@@ -111,10 +111,17 @@ pub fn init_value(param: Param) -> Option<f32> {
 /// setting for it. Before this, a patch's sound depended on the previous
 /// selection: a 49-line patch clicked after Warehouse kept Warehouse's
 /// unison, reverb tone and mixer levels.
+///
+/// A patch that Patina saved names every control there was. If it doesn't say
+/// which 909, there was only the first.
 pub fn load(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
     vm.play_panel();
     vm.set_macros(0, Wiring::default());
     apply(vm, FACTORY[0].1)?;
+    let which = Param::Drum909;
+    if text.starts_with(SAVED) && !text.lines().any(|line| line.split_whitespace().next() == Some(which.name())) {
+        which.apply(vm, crate::drums::SAVED_909);
+    }
     apply(vm, text)
 }
 
@@ -212,6 +219,9 @@ pub(crate) fn with_block(
     out
 }
 
+/// The first line of every patch that Patina saves.
+const SAVED: &str = "# Patina patch";
+
 /// Snapshot the current parameters as patch text (the inverse of `apply`):
 /// one line for every parameter the snapshot holds, in table order (so the
 /// `waveform` macro line comes before the per-oscillator overrides). The
@@ -220,7 +230,7 @@ pub(crate) fn with_block(
 /// hand-kept list that had already lost unison, reverb tone and predelay,
 /// and the drum bus tone.
 pub fn serialize(p: &ParamValues) -> String {
-    let mut out = String::from("# Patina patch\n");
+    let mut out = format!("{SAVED}\n");
     // (the macros start where they are now, so the knobs are written where
     // the macros have them)
     out.push_str(&p.wiring.text(&p.macros));
@@ -523,6 +533,26 @@ mod tests {
         load(&mut vm, &found[11].1).unwrap();
         assert_eq!(vm.params.cutoff, 432.0);
         assert!(crate::synth::is_block(&found[12].1));
+    }
+
+    /// A patch that was saved when there was one 909 keeps it; one that is saved
+    /// now says which; and what nobody saved has today's.
+    #[test]
+    fn a_saved_patch_keeps_its_909() {
+        let mut vm = VoiceManager::new(44100.0, 1);
+        let mut which = |text: &str| {
+            load(&mut vm, text).unwrap();
+            vm.params.dr_909
+        };
+        assert_eq!(which("dr_keys 1\n"), 0.0);
+        let now = serialize(&crate::song::params_from_patch(FACTORY[0].1).unwrap());
+        assert_eq!(which(&now), 0.0);
+        let before = now.replace("dr_909 0\n", "");
+        assert_eq!((which(&before), before.len()), (crate::drums::SAVED_909, now.len() - "dr_909 0\n".len()));
+        assert_eq!(which(&now.replace("dr_909 0\n", "dr_909 1\n")), 1.0);
+        for &(name, text) in FACTORY {
+            assert_eq!(which(text), 0.0, "{name}");
+        }
     }
 
     /// serialize -> apply must round-trip the parameter block.
