@@ -142,12 +142,11 @@ pub struct Song {
     /// The same some edits ago.
     early: (usize, Page),
     text: String,
-    /// The latest texts, each with the number of edits it knew.
-    past: VecDeque<(usize, String)>,
     /// What the file says.
     file: String,
-    /// The version in which the file was last changed from outside.
-    read: usize,
+    /// What I have written there since it was last changed from outside, each
+    /// text with the number of edits it knew.
+    past: VecDeque<(usize, String)>,
     links: BTreeMap<usize, Link>,
     linked: usize,
     /// Own edits that `undo` has said others changed.
@@ -180,6 +179,7 @@ impl Song {
         song.begin(text)?;
         song.settle();
         song.file = text.to_string();
+        song.written();
         Ok(song)
     }
 
@@ -195,9 +195,8 @@ impl Song {
             page: (0, Page::default()),
             early: (0, Page::default()),
             text: String::new(),
-            past: VecDeque::new(),
             file: String::new(),
-            read: 0,
+            past: VecDeque::new(),
             links: BTreeMap::new(),
             linked: 0,
             passed: Vec::new(),
@@ -350,14 +349,26 @@ impl Song {
             return None;
         }
         self.file = self.text.clone();
+        self.written();
         Some(&self.text)
     }
 
+    /// The file says what the song says now, or is about to.
+    fn written(&mut self) {
+        if self.past.back().map_or(true, |(_, text)| *text != self.text) {
+            self.past.push_back((self.version(), self.text.clone()));
+        }
+        let mut size: usize = self.past.iter().map(|(_, text)| text.len()).sum();
+        while size > PAST && self.past.len() > 1 {
+            size -= self.past.pop_front().map_or(0, |(_, text)| text.len());
+        }
+    }
+
     /// The file, as it was found on disk. What an editor or git has changed
-    /// in it becomes an edit. It is compared with the closest text since the
-    /// file was last changed that way: an older copy doesn't take back what
-    /// others have done meanwhile, and saved again as it was it changes
-    /// nothing (None, though `save` then has something to write).
+    /// in it becomes an edit. It is compared with the closest text that was in
+    /// the file since it was last changed that way: an older copy doesn't take
+    /// back what others have done meanwhile, and saved again as it was it
+    /// changes nothing (None, though `save` then has something to write).
     pub fn outside(&mut self, file: &str) -> Result<Option<usize>, Refused> {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
@@ -365,14 +376,18 @@ impl Song {
         if file.len() > LONGEST_SONG {
             return Err(Refused::TooLong);
         }
-        let recent = self.past.iter().rev().filter(|(v, _)| *v >= self.read);
+        // Whole lines are quick to compare. Words only decide where those don't
+        let far: Vec<usize> = self.past.iter().map(|(_, text)| words::other_lines(text, file)).collect();
+        let least = far.iter().min();
+        let near = self.past.iter().zip(&far).rev().filter(|(_, far)| Some(*far) == least).map(|(past, _)| past);
         let differs = |text: &str| words::differences(text, file).iter().map(words::size).sum::<usize>();
-        let closest = recent.min_by_key(|(_, text)| differs(text)).or(self.past.back());
-        let (version, text) = closest.ok_or(Refused::NoSong)?.clone();
+        let closest = near.min_by_key(|(_, text)| differs(text)).cloned();
+        let (version, text) = closest.unwrap_or_else(|| (self.version(), self.text.clone()));
         let made = self.edit(version, &[Splice { at: 0, old: text, new: file.to_string() }])?;
         self.file = file.to_string();
         if made.is_some() {
-            self.read = self.past.back().map_or(0, |(v, _)| *v);
+            self.past.clear();
+            self.written();
         }
         Ok(made)
     }
@@ -465,6 +480,10 @@ impl Song {
 
     /// One line from them, or many. If one is refused the link is gone with
     /// it, and what they said before that stays.
+    ///
+    /// Who was away for long has a lot to hear, and the later in a song, the
+    /// longer a line takes: all of 10000 edits at once are seconds. So a window
+    /// gives it a few lines at a time, as many as fit between two pictures.
     pub fn hear(&mut self, link: usize, lines: &str) -> Result<(), Refused> {
         let heard = lines.lines().try_for_each(|line| self.take(link, line));
         if heard.is_err() {
@@ -553,13 +572,6 @@ impl Song {
             self.early.0 = all - LATELY;
         }
         self.text = self.page.1.text(&self.edits);
-        if self.past.back().map_or(true, |(_, text)| *text != self.text) {
-            self.past.push_back((self.version(), self.text.clone()));
-        }
-        let mut size: usize = self.past.iter().map(|(_, text)| text.len()).sum();
-        while size > PAST && self.past.len() > 1 {
-            size -= self.past.pop_front().map_or(0, |(_, text)| text.len());
-        }
     }
 
     /// The page as it was when I knew only so many edits. Those I had not
