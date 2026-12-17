@@ -17,6 +17,7 @@ use super::sheet::{patiently, put_away, Sheet, BLINK};
 use super::{called, fence, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -163,8 +164,8 @@ struct Beginning {
     /// Whose place it is.
     guest: Weak<Inner>,
     since: Instant,
-    /// What the file says, if the guest's song has said it.
-    old: Option<String>,
+    /// What the file may know: whoever had it has told the guest everything.
+    known: Vec<BTreeMap<String, usize>>,
     /// When the other end of the guest's cable was first heard.
     spoke: Option<Instant>,
     /// Since when there is no file, or none that can be read.
@@ -274,9 +275,8 @@ impl House {
 
     /// The one that has the file, with its first guest.
     fn keep(path: &Path, guest: &Arc<Inner>) -> House {
-        let said = |text: &String| guest.room.lock().song.has_said(text);
-        let old = patiently(|| std::fs::read_to_string(path)).ok().filter(said);
-        let beginning = Beginning { guest: Arc::downgrade(guest), since: Instant::now(), old, spoke: None, gone: None };
+        let known = guest.room.lock().song.known();
+        let beginning = Beginning { guest: Arc::downgrade(guest), since: Instant::now(), known, spoke: None, gone: None };
         let house = Self::start(Song::join(&new_name(FILE)), path, Paper::Its(beginning), None);
         let bell = Arc::downgrade(guest);
         house.on_news(move || bell.upgrade().into_iter().for_each(|guest| guest.ring()));
@@ -784,7 +784,8 @@ impl Host {
             _ if !has || !room.song.is_told() => return Ok(()),
             Paper::Its(beginning) if found.is_some() => {
                 let Some((mut sheet, text)) = found else { return Ok(()) };
-                if beginning.old.as_ref() == Some(&text) || room.song.has_said(&text) {
+                room.song.take_over(&beginning.known);
+                if room.song.has_said(&text) {
                     room.song.is_behind(&text);
                 } else if beginning.since.elapsed() < KNOWS_MORE {
                     return Ok(());
@@ -797,9 +798,10 @@ impl Host {
                 }
                 sheet
             }
-            Paper::Its(_) => {
+            Paper::Its(beginning) => {
                 let sheet = Sheet::new(&self.song, room.song.text())?;
-                room.song.save();
+                room.song.take_over(&beginning.known);
+                room.song.save_anew();
                 sheet
             }
             Paper::Own(path) => {
@@ -807,7 +809,7 @@ impl Host {
                     put_away(path, path)?;
                 }
                 let sheet = Sheet::new(path, room.song.text())?;
-                room.song.save();
+                room.song.save_anew();
                 sheet
             }
         };
