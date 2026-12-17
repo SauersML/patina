@@ -22,7 +22,9 @@
 // note that is let go is in the file at once, and the song that plays goes on with
 // it (`Line::say`, watch.rs). A note that is written once and plays eight times
 // moves in all eight places. Somebody else who writes in the file is seen too:
-// what is new glows, and cools down in a minute.
+// what is new glows, and cools down in a minute. An editor that still has the text
+// from before your last changes writes over them: that is said, and Shift-Cmd-Z makes
+// them again in what was saved.
 
 mod band;
 mod paint;
@@ -235,6 +237,52 @@ impl Gap {
     }
 }
 
+/// How far one text is from another: how many lines only one of them has, and how long
+/// the piece is in which they differ.
+fn apart(a: &str, b: &str) -> (usize, usize) {
+    let mut lines: HashMap<&str, isize> = HashMap::new();
+    a.lines().for_each(|line| *lines.entry(line).or_default() += 1);
+    b.lines().for_each(|line| *lines.entry(line).or_default() -= 1);
+    let gap = Gap::between(a, b);
+    (lines.values().map(|n| n.unsigned_abs()).sum(), gap.was + gap.is)
+}
+
+/// These edits, which were made one after the other in `old`, in `new`: each counts from
+/// the text with those before it. With the text that they make. None if one of their
+/// places isn't there any more.
+fn again(old: &str, new: &str, edits: &[Vec<Splice>]) -> Option<(Vec<Vec<Splice>>, String)> {
+    let (mut old, mut new, mut made) = (old.to_string(), new.to_string(), Vec::new());
+    for splices in edits {
+        let there = |s: &Splice| Some(Splice { at: place(&old, &new, s)?, ..s.clone() });
+        let there = splices.iter().map(there).collect::<Option<Vec<_>>>()?;
+        (old, new) = (put(&old, splices)?, put(&new, &there)?);
+        made.push(there);
+    }
+    Some((made, new))
+}
+
+/// Where in `new` this place of `old` is. Between their first and their last difference
+/// it is found by its whole line, if just one line there is the same.
+fn place(old: &str, new: &str, s: &Splice) -> Option<usize> {
+    let gap = Gap::between(old, new);
+    if s.at + s.old.len() <= gap.from {
+        return Some(s.at);
+    }
+    if s.at >= gap.from + gap.was {
+        return Some(s.at + gap.is - gap.was);
+    }
+    let from = old[..s.at].rfind('\n').map_or(0, |i| i + 1);
+    let line = old[from..].lines().next()?;
+    let mut at = 0;
+    let starts = new.split_inclusive('\n').map(|l| {
+        at += l.len();
+        (at - l.len(), l)
+    });
+    let mut same = starts.filter(|(at, l)| at + l.len() > gap.from && *at < gap.from + gap.is && l.lines().next() == Some(line));
+    let (there, _) = same.next()?;
+    same.next().is_none().then_some(there + s.at - from)
+}
+
 pub struct Page {
     path: PathBuf,
     /// The song as the file has it, and as it is drawn.
@@ -259,6 +307,9 @@ pub struct Page {
     /// What takes an edit back, and what makes it again.
     undo: Vec<Vec<Splice>>,
     redo: Vec<Vec<Splice>>,
+    /// Among what can be made again is an edit that somebody has saved over. The next
+    /// pull doesn't throw it away.
+    owed: bool,
     glow: HashMap<Sign, Glow>,
     /// The file when it was last looked at.
     seen: Option<(SystemTime, u64)>,
@@ -312,6 +363,7 @@ impl Page {
             broken: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            owed: false,
             glow: HashMap::new(),
             seen,
             new_since: Instant::now(),
@@ -372,6 +424,10 @@ impl Page {
         // (an editor may be putting a new file in its place just now)
         let Ok(text) = desk::read(&self.path) else { return };
         self.sure = sure;
+        // (some editors empty a file before they write it)
+        if text.is_empty() && !sure {
+            return;
+        }
         self.go_on(text);
     }
 
@@ -379,29 +435,66 @@ impl Page {
         (self.seen, self.new_since, self.sure) = (seen, Instant::now(), false);
     }
 
-    /// The file says this now. True if it can be read.
-    fn go_on(&mut self, text: String) -> bool {
+    /// The file says this now. How many of your last edits are not in it any more, or
+    /// None if it can't be read.
+    fn go_on(&mut self, text: String) -> Option<usize> {
         if text == self.hand.text {
             self.broken = None;
-            return true;
+            return Some(0);
         }
         let new = match self.hand.again(&text) {
             Ok(new) => new,
             Err(e) => {
                 self.broken = Some(format!("The file can't be read right now: {e}"));
-                return false;
+                return None;
             }
         };
-        let gap = Gap::between(&self.hand.text, &text);
-        gap.carry(&mut self.undo);
-        gap.carry(&mut self.redo);
+        let lost = self.carry(&text);
         let before: HashSet<Sign> = self.hand.steps.iter().filter_map(sign).collect();
         let fresh = new.steps.iter().filter_map(sign).filter(|s| !before.contains(s));
         self.glow.extend(fresh.map(|s| (s, Glow { age: 0.0, yours: false })));
         self.broken = None;
         self.has(new);
         self.say();
-        true
+        Some(lost)
+    }
+
+    /// Somebody has saved `new`, and your edits are carried over it. If it was read before
+    /// your last ones, it is closer to the text from before them than to yours, and has
+    /// lost them. That is said, and they wait to be made again. How many are they?
+    fn carry(&mut self, new: &str) -> usize {
+        let mut text = self.hand.text.clone();
+        let (mut least, mut lost, mut read) = (apart(&text, new), 0, text.clone());
+        for (i, splices) in self.undo.iter().rev().enumerate() {
+            let Some(before) = put(&text, splices) else { break };
+            text = before;
+            let far = apart(&text, new);
+            if far < least {
+                (least, lost, read) = (far, i + 1, text.clone());
+            }
+        }
+        let gone = self.undo.split_off(self.undo.len() - lost);
+        let gone: Vec<Vec<Splice>> = gone.iter().map(|splices| back(splices)).collect();
+        Gap::between(&read, new).carry(&mut self.undo);
+        let made = again(&read, new, &gone);
+        if lost > 0 {
+            let keys = if cfg!(target_os = "macos") { "Shift-Cmd-Z" } else { "Ctrl-Shift-Z" };
+            let (what, back) = match lost {
+                1 => ("change".to_string(), format!("{keys} brings it back.")),
+                _ => (format!("{lost} changes"), format!("{keys} brings them back, one by one.")),
+            };
+            let then = if made.is_some() { back } else { "It has something else in that place.".to_string() };
+            self.remark(&format!("The file was saved without your last {what}. {then}"), None);
+        }
+        match made {
+            Some((made, whole)) => {
+                Gap::between(&self.hand.text, &whole).carry(&mut self.redo);
+                self.redo.extend(made.into_iter().rev());
+                self.owed |= lost > 0;
+            }
+            None => self.redo.clear(),
+        }
+        lost
     }
 
     /// The song that plays goes on with the text as it is. (One that stands still gets
@@ -510,7 +603,7 @@ impl Page {
             step
         } else {
             let mine = self.hand.steps[step].clone();
-            if !self.go_on(theirs) {
+            if self.go_on(theirs).is_none() {
                 return Err(self.broken.clone().unwrap_or_default());
             }
             same(&mine, &self.hand).ok_or("somebody else has just changed this note, and this is how it is now")?
@@ -523,7 +616,11 @@ impl Page {
         desk::write(&self.path, &hand.text)?;
         self.has_seen(stamp(&self.path.to_string_lossy()));
         self.undo.push(back(&splices));
-        self.redo.clear();
+        if self.owed {
+            Gap::between(&self.hand.text, &hand.text).carry(&mut self.redo);
+        } else {
+            self.redo.clear();
+        }
         let yours = Glow { age: 0.0, yours: true };
         self.glow.extend(steps.iter().filter_map(|&k| Some((sign(&hand.steps[k])?, yours))));
         self.has(hand);
@@ -537,8 +634,11 @@ impl Page {
     /// Take the last edit back, or make it again.
     fn turn_back(&mut self, again: bool) -> Result<(), String> {
         let theirs = desk::read(&self.path)?;
-        if !self.go_on(theirs) {
-            return Err(self.broken.clone().unwrap_or_default());
+        match self.go_on(theirs) {
+            None => return Err(self.broken.clone().unwrap_or_default()),
+            Some(0) => {}
+            // (the edit that was meant is gone already, and that is said)
+            Some(_) => return Ok(()),
         }
         let (from, to) = if again { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
         let Some(splices) = from.last() else { return Ok(()) };
@@ -550,6 +650,7 @@ impl Page {
         desk::write(&self.path, &text)?;
         // (it is off the pile once it is in the file)
         to.extend(from.pop().map(|splices| back(&splices)));
+        self.owed &= !self.redo.is_empty();
         self.has_seen(stamp(&self.path.to_string_lossy()));
         self.has(hand);
         self.say();
