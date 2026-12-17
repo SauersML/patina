@@ -20,6 +20,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+use patina::bench;
 use patina::editor::{EditorState, ParamHost, EDITOR_HEIGHT, EDITOR_WIDTH};
 use patina::raster::Raster;
 use patina::tune::{booth, cli::write_wav, roll};
@@ -399,6 +400,84 @@ fn tuner(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: 
     assert_eq!(written != text, saved, "{written}");
 }
 
+/// A song for the bench: what is written once and plays four times, chords, drums.
+const TRACKS: &str = "bpm 112
+section verse m1..m5
+section chorus m5..m9
+track bass
+(A2:0.75 A2:0.25@0.5 C3:0.5 R:0.5 A2:0.5@0.7 G2:0.5@0.6 E2:0.75 R:0.25)x4   # the riff
+F2:1.5 R:0.5 C3:1.5 R:0.5 G2:1.5 R:0.5 D3:1@0.6 R:1 A2:7 R:1
+track chords
+([A3 C4 E4]:3@0.5 R:1 [G3 C4 E4]:3@0.4 R:1)x2 [F3 A3 C4]:4 [G3 B3 D4]:4 [A3 C4 E4]:8
+track lead
+R:16 E5:1.5 D5:0.5@0.6 C5:1 R:1 B4:2 G4:2 A4:7 R:1
+track beat kit=909
+(BD:0.5 CH:0.5@0.4 [SD CH]:0.5 OH:0.5@0.5)x16
+";
+
+/// The window with the bench open while its song plays; `pulled`: a hand holds a
+/// note of the bass two rows up. Of the drums if `drums`.
+fn notes(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f32, pulled: bool, drums: bool) {
+    let dir = std::env::temp_dir().join("patina-looking-glass");
+    std::fs::create_dir_all(&dir).expect("create the song's folder");
+    let song = dir.join("tracks.song");
+    std::fs::write(&song, TRACKS).expect("write the song");
+    let (booth, speaker) = booth::open(RATE, Default::default());
+    let page = bench::Page::open(&song.to_string_lossy(), booth, None).expect("a song that loads");
+
+    let mut engine = VoiceManager::new(RATE, 10);
+    let read = patina::song::parse_song_text(TRACKS).expect("a song");
+    let mut player = patina::song::Player::new(&mut engine, read);
+    player.cue().store(true, std::sync::atomic::Ordering::Relaxed);
+    let vm = Arc::new(Mutex::new(engine));
+    let mut ui = SynthUI::new(vm.clone());
+    ui.set_gpu_available(gpu);
+    ui.set_bench(page.expect("tracks with notes"), true);
+    // Down where the first note must be until the pointer is on it
+    let (y, found, since) = (Cell::new(80.0), Cell::new(false), Cell::new(None));
+    let hand = |n: usize| {
+        use egui::{Event, Modifiers, PointerButton::Primary};
+        let button = |pos, pressed| Event::PointerButton { pos, button: Primary, pressed, modifiers: Modifiers::NONE };
+        if drums {
+            // the fourth line of the list
+            let line = pos2(80.0, 80.0 + 3.5 * 26.0);
+            return match n {
+                10 => vec![Event::PointerMoved(line)],
+                12 | 13 => vec![button(line, n == 12)],
+                _ => vec![],
+            };
+        }
+        if !pulled {
+            return vec![];
+        }
+        if found.get() && since.get().is_none() {
+            since.set(Some(n));
+        }
+        let at = |up: usize| pos2(265.0, y.get() - up as f32);
+        match since.get().map(|since| n - since) {
+            None => {
+                y.set(y.get() + 7.0);
+                vec![Event::PointerMoved(at(0))]
+            }
+            Some(0) => vec![button(at(0), true)],
+            Some(k @ 1..=10) => vec![Event::PointerMoved(at(5 * k))],
+            Some(_) => vec![],
+        }
+    };
+    photograph(out, camera, size, scale, 130, hand, |ctx| {
+        {
+            let mut vm = vm.lock();
+            for _ in 0..(RATE / FPS) as usize {
+                player.step(&mut vm);
+                vm.render_next();
+            }
+            speaker.meet(&mut vm, &mut player);
+        }
+        ui.update(ctx);
+        found.set(ctx.output(|o| o.cursor_icon) == egui::CursorIcon::Grab);
+    });
+}
+
 /// A plugin host that remembers what the panel sets.
 struct Shelf(Mutex<Vec<f32>>);
 
@@ -541,6 +620,10 @@ fn main() {
     tuner(&dir.join("tuner@2x.png"), camera.as_mut(), live, WINDOW, 2.0, false);
     tuner(&dir.join("tuner-saved.png"), camera.as_mut(), live, WINDOW, 1.0, true);
     tuner(&dir.join("tuner-small.png"), camera.as_mut(), live, WINDOW_MIN, 1.0, false);
+    notes(&dir.join("notes@2x.png"), camera.as_mut(), live, WINDOW, 2.0, false, false);
+    notes(&dir.join("notes-pulled.png"), camera.as_mut(), live, WINDOW, 1.0, true, false);
+    notes(&dir.join("notes-drums.png"), camera.as_mut(), live, WINDOW, 1.0, false, true);
+    notes(&dir.join("notes-small.png"), camera.as_mut(), live, WINDOW_MIN, 1.0, false, false);
     plugin(&dir.join("plugin.png"), 0, 1.0, None);
     plugin(&dir.join("plugin-drums.png"), 3, 1.0, None);
     plugin(
