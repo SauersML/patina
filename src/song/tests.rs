@@ -3180,7 +3180,7 @@ fn hit_peaks(frames: &[(f32, f32)], every: f64, hits: usize) -> Vec<f32> {
         .collect()
 }
 
-/// hypha's report: a kit track's `gain` barely moved its level
+/// Reported once: a kit track's `gain` barely moved its level
 /// (G=0 -14.5 dBFS, G=0.2 -14.4, G=1 -13.1). The fader itself was
 /// linear; the strip was born at unity and glided to G over ~26 ms,
 /// and a drum's peak lives in its first millisecond, so the first hit

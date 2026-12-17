@@ -854,7 +854,7 @@ fn check_song(path: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cents, harmonic_case, harmonic_table, hypha_songs, Preset, SYMPATHETIC};
+    use super::{cents, harmonic_case, harmonic_table, harmonic_songs, Preset, SYMPATHETIC};
 
     /// A fret change on one string under the plectrum: the fretting hand
     /// leaves the old note ahead of the pick (LH_LEAD_S, as the recording's
@@ -1081,12 +1081,12 @@ mod tests {
         assert!(bad.is_empty(), "sympathetic cases changed:\n{}", bad.join("\n"));
     }
 
-    /// Hypha's two harmonic lines, with a player's damping (nylon, fingers, room off):
+    /// Two harmonic lines, with a player's damping (nylon, fingers, room off):
     /// every note is heard at the partial its touch sounds, within 20 c.
     #[test]
-    fn hyphas_harmonic_lines_sound_their_partials() {
+    fn the_harmonic_lines_sound_their_partials() {
         let mut bad = Vec::new();
-        for (line, rows) in hypha_songs().unwrap() {
+        for (line, rows) in harmonic_songs().unwrap() {
             for (tok, want, got, raw, weighted) in rows {
                 let c = cents(got, want);
                 println!("{line}: {tok}: want {want:.1} Hz, got {got:.1} Hz ({c:+.1} c)");
@@ -1095,7 +1095,7 @@ mod tests {
                 }
             }
         }
-        assert!(bad.is_empty(), "Hypha's harmonics off their partial:\n{}", bad.join("\n"));
+        assert!(bad.is_empty(), "harmonics off their partial:\n{}", bad.join("\n"));
     }
 
     /// A string tuned in cents (`tune=...+40c`) sounds that many cents
@@ -1482,7 +1482,7 @@ pub fn harmonic_table(preset: Preset, finger: bool, others_free: bool) -> Result
     Ok(out)
 }
 
-/// Hypha's two harmonic lines (mails 6e7qov75, pdxtkuwo), as written plus
+/// Two harmonic lines, as written plus
 /// the damping a player gives them (the strings the line does not play
 /// held muted, `damp=`; the G muted as the B's harmonic sounds), on a
 /// nylon guitar played with the fingers: per line, each note's (token,
@@ -1490,12 +1490,12 @@ pub fn harmonic_table(preset: Preset, finger: bool, others_free: bool) -> Result
 /// it starts. want: the partial of the mode the touch sounds.
 ///
 /// Measured with the room off (bus reverb_wet 0, no reverb_send), as the
-/// 288 single-note cases are: the test is about the instrument. Hypha's
+/// 288 single-note cases are: the test is about the instrument. The
 /// songs send 0.2 to the reverb, and the bus reverb is on by default; the
 /// room sustains the body's knock (its ~205 Hz mode, gone from the dry
 /// guitar within ~0.1 s) for its 1.5 s T60, and in a full-mix FFT that
 /// tail can stand beside, or over, a soft high harmonic.
-pub fn hypha_songs() -> Result<Vec<(String, Vec<(String, f64, f64, f64, f64)>)>, String> {
+pub fn harmonic_songs() -> Result<Vec<(String, Vec<(String, f64, f64, f64, f64)>)>, String> {
     let preset = Preset::Nylon;
     let scale = preset.neck().scale;
     let mut out = Vec::new();
@@ -1550,8 +1550,8 @@ fn check_harmonics() -> Result<String, String> {
             rival[0]
         );
     }
-    for (line, rows) in hypha_songs()? {
-        out += &format!("Hypha's song (nylon, finger, room off): {line}\n");
+    for (line, rows) in harmonic_songs()? {
+        out += &format!("Song (nylon, finger, room off): {line}\n");
         out += "  note       want Hz    got Hz   cents   margin dB raw / 60 phon\n";
         for (tok, want, got, raw, weighted) in rows {
             out += &format!("  {tok:<9} {want:>8.1} {got:>9.1} {:>+7.1}   {raw:>+6.1} / {weighted:>+6.1}\n", cents(got, want));
