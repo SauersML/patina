@@ -174,6 +174,7 @@ pub fn parse_midi(bytes: &[u8], voice: ParamValues) -> Result<Song, String> {
         clock: Default::default(),
         lead: Vec::new(),
         lead_s: 0.0,
+        runs_on: false,
     })
 }
 

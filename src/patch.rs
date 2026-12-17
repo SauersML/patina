@@ -49,13 +49,13 @@ pub const BUILT_IN: &[(&str, &str)] = built_in![
     "depthcharge" "doorchime" "dreampad" "drone" "dusty-break-kit" "ember" "farvoice" "fathom"
     "feltkeys" "floor" "ghostpads" "glass-anemone" "glassdyad" "glasshigh" "glasslead" "glasswing"
     "glintbell" "gritlow" "growler" "hard-909-kit" "hardkick" "heartbass" "heliograph" "hollowpad" "init"
-    "kaini" "kaini-b" "kick808" "lantern" "livewire" "lockstep" "loopvoice" "lowglow" "mallet" "moths"
+    "kaini" "kaini-b" "kick808" "lantern" "livewire" "lockstep" "loopvoice" "lowglow" "mallet" "midair" "moths"
     "musicbox" "mutter" "nc-bass" "nc-bed" "nc-glass" "nc-keys" "nc-lead" "nc-pluck"
     "nostalgia-lead" "peppermint" "pingkit" "pulsechord" "quartz" "rawbass" "rawkick" "ringbell"
     "riser" "rust-engine" "sea-of-dials" "skynote" "slapbass" "slowkit" "softpad" "storylead"
     "sunbass" "sunbell" "sunlead" "sunpads" "superwall" "syncscream" "tears" "tessera-bass"
     "tessera-bell" "tessera-breath" "tessera-marimba" "tessera-organ" "tessera-reed" "thunder-organ"
-    "tidal" "tidewater" "tungsten" "vellum" "velvet-fracture-voice" "warehouse" "warmcore"
+    "tidal" "tidewater" "tungsten" "undertow" "vellum" "velvet-fracture-voice" "warehouse" "warmcore"
     "warmvoice" "whistle" "wurly"
 ];
 
@@ -196,10 +196,15 @@ fn find_from(name: &str, beside: Option<&Path>, dir: &Path) -> Result<String, St
 /// Save the current sound to `dir`/user-N.patch, N = first free slot.
 /// Returns its name, user-N.
 pub fn save_user_patch(dir: &Path, p: &ParamValues) -> std::io::Result<String> {
+    save_user_text(dir, &serialize(p))
+}
+
+/// The same for a sound that is written down already.
+pub fn save_user_text(dir: &Path, text: &str) -> std::io::Result<String> {
     std::fs::create_dir_all(dir)?;
     let file = |n: &u32| dir.join(format!("user-{n}.patch"));
     let n = (1..).find(|n| !file(n).exists()).unwrap();
-    std::fs::write(file(&n), serialize(p))?;
+    std::fs::write(file(&n), text)?;
     Ok(format!("user-{n}"))
 }
 

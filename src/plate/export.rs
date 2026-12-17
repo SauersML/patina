@@ -162,7 +162,7 @@ pub fn energy(song: &Song, track: Option<&str>, fps: f64, path: &str) -> Result<
     vm.warm_up();
     let part = if alone { Part::Ahead { index, open: false } } else { Part::Whole };
     register_part(&mut vm, song, part);
-    lead_in(&mut vm, song, sr as f64);
+    lead_in(&mut vm, song, sr as f64, part);
     let total = crate::song::offline_frames(song, sr);
     let frames = (total as f64 / sr as f64 * fps).ceil() as usize;
     let mut next = 0;

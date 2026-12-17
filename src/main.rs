@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+mod finder;
+
 use patina::ferry::Ferry;
 use patina::midi_handler::MidiHandler;
 use patina::osc;
@@ -57,6 +60,13 @@ impl eframe::App for SynthApp {
                 ctx.request_repaint();
             }
         }
+        let dropped = ctx.input(|i| i.raw.dropped_files.iter().find_map(|file| file.path.clone()));
+        let song = dropped.map(|path| path.to_string_lossy().into_owned());
+        #[cfg(target_os = "macos")]
+        let song = song.or_else(finder::song);
+        if let Some(song) = song {
+            self.turn_to(song);
+        }
         self.ui.update(ctx);
         // (its picture would stand still until the song has been left)
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -74,8 +84,47 @@ impl eframe::App for SynthApp {
     }
 }
 
+impl SynthApp {
+    /// Somebody opens this song in the window that is there: it takes the place of what
+    /// was open, as if Patina had been started with it. One that is open stays as it is.
+    /// What was changed in the window and not saved is saved first.
+    fn turn_to(&mut self, path: String) {
+        let place = |path: &str| std::fs::canonicalize(path).ok();
+        if place(&path).is_some() && place(&path) == self.song.as_deref().and_then(place) {
+            return;
+        }
+        let mut kept = None;
+        let pages = if self.sound.osc.is_some() {
+            Err("With --osc another program plays here, and no song can be opened.".to_string())
+        } else if !has_extension(&path, &["song", "mid", "midi"]) {
+            Err(format!("{path} is not a song. Patina opens files that end with .song or .mid."))
+        } else {
+            let put_away = || {
+                kept = self.ui.put_away(&patina::patch::dir())?;
+                Ok(())
+            };
+            self.sound.turn_to(&Order::just(&path, false), put_away).map_err(|e| e.to_string())
+        };
+        match pages {
+            Ok((surface, tuner)) => {
+                self.ui.turn_to_a_song(surface, tuner);
+                if let Some(words) = kept {
+                    self.ui.say(words);
+                }
+                self.song = Some(path);
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                self.ui.say(e);
+            }
+        }
+    }
+}
+
 struct SynthApp {
     ui: SynthUI,
+    /// The song that is open.
+    song: Option<String>,
     /// There is no graphics card: the processor draws the window.
     by_hand: bool,
     sound: Sound,
@@ -98,6 +147,14 @@ const VOICES: usize = 20;
 /// own, and osc.rs has sixteen of those, which must be more than there are voices.
 const VOICES_WITH_OSC: usize = 10;
 
+/// A song on an engine of its own, and the page that shows it.
+struct Opened {
+    engine: VoiceManager,
+    deck: Option<Deck>,
+    surface: Option<surface::Page>,
+    tuner: Option<roll::Page>,
+}
+
 /// What the command line asks to be played.
 struct Order {
     song: Option<String>,
@@ -110,6 +167,35 @@ struct Order {
 }
 
 impl Order {
+    /// A song that is opened by its name alone shows itself: it stands still until Space
+    /// plays it, and goes on with what is saved in its file. (A MIDI file has no text to
+    /// pull at, and plays on the panel.)
+    fn just(path: &str, watch: bool) -> Self {
+        let surface = has_extension(path, &["song"]);
+        Order { song: Some(path.to_string()), patch: None, keys: None, watch: watch || surface, surface }
+    }
+
+    /// Every song comes in here, by the command line, by a double-click or dropped on the
+    /// window: the engine as `set_up` makes it, and its page, which hears it in `booth`.
+    fn open(&self, rate: f32, osc: bool, booth: Arc<Booth>) -> Result<Opened, Box<dyn std::error::Error>> {
+        let (engine, deck, read) = self.set_up(rate, osc)?;
+        // (before the audio callback has the relay)
+        let mut line = deck.as_ref().and_then(|(_, relay)| Some(relay.as_ref()?.line()));
+        let mut surface = None;
+        if self.surface {
+            if let Some((path, line)) = self.song.as_deref().zip(line.take()) {
+                surface = Some(surface::Page::open(path, Arc::clone(&booth), line)?);
+            }
+        }
+        let tuner = self.song.as_deref().zip(read).and_then(|(path, read)| {
+            roll::Page::open(path, read, booth, line).unwrap_or_else(|e| {
+                eprintln!("the tuner stays closed: {e}");
+                None
+            })
+        });
+        Ok(Opened { engine, deck, surface, tuner })
+    }
+
     /// An engine for `rate` with everything on it, and the song as it was read, for
     /// the note page. The song that plays is a copy, until an edit comes through the
     /// tray. `osc`: another program plays on the engine too.
@@ -148,7 +234,8 @@ impl Order {
             patina::watch::follow(path, seen, self.patch.as_deref(), &song, &offers, rate, VOICES)
         });
         if !self.surface {
-            song.go_round(0.0, patina::watch::GOES_ROUND_S);
+            // (with a relay more is laid out in time; without one it goes round for so long)
+            song.go_round(0.0, 3600.0);
         }
         let player = song::Player::new(&mut engine, song);
         for sound in &sounds {
@@ -167,6 +254,19 @@ impl Order {
         };
         Ok((engine, Some((player, relay)), read))
     }
+}
+
+fn has_extension(path: &str, any: &[&str]) -> bool {
+    let its = std::path::Path::new(path).extension().and_then(|e| e.to_str());
+    its.is_some_and(|its| any.iter().any(|e| its.eq_ignore_ascii_case(e)))
+}
+
+/// Does a track of this song play a recorded voice (`track lead vocal=take.wav`)?
+fn has_a_take(text: &str) -> bool {
+    text.lines().any(|line| {
+        let mut words = line.split_whitespace().take_while(|word| !word.starts_with('#'));
+        words.next() == Some("track") && words.any(|word| word.starts_with("vocal="))
+    })
 }
 
 /// A sound output and how it wants its samples.
@@ -307,6 +407,31 @@ impl Sound {
         }
         println!("The system's sound output is now {name}.");
         true
+    }
+
+    /// Another song takes the place of all that plays. `put_away` comes first, once the
+    /// song has been read. If either of them fails, nothing has changed.
+    fn turn_to(
+        &mut self,
+        order: &Order,
+        put_away: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(Option<surface::Page>, Option<roll::Page>), Box<dyn std::error::Error>> {
+        let output = Output::find();
+        let rate = output.as_ref().map_or(self.rate, Output::rate);
+        let tray: Arc<Tray> = Arc::default();
+        let (booth, speaker) = booth::open(rate, Arc::clone(&tray));
+        let Opened { engine, deck, surface, tuner } = order.open(self.rate, false, booth)?;
+        put_away()?;
+        // (the old song's stream goes first: it holds the old song)
+        self.stream = None;
+        *self.voice_manager.lock() = engine;
+        self.tray = tray;
+        self.cue = deck.as_ref().map(|(player, _)| player.cue());
+        self.song = deck.map(|deck| Arc::new(Mutex::new(deck)));
+        if let Err(e) = output.and_then(|output| self.open(output, speaker)) {
+            self.explain(e);
+        }
+        Ok((surface, tuner))
     }
 
     /// Play on after a gap, or for the first time: a song goes on where it was,
@@ -529,24 +654,10 @@ fn window(vm: Arc<Mutex<VoiceManager>>, song: bool) -> SynthUI {
 fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let output = Output::find();
     let rate = output.as_ref().map_or(48_000.0, Output::rate);
-    let (mut engine, deck, read) = order.set_up(rate, osc.is_some())?;
     // (without an output the speaker goes, and the note page is silent)
     let tray: Arc<Tray> = Arc::default();
     let (booth, speaker) = booth::open(rate, Arc::clone(&tray));
-    // (before the audio callback has the relay)
-    let line = deck.as_ref().and_then(|(_, relay)| Some(relay.as_ref()?.line()));
-    let (mut line, mut song) = (line, None);
-    if order.surface {
-        if let Some((path, line)) = order.song.as_deref().zip(line.take()) {
-            song = Some(surface::Page::open(path, Arc::clone(&booth), line)?);
-        }
-    }
-    let tuner = order.song.as_deref().zip(read).and_then(|(path, read)| {
-        roll::Page::open(path, read, booth, line).unwrap_or_else(|e| {
-            eprintln!("the tuner stays closed: {e}");
-            None
-        })
-    });
+    let Opened { mut engine, deck, surface, tuner } = order.open(rate, osc.is_some(), booth)?;
     let osc = osc.map(|address| osc::listen(address, &mut engine)).transpose()?;
 
     let voice_manager = Arc::new(Mutex::new(engine));
@@ -577,9 +688,11 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     if let Some(page) = tuner {
         ui.set_tuner(page, false);
     }
-    if let Some(page) = song {
+    if let Some(page) = surface {
         ui.set_surface(page);
     }
+    #[cfg(target_os = "macos")]
+    finder::listen();
 
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
@@ -623,8 +736,11 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
                 }
             }
             doorbell.answer(cc.egui_ctx.clone());
+            #[cfg(target_os = "macos")]
+            finder::wake(&cc.egui_ctx);
             Ok(Box::new(SynthApp {
                 ui,
+                song: order.song,
                 by_hand,
                 sound,
                 midi,
@@ -868,15 +984,15 @@ Patina: analog synth simulator
 
 USAGE:
     patina                                   open the synth (silent until played)
-    patina <song>                            open the synth and play a song file
-                                             (short for patina --play <song>)
+    patina <song>                            open a song as one picture: Space plays
+                                             it and stops it, the mouse pulls its
+                                             notes, straight into the file
+                                             (docs/playing.md)
+    patina --play <song>                     play it at once, in the synth's window
     patina --play <song> --watch             ... and go on with the new text, at the
                                              same beat, whenever the file is saved
                                              (the song's own file, not its patches
                                              and recordings)
-    patina <song> --surface                  the whole song as one picture: pull its
-                                             notes with the mouse, straight into the
-                                             file (docs/playing.md)
     patina --play <tune.mid> --patch <NAME>  play a MIDI file on a patch, aurora say
     patina --play <song> --keys <TRACK>      ... and play the sound of one of its
                                              tracks on the keyboard, or over MIDI
@@ -913,6 +1029,10 @@ USAGE:
     patina listen <song> [options]           a song in numbers and words: levels by
                                              section, what is hidden, what to change
                                              (patina listen --help)
+    patina sing <song> <take.wav> --track NAME
+                                             a hummed line, or drums done with the
+                                             mouth, as notes in the song
+                                             (patina sing --help)
     patina tune <take.wav | song> [options]  the notes a vocal take sings, and a
                                              tuned take before/after with checks
                                              (patina tune --help)
@@ -960,8 +1080,8 @@ const OPTIONS: &[(&str, &str)] = &[
 
 /// Every word of the command line has to mean something, or a slip would open
 /// an empty synth and nobody would say why. `patina x.song` becomes
-/// `patina --play x.song`.
-fn read_words(args: &mut Vec<String>) -> Result<(), String> {
+/// `patina --play x.song`, and true says that the song stood there by itself.
+fn read_words(args: &mut Vec<String>) -> Result<bool, String> {
     // (the Finder's number for the app it starts; not every macOS adds one)
     args.retain(|a| !a.starts_with("-psn_"));
     let (mut song, mut i) = (None, 1);
@@ -991,7 +1111,7 @@ fn read_words(args: &mut Vec<String>) -> Result<(), String> {
     if let Some(i) = song {
         args.insert(i, "--play".into());
     }
-    Ok(())
+    Ok(song.is_some())
 }
 
 /// The word behind `flag`, if the flag is there.
@@ -1012,6 +1132,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // (src/listen.rs)
     if args.get(1).map(String::as_str) == Some("listen") {
         return patina::listen::cli(&args[2..]).map_err(Into::into);
+    }
+    // `patina sing <song.song> <take.wav> --track NAME`: what was sung becomes
+    // notes in the song (src/sing.rs)
+    if args.get(1).map(String::as_str) == Some("sing") {
+        return patina::sing::cli::cli(&args[2..]).map_err(Into::into);
     }
     // `patina tune <take.wav | song.song> [options]`: the vocal tuner's
     // note table, before/after and checks (src/tune)
@@ -1047,7 +1172,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let options = patina::render::RenderOptions::from_args(&mut args)?;
-    read_words(&mut args)?;
+    let by_itself = read_words(&mut args)?;
 
     // `patina --params`: the automatable parameter chart, straight from
     // the single source of truth (song::PARAM_DEFS + Param::range) — the
@@ -1162,9 +1287,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let own = |text: Option<&str>| text.map(String::from);
+    let alone = by_itself && !surface && [patch, osc, keys].iter().all(Option::is_none);
+    let order = match song_path {
+        Some(path) if alone => {
+            if std::fs::read_to_string(path).is_ok_and(|text| has_a_take(&text)) {
+                println!("The notes of its recorded voice are on the Tuner: patina --play {path}");
+            }
+            Order::just(path, watch)
+        }
+        _ => Order { song: own(song_path), patch: own(patch), keys: own(keys), watch, surface },
+    };
     #[cfg(windows)]
     let unread = close_our_own_terminal();
-    let ended = run(Order { song: own(song_path), patch: own(patch), keys: own(keys), watch, surface }, osc);
+    let ended = run(order, osc);
     #[cfg(windows)]
     if let (true, Err(e)) = (unread, &ended) {
         show_in_a_box(&e.to_string());
@@ -1443,11 +1578,90 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
+    /// `patina x.song` is the song, still until Space and with its file followed.
+    #[test]
+    fn a_song_opened_by_its_name_shows_itself() {
+        use super::*;
+        for (path, watch, shows, follows) in [
+            ("a.song", false, true, true),
+            ("Some Folder/B.SONG", true, true, true),
+            ("c.mid", false, false, false),
+            ("c.mid", true, false, true),
+        ] {
+            let order = Order::just(path, watch);
+            assert_eq!((order.surface, order.watch), (shows, follows), "{path}");
+        }
+        let by_itself = |line: &str| read_words(&mut line.split(' ').map(String::from).collect());
+        assert_eq!(by_itself("patina x.song"), Ok(true));
+        assert_eq!(by_itself("patina --play x.song"), Ok(false));
+        assert_eq!(by_itself("patina"), Ok(false));
+
+        assert!(has_a_take("bpm 90\ntrack lead  gain=0.9 vocal=take.wav\n"));
+        assert!(!has_a_take("track vocal vox\nA2=AH\ntrack a # vocal=no.wav\nC4\n"));
+    }
+
+    /// A song that comes into an open window: what was heard before is gone, the song is
+    /// still, and Space would play it. One that can't be read leaves everything as it was.
+    #[test]
+    fn a_song_can_be_opened_in_a_window_that_is_open() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("patina-turns-to-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, text: &str| {
+            std::fs::write(dir.join(name), text).unwrap();
+            dir.join(name).to_string_lossy().into_owned()
+        };
+        let good = file("good.song", "bpm 120\ntrack a\nC4:4\n");
+        let bad = file("bad.song", "bpm 120\ntrack a patch=nobody-has-this\nC4:4\n");
+        let empty = Order { song: None, patch: None, keys: None, watch: false, surface: false };
+        let engine = empty.set_up(48_000.0, false).unwrap().0;
+        let mut sound = Sound {
+            voice_manager: Arc::new(Mutex::new(engine)),
+            osc: None,
+            bell: Arc::default(),
+            stream: None,
+            on: String::new(),
+            pulse: Pulse::default(),
+            rate: 48_000.0,
+            tray: Arc::default(),
+            song: None,
+            cue: None,
+            drawn: true,
+            missed: 0,
+            why: String::new(),
+        };
+        let mut ui = window(Arc::clone(&sound.voice_manager), false);
+        sound.voice_manager.lock().nobody_listens = false;
+        sound.voice_manager.lock().note_on(60, 0.8);
+        assert!(sound.turn_to(&Order::just(&bad, false), || panic!("put away for nothing")).is_err());
+        assert!(sound.turn_to(&Order::just(&good, false), || Err("the disk is full".into())).is_err());
+        assert!(sound.song.is_none() && sound.voice_manager.lock().held_note_states()[60]);
+
+        let (surface, tuner) = sound.turn_to(&Order::just(&good, false), || Ok(())).unwrap();
+        assert!(surface.is_some() && tuner.is_none() && sound.song.is_some());
+        assert!(!sound.voice_manager.lock().held_note_states()[60], "the old engine's note hangs");
+        ui.turn_to_a_song(surface, tuner);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, patina::ui::WINDOW.into())),
+            ..Default::default()
+        };
+        let drawn = egui::Context::default().run(input, |ctx| ui.update(ctx));
+        let says = |word: &str| {
+            drawn.shapes.iter().any(|s| match &s.shape {
+                egui::Shape::Text(text) => text.galley.text().contains(word),
+                _ => false,
+            })
+        };
+        assert!(says("Space") && !says("Loudness"), "the panel is still there");
+        drop(sound);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_song_alone_plays_and_a_slip_is_said() {
         let read = |line: &str| {
             let mut args: Vec<String> = line.split(' ').map(String::from).collect();
-            super::read_words(&mut args).map(|()| args.join(" "))
+            super::read_words(&mut args).map(|_| args.join(" "))
         };
         for (line, means) in [
             ("patina", "patina"),

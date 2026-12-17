@@ -30,6 +30,7 @@ app = [
     "dep:dasp_sample",
     "dep:midir",
     "dep:midly",
+    "dep:objc2",
     "dep:objc2-app-kit",
     "dep:objc2-foundation",
     "dep:wgpu",
@@ -85,11 +86,12 @@ wgpu = { version = "24", optional = true, default-features = false, features = [
 # The sockets of src/live/door.rs, which Rust offers everywhere else
 windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
 
-# The menu that winit puts up, see `without_services` in src/main.rs: the versions
-# winit has
+# The menu that winit puts up, see `without_services` in src/main.rs, and a song that
+# is opened in the Finder, see src/finder.rs: the versions winit has
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.5.2", optional = true }
 objc2-app-kit = { version = "0.2.2", optional = true, features = ["NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
-objc2-foundation = { version = "0.2.2", optional = true, features = ["NSThread"] }
+objc2-foundation = { version = "0.2.2", optional = true, features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSString", "NSThread", "NSURL"] }
 
 # examples/looking_glass.rs, which photographs the panels headlessly; eframe
 # already builds both

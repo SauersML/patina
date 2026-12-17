@@ -4,7 +4,7 @@
 
 - **Keys**: the row Z to M is the lower keyboard (its sharps on S D G H J), the row Q to ] the upper one, an octave up (sharps on 2 3 5 6 7 9 0 =). The arrow keys shift the octave. The mouse plays the keys on the screen.
 - **Drums**: `,` kick, `.` snare, `/` clap, `K` closed hat, `L` open hat, `;` rim, `'` a soft snare; Shift for an accent. Or click the pads: where you click is how hard. "Keys play" on the Drums page puts them on the piano's keys ([more](#drums-on-the-keys)).
-- **With a song** (`--play`) the window opens on the settings that `--render` starts from too, and no sound at the top is chosen. One you choose there brings its own volume and room, and the song gets those as well. A double-click on a knob takes it back to where the song starts with it.
+- **With a song that plays at once** (`--play`) the window opens on the settings that `--render` starts from too, and no sound at the top is chosen. One you choose there brings its own volume and room, and the song gets those as well. A double-click on a knob takes it back to where the song starts with it.
 - **Macros**: a sound that has [macros](synth.md#macros), like Growler, has a page "Play" for them. Beside each knob you see what it moves and how far. Drag across that picture to turn it.
 - Knobs, waveforms and the list of sounds at the top work while you play. A MIDI keyboard is found by itself, also when you plug it in later (on a Mac, the IAC driver counts as one).
 
@@ -46,23 +46,44 @@ reported there too, and the song plays on as it was.
 
 - **What you hold goes on**: keys, pedal and wheels. Exceptions are a key pressed in the last tenth of a second, which is heard twice, and one whose sound has died away. In a song that uses up all the voices, a held key that was cut off for it can sound again.
 - **Knobs in the window** stay as you have turned them, and so does a sound chosen at the top, with its macros (a text that has macros for all tracks puts its own in their place). A knob that the old or the new text sets for the whole song, its drums or its voice goes to where the new text has it.
-- **It takes a moment**: the new song is first played silently from a few seconds before, as `--range` does. A song too heavy to be played faster than time never catches up; Patina gives up after 20 seconds and says so.
+- **You hear only what you changed.** Other notes, new knob settings and new tracks come into the music as it plays: a note you left alone goes on, with its echoes. A held note that is new begins at once, a hit the next time it comes.
+- **Some changes take a moment**: words for the voice, the first `limit` or `clip`, `body` on the whole song, `fm_from=` and its like, an option you take out of a line for the whole song. There the new song is first played silently from a few seconds before, as `--range` does, and the two cross over. A song too heavy to be played faster than time never catches up; Patina gives up after 20 seconds and says so.
 - **An edit on the note page** plays its phrase alone, and is in the song once you save it or press Space there.
 - **Once the song is over**, a change is heard the next time you play it. With a line `round 8 bars` it is never over: those bars go round.
 - Only the song's own file is watched, not its patches and recordings. Not together with `--osc`.
 
 ## The whole song as one picture
 
-`patina x.song --surface` shows all of a song at once: time goes to the right, each track
+Double-click a song on a Mac, drop one on the window (on Linux only with X11), or type
+`patina x.song`: it takes the place of what was open, and a sound that you had changed and
+not saved is saved first. All of the song is there at once: time goes to the right, each track
 is a band, and its notes lie on it, the thicker the louder. It is silent until you press
 Space, which plays from where the pointer is, and stops; with Shift only the track under
 the pointer is heard. Go closer with the wheel or two fingers and pull a note: up or down
 for its pitch, sideways for its time, its right end for its length, its upper edge for how
 hard it is struck. In a rest, pull to the right for a new one. Every change goes straight
 into the file, so there is nothing to save; Cmd-Z (Ctrl-Z on Windows and Linux) takes your
-last one back, and what somebody else saves in the file appears here too.
+last one back, and what somebody else saves in the file appears here too. If that text is
+from before your last changes, in an editor that had the song open all along, the window
+says so, and Shift-Cmd-Z (Ctrl-Shift-Z) makes them again in what was saved.
 
-Tracks that are sung aren't shown yet. Not together with `--osc`.
+Tracks that are sung are heard, but not shown yet. The notes of a recorded voice are on
+[the Tuner](recordings.md#vocal-tuning), in the window that `patina --play x.song` opens;
+there the song plays at once. Not together with `--osc`.
+
+## Sing into it
+
+`patina sing x.song take.wav --track lead --at m5` hears what was sung in a recording, and
+writes it under that track as notes: in the key and on the beat of the song, as far as you
+sang roughly. Whoever sings exactly gets what they sang.
+
+- **Notes** go to the octave the track plays in, so a bass line can be hummed where your voice is.
+- **On a drum machine's track** do the drums with your mouth. If all your hits sound alike, a pen on the table for example, they are the drum that `--drum` names.
+- **It is one line of text**, `>16 E4:0.5 G4:0.5 R:1 A4:2`, that can be changed like any other.
+- **Without headphones** say `--speakers`, and what the song played is taken out of the recording.
+
+It can't be written for guitars and bowed strings yet, nor into a song that has no note at
+all. More with `patina sing --help`.
 
 ## MIDI
 

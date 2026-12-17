@@ -1487,9 +1487,13 @@ impl Param {
     /// Whatever a track's own strip keeps, behind the instrument: scoped to a
     /// track, none of these reaches what the track plays.
     pub(crate) fn is_on_the_strip(self) -> bool {
+        self.is_glitch() || self.is_strip() || self.is_strip_insert() || self.is_strip_comp_knob()
+    }
+
+    /// The glitch inserts' controls (glitch.rs): on a track's strip, or unscoped on the bus.
+    pub(crate) fn is_glitch(self) -> bool {
         use Param as P;
-        let glitch = matches!(self, P::Stutter | P::Reverse | P::TapeStop | P::StutterHalve | P::TapeStopCurve);
-        glitch || self.is_strip() || self.is_strip_insert() || self.is_strip_comp_knob()
+        matches!(self, P::Stutter | P::Reverse | P::TapeStop | P::StutterHalve | P::TapeStopCurve)
     }
 
     /// A body's controls (body.rs): on a track with `body=`, or unscoped
