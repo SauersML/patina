@@ -771,6 +771,7 @@ impl Voice {
 
     pub fn set_fm_amount(&mut self, amount: f32) {
         self.fm_amount = amount.clamp(0.0, 1.0);
+        self.oscs[0].set_unsteady(self.fm_amount > 1e-4);
     }
 
     pub fn set_sync(&mut self, on: bool) {
