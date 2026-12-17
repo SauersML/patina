@@ -274,6 +274,9 @@ impl<'a> Score<'a> {
         if mix.glide_from_any.contains(&channel) {
             out.push("glides from the last note of any track (glide_from=any)".into());
         }
+        if mix.words_wait && channel == crate::vox::VOX_CHANNEL {
+            out.push("its words wait for the end of the one before (words=wait)".into());
+        }
         out.extend(self.buses(channel).iter().map(|bus| format!("goes through the bus {bus}")));
         if mix.shapers.iter().any(|(c, _)| *c == channel) {
             out.push("its volume shaper (shape=)".into());
