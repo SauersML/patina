@@ -13,7 +13,7 @@
 // and what the song is the new `file` hears from there.
 
 use super::door::{Door, Knock};
-use super::sheet::{patiently, put_away, Sheet, BLINK};
+use super::sheet::{make_way, patiently, Sheet, BLINK};
 use super::{called, fence, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
@@ -805,7 +805,9 @@ impl Host {
             }
             Paper::Own(path) => {
                 if path.exists() {
-                    put_away(path, path)?;
+                    let song = &room.song;
+                    make_way(path, song.text(), |text| song.remembers(text))
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
                 }
                 let sheet = Sheet::new(path, room.song.text())?;
                 room.song.save();

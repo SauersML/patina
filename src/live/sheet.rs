@@ -97,6 +97,32 @@ pub(super) fn were(path: &Path) -> Vec<(u64, u64, u64, PathBuf)> {
     all
 }
 
+/// What a file is called once it has given its place. (The number is the time, or one more
+/// than the last one's.)
+fn was(path: &Path, last: u64, stood: u64, new: u64) -> (u64, PathBuf) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+    let number = now.max(last + 1);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    (number, path.with_file_name(format!(".{name}.{number}-{stood:016x}-{new:016x}.was")))
+}
+
+/// One's own file is there already, so whoever had it was killed, and may not have come to
+/// all that was saved there. It gives its place to one with this text, and `look` reads it
+/// then like any other. What had been read there is a text that the song `remembers`, or
+/// else the one that came there last. If nobody can tell, it's set aside.
+pub(super) fn make_way(path: &Path, text: &str, remembers: impl Fn(u64) -> bool) -> io::Result<()> {
+    let says = patiently(|| std::fs::read(path))?;
+    let last = were(path).pop();
+    // (killed between two steps: the new one never got there, and this is the old one)
+    if last.as_ref().is_some_and(|(.., was)| std::fs::read(was).is_ok_and(|was| was == says)) {
+        return std::fs::remove_file(path);
+    }
+    let (number, new) = last.map_or((0, 0), |(number, _, new, _)| (number, new));
+    let is = hash(&says);
+    let stood = if remembers(is) { is } else { new };
+    patiently(|| std::fs::rename(path, was(path, number, stood, hash(text.as_bytes())).1))
+}
+
 /// What a new file is called until it's whole.
 fn coming(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -104,7 +130,7 @@ fn coming(path: &Path) -> PathBuf {
 }
 
 /// A file that was left there gets a name that everybody sees: `x.before.song`.
-pub(super) fn put_away(from: &Path, path: &Path) -> Result<PathBuf, String> {
+fn put_away(from: &Path, path: &Path) -> Result<PathBuf, String> {
     let mut n = 1;
     loop {
         let to = path.with_extension(if n == 1 { "before.song".to_string() } else { format!("before-{n}.song") });
@@ -346,11 +372,10 @@ impl Sheet {
 
     /// What the file is called once it has given its place to one with this text.
     fn was(&mut self, path: &Path, new: &str) -> PathBuf {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-        self.number = now.max(self.number + 1);
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
         let [stood, new] = [&self.says, new].map(|text| hash(text.as_bytes()));
-        path.with_file_name(format!(".{name}.{}-{stood:016x}-{new:016x}.was", self.number))
+        let (number, was) = was(path, self.number, stood, new);
+        self.number = number;
+        was
     }
 
     /// The file is here now, and one with the text `new` has its place.

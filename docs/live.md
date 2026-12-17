@@ -37,6 +37,9 @@ a line for everything that happens. Every save gets one too, `yours: line 3 is i
 isn't; if none comes within a few seconds, look into the file and save it again. The [song language](songs.md) is all it has to know.
 An agent that can't keep a command open while it works asks with
 `patina join x.song --as lark --next`: that waits for the next lines and ends.
+If the program is killed, start it again under the same name. What had been saved in `x.lark.song`
+and heard by nobody comes in then. If Patina can't tell what it was meant to change, it is put
+beside the song as `x.lark.before.song`, and the command says so.
 
 Everybody needs a file of their own, and `patina join` gives them one. Two who open x.song
 itself in ordinary editors are to Patina one and the same person: whoever saves last takes out
