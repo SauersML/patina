@@ -100,6 +100,11 @@ name = "au_window"
 harness = false
 required-features = ["au"]
 
+# Starts the app itself
+[[test]]
+name = "live_processes"
+required-features = ["app"]
+
 [[example]]
 name = "looking_glass"
 required-features = ["app", "editor"]
