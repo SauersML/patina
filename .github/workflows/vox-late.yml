@@ -1,0 +1,31 @@
+name: vox late
+on:
+  push:
+    branches: ["lab/vox-late"]
+concurrency: { group: vox-late, cancel-in-progress: true }
+permissions: { contents: read }
+env: { CARGO_TERM_COLOR: never }
+defaults: { run: { shell: bash } }
+jobs:
+  late:
+    strategy: { fail-fast: false, matrix: { code: [old, new] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev python3-numpy
+      - uses: Swatinem/rust-cache@v2
+        with: { shared-key: vox-late, cache-on-failure: true }
+      - if: matrix.code == 'old'
+        run: python3 lab/old.py
+      - run: cargo build --profile fast --bin patina
+      - name: the finished sound
+        run: python3 lab/check.py target/fast/patina
+      - name: the voice's tests
+        run: cargo test --profile fast --lib vox 2>&1 | tail -40 || test ${{ matrix.code }} = old
+      - name: every test of the library
+        if: matrix.code == 'new'
+        run: cargo test --profile fast --lib 2>&1 | tail -25; exit ${PIPESTATUS[0]}
+      - name: the songs with a voice
+        env: { HASH_ONLY: "borrowed-voice.song,clear-signal.song,compound-eyes.song,drums-for-steve.song,faster-higher.song,hold-on.song,human-after-all.song,kokoro-dream.song,lead-voice.song,machine-heart.song,nevernotbecoming.song,spectral-lead.song,talk-to-me.song,talkbox-duet.song,talker-lead.song,the-carrying.song,the-next-chapter.song,throat.song,vox-humana.song", HASH_OUT: "/tmp/hashes.txt" }
+        run: cargo test --profile fast --test hash_songs -- --ignored > /tmp/log.txt 2>&1 || tail -20 /tmp/log.txt; echo HASHES; cat /tmp/hashes.txt
