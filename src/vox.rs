@@ -553,7 +553,7 @@ impl VoxSource {
             shift: 0.0,
             armed: false,
             due: usize::MAX,
-            waits: false,
+            waits: true,
             last_ph: None,
             coda_release: None,
             intonation: 0.12,
