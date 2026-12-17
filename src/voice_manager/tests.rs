@@ -1,5 +1,23 @@
 use super::*;
 
+/// What the panel shows before anybody turns a knob is the room that plays.
+#[test]
+fn the_panel_starts_with_the_room_that_plays() {
+    use crate::song::Param as P;
+    let play = |told: bool| -> Vec<(f32, f32)> {
+        let mut vm = VoiceManager::new(48000.0, 8);
+        if told {
+            for p in [P::ReverbWet, P::ReverbDecay, P::ReverbTone, P::ReverbPre, P::ReverbLowcut] {
+                p.apply(&mut vm, p.read(&ParamValues::default()).unwrap());
+            }
+        }
+        vm.note_on(60, 1.0);
+        (0..24000).map(|_| vm.render_next()).collect()
+    };
+    let first = play(true).iter().zip(play(false)).position(|(a, b)| *a != b);
+    assert_eq!(first, None, "another room from this sample on");
+}
+
 /// The voice box is left out until something speaks, and no sample shows
 /// it: at rest every one of its circuits only ever added zeros.
 #[test]

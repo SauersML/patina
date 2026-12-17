@@ -213,6 +213,11 @@ pub struct Reverb {
     open: f32,
 }
 
+/// How much of the mix goes in, and how long it rings (`t60`), until something
+/// sets `reverb_wet` and `reverb_decay`. The panel starts with both.
+pub(crate) const WET: f32 = 0.3;
+pub(crate) const DECAY: f32 = 0.55;
+
 impl Reverb {
     pub fn new(sample_rate: f32) -> Self {
         let line_len = core::array::from_fn(|i| (LINE_MS[i] * 1e-3 * sample_rate).max(8.0));
@@ -232,10 +237,10 @@ impl Reverb {
             mod_depth: MOD_DEPTH_MS * 1e-3 * sample_rate,
             out_hp_l: OnePoleLp::new(60.0, sample_rate),
             out_hp_r: OnePoleLp::new(60.0, sample_rate),
-            wet: 0.3,
+            wet: WET,
             open: 0.0,
         };
-        r.set_decay(0.55);
+        r.set_decay(DECAY);
         r
     }
 

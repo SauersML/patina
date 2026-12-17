@@ -18,7 +18,7 @@ Save this next to the app as `first.song` (plain text, without `.txt` at the end
 
 ```song
 bpm 122
-set reverb_wet=0.15      # the room; a song that doesn't say has 0.5
+set reverb_wet=0.15      # the room; a song that doesn't say has 0.3
 
 phrase riff len=0.5
 A1 A1 A2 A1 | R A1 G1 E1

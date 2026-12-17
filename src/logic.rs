@@ -76,8 +76,8 @@ fn at_rest(p: Param) -> Option<f32> {
     use Param as P;
     match p {
         P::TrackGain | P::TrackStereo | P::DistMix | P::FltMix | P::ShapeDepth => Some(1.0),
-        P::TrackPan | P::MonoBelow | P::DuckAmount | P::TrackComp | P::Dist | P::Ott => Some(0.0),
-        P::EqLow | P::EqMid | P::EqHigh => Some(0.0),
+        P::TrackPan | P::StereoFrom | P::MonoBelow | P::DuckAmount | P::TrackComp | P::Dist | P::Ott => Some(0.0),
+        P::DeEss | P::EqLow | P::EqMid | P::EqHigh => Some(0.0),
         P::TrackWow | P::TrackFlutter | P::TrackAge | P::TrackHiss => Some(0.0),
         P::XFm | P::XFilterFm | P::XRing | P::Feed => Some(0.0),
         p if is_send(p) => Some(0.0),
@@ -1122,8 +1122,8 @@ automate pad.cutoff
         let song = crate::song::parse_song_text(song).unwrap();
         let json = folder(&song, "test", None, None).unwrap().json;
         for part in [
-            r#""reverb_wet 0.5""#,
-            r#""Reverb Mix": "50%""#,
+            r#""reverb_wet 0.3""#,
+            r#""Reverb Mix": "30%""#,
             r#""leftOut": ["reverb_send 0.3", "went through the bus boards by itself"#,
             r#""stereo 0""#,
             "gain 4 at the most",
@@ -1292,9 +1292,9 @@ automate pad.cutoff
             r#""start": 420, "points": [[0, 420]"#,
             r#""name": "drums (audio)", "audio": "audio/drums.wav""#,
             r#""room": { "plugIn": { "type": "aumu", "subtype": "#,
-            r#""knobs": { "Reverb Mix": "20%", "Volume": "50%" }, "lanes": ["#,
+            r#""knobs": { "Reverb Mix": "20%", "Volume": "50%", "Reverb Decay": "0.55" }, "lanes": ["#,
             r#""knob": "Reverb Mix", "id": "reverb_wet", "unit": "%", "start": 20, "points": [[0, 20]"#,
-            r#""leftOut": ["late: no notes before the end", "mute: silent, its gain is 0", "reverb_wet 0.2, moves", "volume 0.5"]"#,
+            r#""leftOut": ["late: no notes before the end", "mute: silent, its gain is 0", "reverb_wet 0.2, moves", "volume 0.5", "reverb_decay 0.55"]"#,
         ] {
             assert!(f.json.contains(part), "{part} is not in\n{}", f.json);
         }
