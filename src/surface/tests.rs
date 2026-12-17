@@ -690,8 +690,8 @@ fn a_round_comes_round() {
         for at in [second, 4.05] {
             player.page.booth.song_is_at(at);
             player.frame(vec![]);
-            player.frame(vec![]);
         }
+        (0..25).for_each(|_| drop(player.frame(vec![])));
         let from = player.view().from;
         assert!(if goes { from < 0.2 } else { from > 5.0 }, "from {second}: {from}");
     }
@@ -718,6 +718,42 @@ fn nobody_is_where_nothing_is() {
         assert!(off < view.lane, "the name is {off} from the track");
         player.page.others = Default::default();
     }
+}
+
+/// A wheel and the next page don't jump: the view sets off softly, comes to rest softly,
+/// and is there at the same moment on a slow screen and on a fast one.
+#[test]
+fn the_view_glides() {
+    let way = |frames: usize| {
+        let mut glide = Glide { left: 1.0, speed: 0.0 };
+        (0..frames).map(|_| glide.go(0.4 / frames as f64, FOLLOWS, 1e-4)).collect::<Vec<f64>>()
+    };
+    let sum = |steps: &[f64]| steps.iter().sum::<f64>();
+    let early = sum(&way(12)[..3]);
+    for frames in [12, 24, 48] {
+        let steps = way(frames);
+        let most = steps.iter().copied().fold(0.0, f64::max);
+        assert!(steps[0] < 0.7 * most && steps[frames - 1] < 0.1 * most, "{steps:?}");
+        assert!((sum(&steps[..frames / 4]) - early).abs() < 1e-9 && (sum(&steps) - 1.0).abs() < 2e-3, "{steps:?}");
+    }
+
+    // The line that plays gets to the right edge: the page stands still until then, and
+    // turns within half a second
+    let file = File::new("glides", "bpm 120\ntrack a patch=init\n(A3:1 B3:1)x16\n");
+    let mut player = Player::playing(&file);
+    player.note(4.0, 57.0);
+    let was = player.view();
+    let right = was.beat(SCREEN.right() - 24.0);
+    for beat in [right - 0.2, right + 0.1] {
+        player.page.booth.song_is_at(beat / 2.0);
+        player.frame(vec![]);
+        assert_eq!(player.view().from, was.from);
+    }
+    let from: Vec<f64> = (0..25).map(|_| (player.frame(vec![]), player.view().from).1).collect();
+    let far = from[24] - was.from;
+    let begins = std::iter::once(was.from).chain(from.iter().copied());
+    assert!(far > 5.0 && begins.zip(&from).all(|(a, b)| (0.0..0.2 * far).contains(&(b - a))), "{from:?}");
+    assert!((player.view().x(right + 0.1) - LEFT).abs() < 1.0, "{from:?}");
 }
 
 /// A line that is longer than the round: what isn't heard is in view with it, pale. Of a
