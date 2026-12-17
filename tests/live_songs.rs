@@ -1239,7 +1239,7 @@ fn what_a_killed_program_had_not_heard_stays() {
     assert!(told > 100, "only {told} files said something new");
     assert!(whole * 20 < told, "{whole} of {told} were set aside");
     bad.sort_by_key(String::len);
-    assert!(bad.is_empty(), "{} of {told}, the shortest:\n{}", bad.len(), bad[..bad.len().min(3)].join("\n"));
+    assert!(bad.is_empty(), "{} of {told}, the shortest:\n{}", bad.len(), bad[..bad.len().min(12)].join("\n"));
 }
 
 /// It has been saved so often since that whole copies of it all would be too
