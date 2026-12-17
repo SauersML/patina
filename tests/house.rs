@@ -607,22 +607,29 @@ fn what_is_no_text_where_the_file_stood_is_set_aside_and_said() {
 }
 
 /// Whoever kept the file was killed just before a text got there that has two changes
-/// more. The next one has them already, from those who made them.
+/// more, or before it had even left its first name. The next one has them already, from
+/// those who made them.
 #[test]
 fn what_never_got_into_the_file_comes_once() {
-    let file = File::new("once", BASS);
-    let first = House::open(&file.path(), Some("ada")).unwrap();
-    let next = House::open(&file.path(), Some("lark")).unwrap();
-    change(&next, "C4:1", "# one\nC4:1");
-    change(&next, "track bass\n", "track bass\n# two\n");
-    let two = next.news(0).text;
-    change(&next, "bpm 120\n", "bpm 120\n# three\n");
-    let all = next.news(0).text;
-    wait("all three in the file", || file.text() == all);
-    leave(&file, 1, BASS, &two, &two);
-    drop(first);
-    file.has_only(&["x.song"]);
-    assert!(next.news(0).text == all && file.text() == all, "{}", file.text());
+    for has_come in [true, false] {
+        let file = File::new("once", BASS);
+        let first = House::open(&file.path(), Some("ada")).unwrap();
+        let next = House::open(&file.path(), Some("lark")).unwrap();
+        change(&next, "C4:1", "# one\nC4:1");
+        change(&next, "track bass\n", "track bass\n# two\n");
+        let two = next.news(0).text;
+        change(&next, "bpm 120\n", "bpm 120\n# three\n");
+        let all = next.news(0).text;
+        wait("all three in the file", || file.text() == all);
+        if has_come {
+            leave(&file, 1, BASS, &two, &two);
+        } else {
+            begin(&file, &two, &two);
+        }
+        drop(first);
+        file.has_only(&["x.song"]);
+        assert!(next.news(0).text == all && file.text() == all, "{}", file.text());
+    }
 }
 
 /// The same if nobody else had the song: only that file still has the changes.
