@@ -920,3 +920,132 @@ fn what_one_points_at_stays_under_the_pointer() {
         assert_eq!(player.view().top, whole.top);
     }
 }
+
+/// Somebody sings C, D and E onto this track, from the song's third second on.
+fn three_notes(player: &mut Player, track: &str) {
+    use crate::sing::ear::{Ear, Played};
+    const RATE: u32 = 24000;
+    let mut phase = 0.0f64;
+    // (the take begins half a second before)
+    let sample = |i: usize| {
+        let t = i as f64 / RATE as f64 - 0.5;
+        let key = [60.0, 62.0, 64.0].get((t / 0.5) as usize).copied().filter(|_| t >= 0.0 && t % 0.5 < 0.45);
+        let Some(key) = key else { return 0.0 };
+        phase += pyin_hz(key) / RATE as f64;
+        (1..6).map(|h| (std::f64::consts::TAU * h as f64 * phase).sin() / h as f64).sum::<f64>() as f32 * 0.2
+    };
+    let x: Vec<f32> = (0..(2.3 * RATE as f64) as usize).map(sample).collect();
+    let began = Instant::now();
+    player.page.is_sung(Ear::has_heard(x, RATE, began, 0.5), track);
+    player.page.booth.song_is_at(4.8);
+    player.frame(vec![]);
+    assert!(player.page.is_sung_to() && player.find("let Tab go").is_some());
+
+    let mut played = Played::new(24000.0);
+    played.block(began, Some(2.0));
+    (0..4 * RATE).for_each(|_| played.push((0.0, 0.0)));
+    player.page.booth.has_played(played);
+    // (tapped, it goes on until the next Tab)
+    player.press(Modifiers::NONE, Key::Tab);
+    assert!(player.page.is_sung_to());
+    player.press(Modifiers::NONE, Key::Tab);
+    player.page.is_written();
+    player.look();
+    assert_eq!(player.page.said.as_ref().map(|said| said.text.as_str()), None);
+}
+
+/// What somebody sings stands there: one line, one text for the song that plays, and one
+/// step takes it back.
+#[test]
+fn what_is_sung_stands_in_the_song() {
+    let file = File::new("sung", SONG);
+    let mut player = Player::playing(file.page());
+    three_notes(&mut player, "keys");
+    let text = SONG.replace("A4:1 R:1\n", "A4:1 R:1\n>6 C4:1 D4:1 E4:1\n");
+    assert_eq!(file.text(), text);
+    assert_eq!(player.line().said(), Some((text, None)));
+    assert_eq!(player.page.glow.values().filter(|glow| glow.yours).count(), 3);
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file.text(), SONG);
+}
+
+/// Somebody else saves the song while a line is being sung: both are in it, and only the
+/// line is taken back.
+#[test]
+fn a_save_while_somebody_sings_is_kept() {
+    let file = File::new("sung-saved", SONG);
+    let mut player = Player::playing(file.page());
+    let theirs = SONG.replace("SD:0.5", "SD:0.25 SD:0.25");
+    // (the window doesn't look at its file before the line is there)
+    player.page.looked = Instant::now() + Duration::from_secs(60);
+    file.write(&theirs);
+    three_notes(&mut player, "keys");
+    assert_eq!(file.text(), theirs.replace("A4:1 R:1\n", "A4:1 R:1\n>6 C4:1 D4:1 E4:1\n"));
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file.text(), theirs);
+}
+
+/// As long as the microphone is open there is a light, also before the song is heard and
+/// where one doesn't see the track; and Escape shuts it, with nothing written.
+#[test]
+fn nobody_is_listened_to_unseen() {
+    use crate::sing::ear::Ear;
+    let file = File::new("sung-light", SONG);
+    let mut player = Player::new(file.page());
+    player.page.is_sung(Ear::has_heard(vec![0.0; 100], 24000, Instant::now(), 0.0), "keys");
+    let inside = |at: Option<Pos2>| at.is_some_and(|at| SCREEN.contains(at));
+    assert!(player.page.now().is_none() && inside(player.find("let Tab go")));
+    player.note(18.0, 69.0);
+    player.page.top -= 2000.0;
+    assert!(inside(player.find("let Tab go")));
+    // (a tap, and it says how it ends)
+    player.press(Modifiers::NONE, Key::Tab);
+    assert!(inside(player.find("Tab when you are done")));
+    player.press(Modifiers::NONE, Key::Escape);
+    assert!(!player.page.is_sung_to() && player.find("Tab when").is_none());
+    assert_eq!(file.text(), SONG);
+    // and the keyboard is still the surface's own
+    player.press(Modifiers::NONE, Key::Space);
+    assert!(player.line().said().is_some());
+}
+
+/// A microphone may take its time to open, or not open at all: there is a light at once,
+/// and a sentence when nothing came of it.
+#[test]
+fn a_microphone_may_take_its_time() {
+    use crate::sing::ear::{Ear, Played};
+    let file = File::new("sung-slow", SONG);
+    let mut player = Player::new(file.page());
+    let said = |player: &Player| player.page.said.as_ref().map(|said| said.text.clone()).unwrap_or_default();
+    player.page.is_sung(Ear::is_opening(), "keys");
+    assert!(player.find("The microphone opens").is_some());
+    // (they let go before it was open)
+    let mut played = Played::new(24000.0);
+    played.block(Instant::now(), Some(2.0));
+    played.push((0.0, 0.0));
+    player.page.booth.has_played(played);
+    player.press(Modifiers::NONE, Key::Tab);
+    player.press(Modifiers::NONE, Key::Tab);
+    player.page.is_written();
+    assert!(!player.page.is_sung_to() && said(&player).contains("wasn't open yet"), "{}", said(&player));
+
+    player.page.is_sung(Ear::cannot("there is no microphone"), "keys");
+    player.look();
+    assert!(!player.page.is_sung_to() && said(&player).contains("no microphone"), "{}", said(&player));
+    assert_eq!(file.text(), SONG);
+}
+
+/// A new track has nothing on it yet, and its first notes can be sung.
+#[test]
+fn an_empty_track_can_be_sung_into() {
+    let text = format!("{SONG}track new patch=init\n");
+    let file = File::new("sung-new", &text);
+    let mut player = Player::playing(file.page());
+    assert!(player.find("new").is_some());
+    three_notes(&mut player, "new");
+    assert_eq!(file.text(), format!("{text}>6 C4:1 D4:1 E4:1\n"));
+}
+
+fn pyin_hz(key: f64) -> f64 {
+    crate::tune::pyin::hz_of(100.0 * key)
+}
