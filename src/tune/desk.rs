@@ -18,6 +18,9 @@ use crate::live::hash;
 use crate::song::strip_comment;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+pub(crate) mod places;
 
 /// One thing done by hand. Notes count from 0 here, as in `Analysis`.
 #[derive(Clone, Debug)]
@@ -721,17 +724,13 @@ impl Left {
 
     /// Put these there, under the first name that nobody has.
     fn put(song: &Path, says: String) -> Result<Left, String> {
-        let mut n = 1;
-        loop {
+        let name = |n: u32| {
             let mut name = song.as_os_str().to_owned();
             name.push(if n == 1 { ".unsaved".to_string() } else { format!(".unsaved-{n}") });
-            let path = PathBuf::from(name);
-            match fill(&path, says.as_bytes()) {
-                Ok(()) => return Ok(Left { path, says }),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
-                Err(e) => return Err(format!("{}: {}", path.display(), e)),
-            }
-        }
+            PathBuf::from(name)
+        };
+        let path = first_free(name, |path| fill(path, says.as_bytes()));
+        Ok(Left { path: path.map_err(|e| format!("{}: {e}", name(1).display()))?, says })
     }
 
     /// Were they made in this song, as it is?
@@ -770,43 +769,125 @@ pub(crate) fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{}: {}", path.display(), e))
 }
 
-/// Write beside the song, then put it in the song's place, if that still says `was`.
-/// False: somebody else has just saved there, and nothing was written.
+/// Write beside the song, then let the two change places, if the song still says `was`.
+/// False: somebody else has just saved there, and theirs is what it says.
 pub(crate) fn write(path: &Path, was: &str, text: &str) -> Result<bool, String> {
-    let replace = || -> std::io::Result<bool> {
+    /// Two windows of this program may be saving at once, so no two saves share a file.
+    static NUMBER: AtomicU32 = AtomicU32::new(1);
+    let number = NUMBER.fetch_add(1, Relaxed);
+    let replace = || -> std::io::Result<Result<bool, PathBuf>> {
         // (a link stays a link: what it points to is replaced)
         let path = std::fs::canonicalize(path)?;
-        let mut name = std::ffi::OsString::from(".");
-        name.push(path.file_name().unwrap_or_default());
-        name.push(format!(".{}.tmp", std::process::id()));
-        let new = path.with_file_name(name);
-        // (what a program with our number has left there when it was killed)
-        let _ = std::fs::remove_file(&new);
-        fill(&new, text.as_bytes())?;
-        let put = || -> std::io::Result<bool> {
-            std::fs::set_permissions(&new, std::fs::metadata(&path)?.permissions())?;
-            // (last of all, for a slow disk takes its time over the new one)
-            let is_so = std::fs::read(&path)? == was.as_bytes();
-            if is_so {
-                std::fs::rename(&new, &path)?;
-            }
-            Ok(is_so)
+        let named = |end: &str| {
+            let mut name = std::ffi::OsString::from(".");
+            name.push(path.file_name().unwrap_or_default());
+            name.push(format!(".{}-{number}.{end}", std::process::id()));
+            path.with_file_name(name)
         };
-        let done = put();
-        if !matches!(done, Ok(true)) {
-            let _ = std::fs::remove_file(&new);
+        let (new, old) = (named("tmp"), named("old"));
+        // (what a program with our number has left there when it was killed)
+        for left in [&new, &old] {
+            put_away(left, &path, [was, text])?;
         }
-        done
+        fill(&new, text.as_bytes())?;
+        let done = change_places(&new, &path, &old, was);
+        match put_away(&new, &path, [was, text])? {
+            Some(beside) => Ok(Err(beside)),
+            None => done.map(Ok),
+        }
     };
-    replace().map_err(|e| format!("{}: {}", path.display(), e))
+    let name = path.display();
+    replace().map_err(|e| format!("{name}: {e}"))?.map_err(|beside| {
+        format!("{name} was saved twice in the same moment. The song has one of the two, and the other is in {}", beside.display())
+    })
+}
+
+/// What has the new file's name now goes if it says one of these. If not, somebody has saved it
+/// and it has no other place, so it gets a name that everybody sees.
+fn put_away(left: &Path, song: &Path, known: [&str; 2]) -> std::io::Result<Option<PathBuf>> {
+    let Ok(text) = std::fs::read(left) else { return Ok(None) };
+    if known.iter().any(|known| known.as_bytes() == text) {
+        let _ = std::fs::remove_file(left);
+        return Ok(None);
+    }
+    let name = |n: u32| song.with_extension(if n == 1 { "before.song".to_string() } else { format!("before-{n}.song") });
+    let stays = |e: std::io::Error| std::io::Error::new(e.kind(), format!("{e}. A save of somebody else's is in {}", left.display()));
+    first_free(name, |to| places::place(left, to)).map(Some).map_err(stays)
+}
+
+/// The new file comes to the song's place, and what stood there has the new one's name
+/// then. If that isn't what had been read there, it goes back: somebody was faster. (An
+/// editor that has only opened it goes on writing in the song's file so.)
+/// `old` is a name that is free, for a disk that needs one more.
+fn change_places(new: &Path, path: &Path, old: &Path, was: &str) -> std::io::Result<bool> {
+    let is_read = |file: &Path| std::fs::read(file).map(|there| there == was.as_bytes());
+    let may = std::fs::metadata(path)?.permissions();
+    // (a new file may come there all the same: that is up to the folder)
+    if may.readonly() {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the song is read-only, so it stays as it is"));
+    }
+    std::fs::set_permissions(new, may)?;
+    // (last of all, for a slow disk takes its time over the new one)
+    if !is_read(path)? {
+        return Ok(false);
+    }
+    #[cfg(test)]
+    tests::meanwhile();
+    match places::exchange(new, path, old) {
+        // (a stick, where a file has one name only: a save in the same instant as ours is lost)
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return std::fs::rename(new, path).map(|()| true),
+        done => done?,
+    }
+    if is_read(new).unwrap_or(false) {
+        return Ok(true);
+    }
+    #[cfg(test)]
+    tests::meanwhile();
+    places::exchange(new, path, old).map(|()| false)
+}
+
+/// Put something there under the first of these names that nobody has.
+fn first_free(name: impl Fn(u32) -> PathBuf, put: impl Fn(&Path) -> std::io::Result<()>) -> std::io::Result<PathBuf> {
+    let mut n = 1;
+    loop {
+        let path = name(n);
+        match put(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::{pyin, PitchSet};
     use super::*;
+    use std::cell::{Cell, RefCell};
 
     const REST: f64 = f64::NAN;
+
+    thread_local! {
+        /// What somebody does in the instants in which `write` isn't looking, one after the other.
+        static MEANWHILE: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+        /// Or two files can't change places on this disk, as on Windows.
+        static CAN_SWAP: Cell<bool> = const { Cell::new(true) };
+    }
+
+    pub(super) fn can_swap(yes: bool) {
+        CAN_SWAP.set(yes);
+    }
+
+    pub(super) fn swap_or_not(new: &Path, path: &Path, how: u32) -> std::io::Result<()> {
+        if CAN_SWAP.get() { places::rename(new, path, how) } else { Err(std::io::ErrorKind::Unsupported.into()) }
+    }
+
+    pub(super) fn meanwhile() {
+        let next = MEANWHILE.with_borrow_mut(|all| (!all.is_empty()).then(|| all.remove(0)));
+        if let Some(next) = next {
+            next();
+        }
+    }
 
     /// Three notes: A4 and B4 slurred, a rest, C5. A second each.
     fn take() -> Analysis {
@@ -1277,6 +1358,111 @@ mod tests {
         asks(desk.text(), &mut an);
         assert_eq!(an.notes.len(), 3, "{:?}", an.notes);
         assert_eq!(an.notes[2].start, start);
+    }
+
+    /// Like most editors: the new text is a file of its own first, and takes the song's name.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn save_as_an_editor(path: &Path, text: &str) {
+        let new = path.with_extension("swp");
+        std::fs::write(&new, text).unwrap();
+        std::fs::rename(new, path).unwrap();
+    }
+
+    /// An editor saves after our last look at the file and before ours has come there.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_save_in_the_very_same_moment_is_not_written_over() {
+        let theirs = SONG.replace("120", "90");
+        for (is_open, swaps) in [(false, true), (true, true), (false, false), (true, false)] {
+            can_swap(swaps);
+            let file = File::new("moment", SONG);
+            let mut desk = Desk::open(&file.path()).unwrap();
+            assert!(desk.change("lead", &take(), &Change::Set(0, &["pitch=G4"])).unwrap());
+            let mine = desk.text().to_string();
+            let open = std::rc::Rc::new(RefCell::new(None));
+            let (path, text, opened) = (file.path(), theirs.clone(), open.clone());
+            MEANWHILE.with_borrow_mut(|all| {
+                all.push(Box::new(move || match is_open {
+                    false => save_as_an_editor(&path, &text),
+                    // (others empty the song's own file, and write in it an instant later)
+                    true => *opened.borrow_mut() = Some(std::fs::File::create(path).unwrap()),
+                }))
+            });
+            let saved = desk.save();
+            if let Some(mut song) = open.take() {
+                song.write_all(theirs.as_bytes()).unwrap();
+            }
+            assert_eq!(file.text(), theirs, "their save is gone, and here one hears {saved:?}");
+            assert_eq!(saved, Ok(Saved::Changed));
+            assert!(desk.unsaved() && desk.text() == mine);
+            assert_eq!(std::fs::read_dir(&file.0).unwrap().count(), 1, "a file was left behind");
+            // and then both are in it
+            desk.save_into_theirs().unwrap();
+            assert_eq!(file.text(), mine.replace("120", "90"));
+        }
+    }
+
+    /// Another window of this program saves in that moment, and has a new file of its own for it.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn two_windows_that_save_at_once_share_no_file() {
+        let file = File::new("share", SONG);
+        let [one, two] = ["90", "80"].map(|bpm| SONG.replace("120", bpm));
+        let (path, text) = (file.path(), two.clone());
+        MEANWHILE.with_borrow_mut(|all| all.push(Box::new(move || assert_eq!(write(&path, SONG, &text), Ok(true)))));
+        assert_eq!(write(&file.path(), SONG, &one), Ok(false));
+        assert_eq!(file.text(), two);
+        assert_eq!(std::fs::read_dir(&file.0).unwrap().count(), 1, "a file was left behind");
+    }
+
+    /// They save once more while their first save is on its way back into its place.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn of_two_saves_in_the_very_same_moment_both_are_kept() {
+        [true, false].into_iter().for_each(both_are_kept);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn both_are_kept(swaps: bool) {
+        can_swap(swaps);
+        let file = File::new("moments", SONG);
+        let mut desk = Desk::open(&file.path()).unwrap();
+        assert!(desk.change("lead", &take(), &Change::Set(0, &["pitch=G4"])).unwrap());
+        let saves = ["90", "80"].map(|bpm| SONG.replace("120", bpm));
+        for text in saves.clone() {
+            let path = file.path();
+            MEANWHILE.with_borrow_mut(|all| all.push(Box::new(move || save_as_an_editor(&path, &text))));
+        }
+        let said = desk.save();
+        let mut there: Vec<PathBuf> = std::fs::read_dir(&file.0).unwrap().map(|file| file.unwrap().path()).collect();
+        there.sort();
+        let mut texts: Vec<String> = there.iter().map(|file| std::fs::read_to_string(file).unwrap()).collect();
+        texts.sort();
+        assert_eq!(texts, [saves[1].clone(), saves[0].clone()], "one of their saves is gone: {there:?}");
+        assert!(said.is_err_and(|said| said.contains("desk.before.song")), "nobody hears where the other one is");
+        assert!(desk.unsaved());
+    }
+
+    /// Somebody has marked the song as not to be changed. The edits wait beside it then.
+    #[test]
+    fn a_song_that_is_read_only_stays_as_it_is() {
+        let file = File::new("locked", SONG);
+        let mut desk = Desk::open(&file.path()).unwrap();
+        assert!(desk.change("lead", &take(), &Change::Set(0, &["pitch=G4"])).unwrap());
+        let may = std::fs::metadata(file.path()).unwrap().permissions();
+        let mut locked = may.clone();
+        locked.set_readonly(true);
+        std::fs::set_permissions(file.path(), locked).unwrap();
+        let said = desk.save();
+        assert_eq!(file.text(), SONG, "it was changed all the same: {said:?}");
+        assert!(said.is_err_and(|said| said.contains("read-only")));
+        assert_eq!(std::fs::read_dir(&file.0).unwrap().count(), 1, "a file was left behind");
+        desk.leave().unwrap();
+        assert!(Desk::open(&file.path()).unwrap().found(), "the edits are gone");
+        // and once it may be changed again they come into it
+        std::fs::set_permissions(file.path(), may).unwrap();
+        assert_eq!(desk.save(), Ok(Saved::Yes));
+        assert!(file.text().contains("pitch=G4"));
     }
 
     /// Two windows have the song open and close one after the other, as they do when

@@ -19,13 +19,14 @@ fn an_edit_is_kept_until_it_is_taken_back() {
     player.drag(at, down);
     let text = SONG.replace("A4:1", "G4:1");
     assert_eq!(file.text(), text);
-    // (a folder where the new text would be written first)
-    let taken = file.path().with_file_name(format!(".a.song.{}.tmp", std::process::id()));
-    std::fs::create_dir(&taken).unwrap();
+    let may = std::fs::metadata(file.path()).unwrap().permissions();
+    let mut locked = may.clone();
+    locked.set_readonly(true);
+    std::fs::set_permissions(file.path(), locked).unwrap();
     player.press(Modifiers::COMMAND, Key::Z);
     assert_eq!(file.text(), text);
     assert!(player.page.said.is_some(), "it doesn't say that nothing was written");
-    std::fs::remove_dir(&taken).unwrap();
+    std::fs::set_permissions(file.path(), may).unwrap();
     player.press(Modifiers::COMMAND, Key::Z);
     assert_eq!(file.text(), SONG);
     player.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);

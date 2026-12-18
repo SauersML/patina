@@ -1575,15 +1575,17 @@ pub(crate) mod tests {
             assert_eq!(song.text(), player.page.desk.text());
             assert_eq!(says(&mut player), [false, false, true], "{:?}", player.texts());
 
-            // the next edit is not saved yet, and a folder stands where the
-            // new file is written before it takes the song's place
+            // the next edit is not saved yet, and somebody has made the song read-only
             up_a_row(&mut player);
             assert_eq!(says(&mut player), [true, true, false]);
             let before = song.text();
-            let in_the_way = song.0.join(format!(".a.song.{}.tmp", std::process::id()));
-            std::fs::create_dir(&in_the_way).unwrap();
+            let path = song.0.join("a.song");
+            let may = std::fs::metadata(&path).unwrap().permissions();
+            let mut locked = may.clone();
+            locked.set_readonly(true);
+            std::fs::set_permissions(&path, locked).unwrap();
             save(&mut player);
-            std::fs::remove_dir(&in_the_way).unwrap();
+            std::fs::set_permissions(&path, may).unwrap();
             assert_eq!(song.text(), before);
             assert_eq!(says(&mut player), [true, true, false]);
             let why = player.texts().iter().any(|t| t.0.contains("a.song: "));
