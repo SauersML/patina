@@ -1232,6 +1232,18 @@ fn scribble(song: &mut Song, mark: usize, at: usize) -> [String; 2] {
 /// by one, a new track would come in without its notes if there are the same ones above it.
 #[test]
 fn what_a_killed_program_had_not_heard_stays() {
+    newt_is_killed(false);
+}
+
+/// The same if Newt's program is killed before it has written the song down once more. So the
+/// file is older than what Newt has saved last, and the others have heard that. Or it says one
+/// more that Newt has saved since, from that older text. All that stays.
+#[test]
+fn what_was_heard_before_a_kill_and_not_written_down_stays() {
+    newt_is_killed(true);
+}
+
+fn newt_is_killed(is_older: bool) {
     let (mut told, mut whole, mut bad) = (0, 0, Vec::new());
     for n in 0..300 {
         let names = ["file.1", "newt.1", "wren.1", "lark.1"];
@@ -1244,7 +1256,7 @@ fn what_a_killed_program_had_not_heard_stays() {
             mark += 1;
             scribble(&mut room.songs[who], mark, at)
         };
-        let mut newts = Vec::new();
+        let (mut newts, mut was) = (Vec::new(), Vec::new());
         for _ in 0..8 + n % 30 {
             let who = room.below(4);
             let wrote = write(&mut room, who);
@@ -1255,6 +1267,15 @@ fn what_a_killed_program_had_not_heard_stays() {
                 let (w, from, most) = (room.below(wires), room.below(2), 1 + room.below(3));
                 room.carry(w, from, most);
             }
+            room.songs[1].save();
+            was.push(room.songs[1].text().to_string());
+        }
+        let mut older = is_older.then(|| was.swap_remove(was.len() - 1 - room.below(4)));
+        if let Some(file) = older.as_mut().filter(|_| n % 5 < 2) {
+            let stood = hash(file.as_bytes());
+            file.push_str("# saved\n");
+            room.songs[1].outside_before(file, stood).unwrap().unwrap();
+            newts.push([String::new(), "# saved\n".to_string()]);
         }
         // All that Newt has done is heard, or not, and then the program is gone
         for w in (0..wires).filter(|w| room.wires[*w].ends.contains(&1)).collect::<Vec<_>>() {
@@ -1264,7 +1285,7 @@ fn what_a_killed_program_had_not_heard_stays() {
             }
             room.cut(w);
         }
-        let mut file = room.songs[1].text().to_string();
+        let mut file = older.unwrap_or_else(|| room.songs[1].text().to_string());
         room.songs[1] = Song::join("newt.2");
         for _ in 0..n % 4 {
             write(&mut room, 2);

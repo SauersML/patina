@@ -585,7 +585,7 @@ impl Song {
             },
         };
         if left {
-            past = Unheard::by(self, called(&self.me)).less(past, file);
+            past = Unheard::by(self, called(&self.me), true).less(past, file);
         }
         let mut made = Ok(None);
         let (mut knew, text) = past.closest(file).unzip();
@@ -698,7 +698,7 @@ impl Song {
         if !self.lately().any(|version| called(self.who(version - 1)) == name) {
             return None;
         }
-        let unheard = Unheard::by(self, name);
+        let unheard = Unheard::by(self, name, false);
         let past = unheard.surely(unheard.less(self.all_of_it(), file), file);
         if !unheard.is_sure(&past, file) {
             return None;

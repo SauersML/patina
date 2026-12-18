@@ -7,6 +7,11 @@
 // they stay, and what was to come instead is set aside: better that than the other way.) But
 // they had read what they have changed themselves, and all that this rests on.
 //
+// If it's in their file, that is. A program hears its owner's save, tells the others, and only
+// then writes the song down again. If it's killed in between, the file is older than that save,
+// or it was saved once more from an older text. So their own last edits aren't sure either, and
+// if the file is closer without one of them, nobody has taken it out.
+//
 // Two may change the same place and choose some of the same words for it. So words alone don't
 // tell that somebody had read the other's, unless all of those are still there (`surely`).
 //
@@ -23,6 +28,8 @@ use std::collections::{HashMap, HashSet};
 const FAR: usize = 4 * LATELY;
 /// Whether they had heard of what is older is seen from one of so many.
 const OLDER: usize = 8;
+/// So many of their own last edits may not be in the file that they left.
+const OWN: usize = 8;
 /// An old file is compared with so many versions of the song, and then with all around the
 /// closest.
 const LOOKS: usize = 256;
@@ -37,6 +44,8 @@ pub(super) struct Unheard<'a> {
     base: (usize, Page),
     /// The edits of whoever is called this only go if the text is closer without them.
     stays: Option<&'a str>,
+    /// Whoever is called this may have saved something without what they had saved before it.
+    apart: Option<&'a str>,
 }
 
 fn knows((version, also): &Knew, edit: usize) -> bool {
@@ -44,36 +53,57 @@ fn knows((version, also): &Knew, edit: usize) -> bool {
 }
 
 /// Whoever has heard of this edit had heard of these: what its maker did before it, and what
-/// it changes or stands beside.
-fn needs(song: &Song, i: usize) -> Vec<usize> {
+/// it changes or stands beside. (Not the first of these if its maker's are `apart`.)
+fn needs(song: &Song, i: usize, apart: Option<&str>) -> Vec<usize> {
     let edit = &song.edits[i];
     let before = song.makers[&edit.who][..edit.n - 1].last().copied();
+    let before = before.filter(|_| apart != Some(called(&edit.who)));
     before.into_iter().chain(edit.rests_on()).collect()
 }
 
+/// Is the file closer to the first of these than to the other? Not if it's as close to both.
+fn is_closer(file: &str, (knew, text): (&Knew, &str), (other, instead): (&Knew, &str)) -> bool {
+    // (of two that are as close it takes the last)
+    let mut both = Past::default();
+    both.add(knew.clone(), text);
+    both.add(other.clone(), instead);
+    both.closest(file).is_some_and(|(closest, _)| closest == *knew)
+}
+
 impl<'a> Unheard<'a> {
-    /// By somebody called this. There is a song.
-    pub fn by(song: &'a Song, name: &str) -> Self {
+    /// By somebody called this. All that they have changed themselves was in their file, or
+    /// perhaps not the last of it. There is a song.
+    pub fn by(song: &'a Song, name: &'a str, had_all: bool) -> Self {
         let edits = &song.edits;
+        let apart = (!had_all).then_some(name);
+        let is_own = |i: usize| called(&edits[i].who) == name;
+        // (what I have made of another file of theirs may be newer than this one)
+        let was_theirs = |i: &usize| is_own(*i) && edits[*i].who != song.me;
+        let mut unsure = vec![false; edits.len()];
+        let last = (0..edits.len()).rev().filter(was_theirs).take(if had_all { 0 } else { OWN });
+        last.for_each(|i| unsure[i] = true);
         let mut read = vec![false; edits.len()];
-        for (i, edit) in edits.iter().enumerate().rev() {
-            // (what I have made of another file of theirs may be newer than this one)
-            read[i] |= called(&edit.who) == name && edit.who != song.me;
+        for i in (0..edits.len()).rev() {
+            read[i] |= was_theirs(&i) && !unsure[i];
             if read[i] {
-                needs(song, i).into_iter().for_each(|before| read[before] = true);
+                needs(song, i, apart).into_iter().for_each(|before| read[before] = true);
             }
         }
-        let is_known = |i: usize| read[i] || called(&edits[i].who) == name;
-        Self::new(song, |i| !is_known(i), None)
+        Self::new(song, |i| !read[i] && (unsure[i] || !is_own(i)), apart, apart)
     }
 
     /// By whoever wrote the song's file, if that knew no more than these. (What was saved in
     /// this file itself is there for sure, if it's the same one.)
     fn in_the_file(song: &'a Song, (version, also): &Knew) -> Self {
-        Self::new(song, |i| i < *version || also.binary_search(&i).is_ok(), Some(called(&song.me)))
+        Self::new(song, |i| i < *version || also.binary_search(&i).is_ok(), Some(called(&song.me)), None)
     }
 
-    fn new(song: &'a Song, is_unsure: impl Fn(usize) -> bool, stays: Option<&'a str>) -> Self {
+    fn new(
+        song: &'a Song,
+        is_unsure: impl Fn(usize) -> bool,
+        stays: Option<&'a str>,
+        apart: Option<&'a str>,
+    ) -> Self {
         let edits = &song.edits;
         // (what was only asked does nothing in the song, so nobody can miss it)
         let is_open = |i: usize| i > 0 && is_unsure(i) && !edits[i].asks;
@@ -84,7 +114,7 @@ impl<'a> Unheard<'a> {
         song.order[done..first].iter().for_each(|i| page.apply(*i, edits));
         let mut early = vec![false; edits.len()];
         song.order[..first].iter().for_each(|i| early[*i] = true);
-        Self { song, open, early, base: (first, page), stays }
+        Self { song, open, early, base: (first, page), stays, apart }
     }
 
     fn page(&self, knew: &Knew) -> Page {
@@ -102,7 +132,7 @@ impl<'a> Unheard<'a> {
         let mut gone = vec![false; self.song.edits.len()];
         these.iter().for_each(|i| gone[*i] = true);
         for i in version..gone.len() {
-            gone[i] |= needs(self.song, i).iter().any(|before| gone[*before]);
+            gone[i] |= needs(self.song, i, self.apart).iter().any(|before| gone[*before]);
         }
         let stays = |i: &usize| knows(knew, *i) && !gone[*i] && !self.song.edits[*i].asks;
         (version, (version..gone.len()).filter(stays).collect())
@@ -115,7 +145,7 @@ impl<'a> Unheard<'a> {
         while let Some(i) = more.pop() {
             if !there[i] {
                 there[i] = true;
-                more.extend(needs(self.song, i));
+                more.extend(needs(self.song, i, self.apart));
             }
         }
         let is_there = |i: &usize| there[*i] && !self.song.edits[*i].asks;
@@ -133,12 +163,9 @@ impl<'a> Unheard<'a> {
                 continue;
             }
             let next = self.with(&more, &[i]);
-            let mut both = Past::default();
-            both.add(next.clone(), &self.says(&next));
-            // (of two that are as close it takes the last)
-            both.add(more.clone(), &text);
-            if let Some(closer) = both.closest(file).filter(|(closest, _)| *closest == next) {
-                (more, text) = closer;
+            let with = self.says(&next);
+            if is_closer(file, (&next, &with), (&more, &text)) {
+                (more, text) = (next, with);
             }
         }
         (more, text)
@@ -173,8 +200,9 @@ impl<'a> Unheard<'a> {
     }
 
     /// The same texts. But if the closest has something they may not have heard of, and the file
-    /// says that otherwise, only whole lines can tell that it was read. If they don't, this is
-    /// only the text without it. (What is added beside it leaves it as it is.)
+    /// says that otherwise, only whole lines can tell that it was read, or something of their own
+    /// that rests on it. If they don't, this is only the text without it. (What is added beside
+    /// it leaves it as it is.)
     pub fn surely(&self, mut past: Past, file: &str) -> Past {
         // (how many of its lines the file hasn't got, and how many the file has beyond it)
         let beyond = |text: &str| (lines_beyond(text, file).len(), lines_beyond(file, text).len());
@@ -189,12 +217,28 @@ impl<'a> Unheard<'a> {
                 let text = self.says(&less);
                 (less, text)
             };
+            let is_read = |less: &Knew| self.own_that_went(&knew, less).any(|i| self.shows(&knew, &text, i, file));
             let mut before = self.said_otherwise(&knew, &text, file).into_iter().rev().map(without);
-            let Some((less, before)) = before.find(|(_, before)| is_as_close(before, &text)) else { break };
+            let unread = |(less, before): &(Knew, String)| is_as_close(before, &text) && !is_read(less);
+            let Some((less, before)) = before.find(unread) else { break };
             past = Past::default();
             past.add(less, &before);
         }
         past
+    }
+
+    /// Their own edits that went with something else.
+    fn own_that_went<'b>(&'b self, knew: &'b Knew, less: &'b Knew) -> impl Iterator<Item = usize> + 'b {
+        let edits = &self.song.edits;
+        let is_own = move |i: &usize| self.stays == Some(called(&edits[*i].who));
+        (less.0..edits.len()).filter(move |i| knows(knew, *i) && !knows(less, *i)).filter(is_own)
+    }
+
+    /// Would the file be further from this text without that edit?
+    fn shows(&self, knew: &Knew, text: &str, edit: usize, file: &str) -> bool {
+        let less = self.without(knew, &[edit]);
+        let without = self.says(&less);
+        without != text && is_closer(file, (knew, text), (&less, &without))
     }
 
     /// Those that they may not have heard of and that brought a word here which the file hasn't
@@ -243,6 +287,7 @@ impl<'a> Unheard<'a> {
     }
 
     /// Add this text without the last edits of each of these makers: the last one, two and so on.
+    /// And without each of those that are `apart`.
     /// (Without a line that somebody else has taken out since, the song says the same. But they
     /// may have had it, so of those the first counts, which has the most edits.)
     fn try_without(
@@ -254,8 +299,9 @@ impl<'a> Unheard<'a> {
         let page = self.page(knew);
         for (_, own) in self.song.makers.iter().filter(|(who, _)| is_one(who)) {
             let own = self.late(own, knew);
-            for n in (0..own.len()).rev() {
-                let mut less = self.without(knew, &own[n..]);
+            let alone = own.iter().filter(|i| self.apart == Some(called(&self.song.edits[**i].who)));
+            for these in (0..own.len()).rev().map(|n| &own[n..]).chain(alone.map(std::slice::from_ref)) {
+                let mut less = self.without(knew, these);
                 loop {
                     let next = self.page(&less);
                     let without = next.text(&self.song.edits);
@@ -303,11 +349,7 @@ impl<'a> Unheard<'a> {
             less = self.without(&less, &[*i]);
             let without = self.says(&less);
             if without != text {
-                // (of two that are as close it takes the last)
-                let mut both = Past::default();
-                both.add(knew.clone(), text);
-                both.add(less, &without);
-                return both.closest(file).is_some_and(|(closest, _)| closest == *knew);
+                return is_closer(file, (knew, text), (&less, &without));
             }
         }
         // (nothing of theirs is in the song any more)

@@ -267,6 +267,36 @@ fn both_change(place: &str, wrens: &str, crows: &str, had_heard: bool) -> (Song,
     (three.next("crow.bbbbb"), with(&left, "# three\n", "# more\n"))
 }
 
+/// crow saves a line, and everybody hears it. But crow's program is killed before it has written
+/// the song down again, so its file is from before that. Or crow had just saved one more from
+/// there, and everybody has heard that too. Neither says that crow took the first one out.
+#[test]
+fn what_was_saved_last_and_not_written_down_before_a_kill_stays() {
+    for saves_again in [false, true] {
+        let mut three = Three::new(SONG);
+        says(&mut three.songs[CROW], "# one\n", "# crow\n");
+        three.meet(&EVERYBODY);
+        says(&mut three.songs[WREN], "# two\n", "# wren\n");
+        let crow = &mut three.songs[CROW];
+        crow.save().unwrap();
+        let mut left = crow.text().to_string();
+        says(crow, "# crow\n", "# last\n");
+        let new = crow.text().replace("C4:1 D4", "C4:1 G4");
+        writes(crow, new);
+        if saves_again {
+            let stood = hash(left.as_bytes());
+            left = with(&left, "# two\n", "# saved\n");
+            crow.outside_before(&left, stood).unwrap().unwrap();
+        }
+        let left = with(&left, "# three\n", "# more\n");
+        let mut next = three.next("crow.bbbbb");
+        let now = next.text().to_string();
+        assert!(now.contains("# last\n") && now.contains("C4:1 G4\n") && now.contains("# wren\n"), "{now}");
+        assert!(finds(&mut next, "crow", &left));
+        assert_eq!(next.text(), with(&now, "# three\n", "# more\n"), "saves again: {saves_again}");
+    }
+}
+
 /// 1. crow writes a line, and everybody hears it.
 /// 2. wren changes a note and writes a line. In everyone's order that comes before most of
 ///    lark's, but it's long on its way.
