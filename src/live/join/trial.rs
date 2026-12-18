@@ -209,12 +209,23 @@ fn plays(story: Story, cannot: &'static [u32], last: Option<(usize, usize)>) -> 
     std::fs::write(&song, BASS).unwrap();
     let mut end = End { there: Vec::new(), text: String::new(), bad: Vec::new() };
     let (mut ada, mut lark) = (Person::new("ada"), Person::new("lark"));
+    let path = if story.stops == Stops::Larks { &own } else { &song };
+    ends(path, &[], usize::MAX);
     ada.comes(&song).unwrap();
     if story.lark != Lark::Never {
         lark.comes(&song).unwrap();
     }
-    let path = if story.stops == Stops::Larks { &own } else { &song };
     wait("the first text", || text(path) == BASS && written(path).contains(" came "));
+    // (a line can be read before its steps are counted. They'd count as steps of what is saved
+    // below, and the stop would come before anybody has read that)
+    let mut quiet = (trial::steps(path), Instant::now());
+    while quiet.1.elapsed() < Duration::from_millis(200) {
+        std::thread::sleep(Duration::from_millis(2));
+        let now = trial::steps(path);
+        if now != quiet.0 {
+            quiet = (now, Instant::now());
+        }
+    }
 
     // What somebody has saved, and who it was
     let mut lines: Vec<(&str, &str)> = Vec::new();

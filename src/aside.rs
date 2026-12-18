@@ -491,6 +491,11 @@ pub(crate) mod trial {
         });
     }
 
+    /// So many steps there have been since the counting began.
+    pub fn steps(file: &Path) -> usize {
+        DISKS.lock().unwrap().iter().find(|disk| disk.file == file).map_or(0, |disk| disk.done)
+    }
+
     pub fn has_ended(file: &Path) -> bool {
         ENDED.lock().unwrap().iter().any(|ended| ended == file)
     }
