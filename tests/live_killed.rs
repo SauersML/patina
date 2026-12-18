@@ -429,3 +429,46 @@ fn a_line_taken_out_just_before_a_kill_stands_again() {
     all_there(&next, &["# crow\n", "# wren\n", "# more\n"]);
     assert_eq!(next.lacks(&saved), [("wren.aaaaa".to_string(), "# wren".to_string())]);
 }
+
+/// Trial only: it fails so that its numbers are shown.
+#[test]
+fn how_long_after_a_kill() {
+    let mut all = String::new();
+    for (lines, before, late) in [(600, 60, 12), (600, 60, 60), (600, 60, 120), (600, 0, 120), (6000, 60, 12), (6000, 60, 60), (6000, 60, 120), (6000, 1000, 120)] {
+        let long: String = (0..lines).map(|n| format!("C4:1 D4 E4 F4 G4 A4 # {n} la la\n")).collect();
+        let mut three = Three::new(&(SONG.to_string() + &long));
+        for n in 0..before {
+            says(&mut three.songs[n % 3], &format!("# {} la la\n", n * 4 % lines), &format!("# new {n}\n"));
+            three.meet(&EVERYBODY);
+        }
+        let [there, here] = three.ends[CROW];
+        three.file.leave(there);
+        three.songs[CROW].leave(here);
+        for n in 0..late {
+            let song = &mut three.songs[1 + n % 2];
+            let text = song.text().to_string();
+            match n % 4 {
+                0 | 1 => says(song, &format!("# {} la la\n", 100 + n * 4), &format!("# late {n}\n")),
+                2 => writes(song, text.replace(&format!("# late {}\n", n - 1), &format!("# changed {n}\n"))),
+                _ => writes(song, text.replace(&format!("# late {}\n", n - 3), "")),
+            }
+            three.meet(&[LARK, WREN]);
+        }
+        says(&mut three.songs[CROW], "# one\n", "# crow\n");
+        let left = with(three.songs[CROW].text(), "# three\n", "# more\n");
+        three.ends[CROW] = [three.file.connect(), three.songs[CROW].connect()];
+        let mut next = three.next("crow.bbbbb");
+        let last = (0..next.version()).rev().position(|i| next.who(i) == "crow.aaaaa");
+        let now = next.text().to_string();
+        next.save().unwrap();
+        let since = std::time::Instant::now();
+        let stood = next.read_by("crow", &left);
+        let first = since.elapsed();
+        let since = std::time::Instant::now();
+        let is = stood.map(|stood| next.outside_left(&left, stood).unwrap().is_some());
+        let second = since.elapsed();
+        let right = next.text() == if is.is_some() { with(&now, "# three\n", "# more\n") } else { now };
+        all += &format!("\n{} kB, {before} before, {late} not heard of: read_by {first:?}, outside_left {second:?}, came in {is:?}, right {right}, crow's last is {last:?} from the end", left.len() / 1000);
+    }
+    panic!("{all}");
+}
