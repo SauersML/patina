@@ -57,7 +57,7 @@ had changed the same line, the first stands as always, and the other one is told
 `x.lark.song` is from another computer, it can't tell what a save was meant to change. Then the file
 is put beside the song as `x.lark.before.song`, and the command says so, at every start until that
 file is gone. The same if the note is older than the file, or if you had read the file so long
-ago that the note doesn't go back that far (it has the last 32 texts).
+ago that the note doesn't go back that far (it has about the last thousand texts).
 `patina join x.song --take x.lark.before.song` puts into the song what it doesn't have of it, and shows
 it. If it only says what the song has said before, nothing changes, and the command lists
 the lines it didn't have, so whoever had taken one out can do it again. If the note can't be

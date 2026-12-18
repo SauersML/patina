@@ -1500,9 +1500,8 @@ fn what_the_window_said_and_could_not_write_stays() {
 }
 
 /// Newt's editor has had the file open since long before Newt's program was killed, and Ada has
-/// changed much since then. It saves before the next Newt comes, or after that. Nobody knows what
-/// Newt had read, so none of Ada's lines goes, and what Newt saved lies beside the song. But if the
-/// editor has read the file just now it comes in as ever.
+/// changed much since then. It saves before the next Newt comes, or after that. The note goes back
+/// that far, so none of Ada's lines goes, and what Newt saved comes in.
 #[test]
 fn an_editor_from_long_before_a_kill_takes_nothing_out() {
     for (is_late, is_new) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -1529,14 +1528,14 @@ fn an_editor_from_long_before_a_kill_takes_nothing_out() {
             wait("Newt's new file", || says(&own) == now);
             std::fs::write(&own, &saved).unwrap();
         }
-        let what = format!("late {is_late}, new {is_new}");
-        if is_new {
-            wait(&what, || window.news(0).text == saved && says(&own) == saved && file.text() == saved);
-            assert!(newt.news(0).left.is_none(), "{what}: {:?}", newt.news(0).left);
-        } else {
-            wait(&what, || newt.news(0).left.is_some_and(|said| said.ends_with(" x.newt.before.song")));
-            assert_eq!(says(&file.0.join("x.newt.before.song")), saved, "{what}");
-            wait(&what, || window.news(0).text == now && says(&own) == now && file.text() == now);
+        let (what, all) = (format!("late {is_late}, new {is_new}"), now + "# newt\n");
+        let is_all = || [window.news(0).text, says(&own), file.text()].iter().all(|text| *text == all);
+        let since = Instant::now();
+        while !is_all() {
+            let left = newt.news(0).left;
+            assert!(since.elapsed() < 2 * SOON, "{what}: {left:?} {:?}", [window.news(0).text, says(&own), file.text()]);
+            std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(newt.news(0).left.is_none(), "{what}: {:?}", newt.news(0).left);
     }
 }

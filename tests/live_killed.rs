@@ -765,7 +765,7 @@ fn who_wrote_the_same_line_elsewhere_before_a_kill_is_heard() {
 /// Either it knows that crow had read none of what came since, or it knows that it can't tell.
 #[test]
 fn who_read_the_file_long_before_a_kill_takes_nothing_out() {
-    for since in [0, 5, 20, 31, 40, 100, 300] {
+    for since in [0, 5, 31, 100, 300, 1100] {
         for changes in [false, true] {
             let (mut three, mut read) = (Three::new(SONG), String::new());
             for n in 0..20 + since {
@@ -785,9 +785,37 @@ fn who_read_the_file_long_before_a_kill_takes_nothing_out() {
             let mut next = three.next("crow.bbbbb");
             let now = next.text().to_string();
             let is_known = finds(&mut next, &note, &with(&read, "# three\n", "# more\n"));
-            assert_eq!(is_known, since < 31, "{since}, {changes}");
+            assert_eq!(is_known, since < 900, "{since}, {changes}");
             let all = if is_known { with(&now, "# three\n", "# more\n") } else { now };
             assert_eq!(next.text(), all, "{since}, {changes}");
         }
     }
+}
+
+/// lark's editor reads the file. crow changes a line, and writes a passage that is gone again later,
+/// so by now the song is nearly what lark had read. Then lark's program is killed, and lark saves one
+/// line more. crow's change stays.
+#[test]
+fn what_looks_nearly_as_it_did_long_ago_is_not_taken_back() {
+    let mut three = Three::new(SONG);
+    let comes = |three: &mut Three, new: String| {
+        writes(&mut three.songs[CROW], new);
+        three.meet(&EVERYBODY);
+        three.songs[LARK].save();
+    };
+    says(&mut three.songs[CROW], "# one\n", "# a\n");
+    three.meet(&EVERYBODY);
+    three.songs[LARK].save();
+    let read = three.songs[LARK].text().to_string();
+    let new = read.replace("# a\n", "# b\n");
+    comes(&mut three, new.clone());
+    for n in (0..20).chain((0..19).rev()) {
+        let passage: String = (0..=n).map(|n| format!("E4 F4 # {n}\n")).collect();
+        comes(&mut three, new.clone() + &passage);
+    }
+    comes(&mut three, new.clone());
+    let note = three.songs[LARK].note(None);
+    let mut next = three.next("lark.bbbbb");
+    assert!(finds(&mut next, &note, &with(&read, "# three\n", "# more\n")));
+    assert_eq!(next.text(), with(&new, "# three\n", "# more\n"));
 }
