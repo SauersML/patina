@@ -665,7 +665,7 @@ impl Song {
     /// they came: of `past` each text knows of every save, for whoever writes there now does)
     fn had_read(&self, stood: u64) -> Option<Past> {
         let known = || self.past.up_to(stood).map(|past| self.older.and(&past));
-        self.noted_up_to(stood).or_else(known).or_else(|| self.recalled().up_to(stood))
+        known().or_else(|| self.noted_up_to(stood)).or_else(|| self.recalled().up_to(stood))
     }
 
     /// Does the file leave nothing of the song, or next to nothing? An editor that has
