@@ -30,25 +30,6 @@ pub mod string;
 pub use instrument::PianoInstrument;
 pub use scale::Preset;
 
-use crate::song::Param;
-
-/// The knobs a piano track takes (track options and lanes).
-pub fn is_piano_param(p: Param) -> bool {
-    matches!(
-        p,
-        Param::PnoTone
-            | Param::PnoLid
-            | Param::PnoDetune
-            | Param::PnoPedal
-            | Param::PnoCorda
-            | Param::PnoRes
-            | Param::PnoNoise
-            | Param::PnoWidth
-            | Param::PnoMic
-            | Param::PnoDecay
-            | Param::PnoStretch
-    )
-}
 
 /// The knobs' live values.
 #[derive(Clone, Copy, Debug, PartialEq)]

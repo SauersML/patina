@@ -2606,7 +2606,7 @@ fn parse_song_pass(
                         track_tuning = Some(i);
                     } else if let Some((k, v)) = opt.split_once('=').filter(|(k, _)| {
                         Param::from_name(k).map_or(false, |p| {
-                            crate::physical::is_instrument_param(p)
+                            p.is_instrument()
                                 || (inst_line && matches!(p, Param::Attack | Param::Release))
                         })
                     }) {
@@ -2971,7 +2971,7 @@ fn parse_song_pass(
                         )));
                     }
                     for &(param, _) in &inst_opts {
-                        if crate::physical::is_instrument_param(param) && !kind.takes(param) {
+                        if param.is_instrument() && !kind.takes(param) {
                             return Err(err(format!(
                                 "{}= belongs to a{} {} track",
                                 param.name(),
@@ -4695,7 +4695,7 @@ fn lane_target<'a>(
                 }
                 if let Some(i) = crate::physical::instrument_for_channel(ch) {
                     let takes = instruments.get(i).map_or(true, |s| s.kind.takes(param));
-                    if crate::physical::is_instrument_param(param) && !takes {
+                    if param.is_instrument() && !takes {
                         return Err(format!(
                             "{what} '{}': {} belongs to a {} track",
                             name,

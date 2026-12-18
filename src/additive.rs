@@ -49,22 +49,6 @@ const LEVEL: f64 = 0.3;
 /// with a synth card's at the same velocity.
 const ADD_V: f32 = 1.1 * PROGRAM_V;
 
-/// The additive voice's knobs.
-pub fn is_additive_param(p: Param) -> bool {
-    matches!(
-        p,
-        Param::AddPartials
-            | Param::AddTilt
-            | Param::AddOdd
-            | Param::AddStretch
-            | Param::AddSpread
-            | Param::AddCombDepth
-            | Param::AddCombFreq
-            | Param::AddCombPhase
-            | Param::AddWidth
-    )
-}
-
 /// A partial table: ratio, amplitude and pan of each partial, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartialSet {

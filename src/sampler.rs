@@ -38,7 +38,7 @@
 use std::sync::Arc;
 
 use crate::oscillator::PROGRAM_V;
-use crate::song::Param;
+use crate::song::{Home, Param};
 
 /// Sampler slots live on a reserved channel block just below the voice
 /// box (u16::MAX - 1) and the drum board (u16::MAX): slot i is channel
@@ -54,25 +54,6 @@ pub fn slot_for_channel(channel: u16) -> Option<usize> {
     } else {
         None
     }
-}
-
-/// The params the deck owns. One list: `set_param` uses it both to decide
-/// whether to claim a value and to route it, so "claimed" and "applied"
-/// can never disagree.
-pub fn is_sampler_param(param: Param) -> bool {
-    matches!(
-        param,
-        Param::SmpPitch
-            | Param::SmpStart
-            | Param::SmpGain
-            | Param::SmpPan
-            | Param::SmpAttack
-            | Param::SmpRelease
-            | Param::SmpCutoff
-            | Param::SmpRes
-            | Param::SmpFormant
-            | Param::SmpFormantKeep
-    )
 }
 
 /// Heads across the whole deck (not per slot): enough for thick pads on
@@ -977,7 +958,7 @@ impl SamplerBank {
         // loaded (a set before load is a no-op, not a global fall-through)
         // and whatever the value is — one list, so the two answers cannot
         // drift apart.
-        if !is_sampler_param(param) {
+        if param.home() != Home::Tape {
             return false;
         }
         // Automation values are whatever the song or host wrote, and
@@ -2635,11 +2616,6 @@ mod tests {
             _ => unreachable!(),
         };
         for p in params {
-            assert!(
-                is_sampler_param(p),
-                "{} is missing from the deck's claim list",
-                p.name()
-            );
             let (lo, hi, _) = p.range();
             for target in [lo, hi] {
                 let mut bank = bank_with(SlotConfig::default());
@@ -2671,13 +2647,13 @@ mod tests {
                 p.name()
             );
         }
-        // The claim list holds nothing that is not a deck param, and
+        // The table has nothing under [Tape] that is not a deck param, and
         // misses none that is
         for def in crate::song::PARAM_DEFS {
             assert_eq!(
-                is_sampler_param(def.param),
+                def.param.home() == Home::Tape,
                 params.contains(&def.param),
-                "'{}' is on the wrong side of is_sampler_param",
+                "'{}' is under the wrong heading in the table",
                 def.name
             );
         }

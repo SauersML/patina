@@ -167,7 +167,7 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
         let wiring = match part {
             // (its strip is on the desk)
             Part::Ahead { .. } if channel != 0 => wiring.only(|p| {
-                crate::physical::is_instrument_param(p) || matches!(p, Param::Attack | Param::Release)
+                p.is_instrument() || matches!(p, Param::Attack | Param::Release)
             }),
             _ => wiring,
         };

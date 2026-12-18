@@ -115,23 +115,6 @@ impl ViolinSpec {
     }
 }
 
-/// Whether a `Param` knob belongs to a violin track.
-pub fn is_violin_param(p: Param) -> bool {
-    matches!(
-        p,
-        Param::VlnBow
-            | Param::VlnForce
-            | Param::VlnPos
-            | Param::VlnVib
-            | Param::VlnVibRate
-            | Param::VlnMute
-            | Param::VlnLoss
-            | Param::VlnHuman
-            | Param::VlnDyn
-            | Param::VlnPort
-    )
-}
-
 /// Live continuous control parameters for a violin track.
 #[derive(Clone, Copy, Debug)]
 pub struct VlnParams {

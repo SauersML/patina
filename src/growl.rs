@@ -273,19 +273,6 @@ impl GrowlSpec {
     }
 }
 
-pub fn is_growl_param(p: Param) -> bool {
-    matches!(
-        p,
-        Param::GrlOpen
-            | Param::GrlRough
-            | Param::GrlFold
-            | Param::GrlSize
-            | Param::GrlBreath
-            | Param::GrlPath
-            | Param::GrlWalk
-    )
-}
-
 /// The knobs, in song units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Knobs {
@@ -764,7 +751,7 @@ mod tests {
         let mut g = GrowlInstrument::new(SR as f32, GrowlSpec::parse(path).unwrap());
         g.set_gate(Gate { attack: 0.0, release: 0.01 });
         for &(p, v) in knobs {
-            assert!(is_growl_param(p) && g.set_param(p, v));
+            assert!(g.set_param(p, v));
         }
         g
     }

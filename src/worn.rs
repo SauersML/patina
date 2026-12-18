@@ -486,10 +486,7 @@ pub(crate) fn is_worn(param: Param) -> bool {
 
 /// A control of the strip from the tape on, as against what plays onto it.
 fn is_behind(param: Param) -> bool {
-    use Param as P;
-    let glitch = matches!(param, P::Stutter | P::Reverse | P::TapeStop | P::StutterHalve | P::TapeStopCurve);
-    let desk = param.is_strip() || param.is_strip_comp_knob() || param.is_strip_insert();
-    (desk || glitch) && crate::xmod::Dest::of_param(param).is_none()
+    param.is_on_the_strip() && crate::xmod::Dest::of_param(param).is_none()
 }
 
 /// The channel an event plays on, if it is a note or part of one.

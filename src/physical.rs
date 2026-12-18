@@ -31,7 +31,7 @@
 
 use crate::oscillator::PROGRAM_V;
 use crate::rng::Rng;
-use crate::song::Param;
+use crate::song::{Home, Param};
 use std::f64::consts::PI;
 
 /// Instruments live on a reserved channel block just below the extra kit
@@ -50,76 +50,19 @@ pub fn instrument_for_channel(channel: u16) -> Option<usize> {
     }
 }
 
-/// The waveguide string's own knobs.
-pub fn is_string_param(p: Param) -> bool {
-    matches!(
-        p,
-        Param::StrExcite
-            | Param::StrDecay
-            | Param::StrDamp
-            | Param::StrStiff
-            | Param::StrPos
-            | Param::StrHard
-            | Param::StrPressure
-            | Param::StrMute
-    )
-}
-
-/// The modal bank's own knobs.
-pub fn is_modal_param(p: Param) -> bool {
-    matches!(
-        p,
-        Param::ModalExcite
-            | Param::ModalDecay
-            | Param::ModalDamp
-            | Param::ModalStretch
-            | Param::ModalBright
-            | Param::ModalSpread
-            | Param::ModalModes
-            | Param::ModalHard
-            | Param::ModalBurst
-            | Param::ModalMute
-            | Param::ModalSeed
-            | Param::ModalDiffuse
-    )
-}
-
-/// Every knob an instrument owns (the parser checks the family against
-/// the track's kind; `excite_gain` belongs to both excitable bodies).
-pub fn is_instrument_param(p: Param) -> bool {
-    is_string_param(p)
-        || is_modal_param(p)
-        || crate::additive::is_additive_param(p)
-        || crate::growl::is_growl_param(p)
-        || crate::guitar::is_guitar_param(p)
-        || crate::strings::violin::is_violin_param(p)
-        || crate::piano::is_piano_param(p)
-        || crate::plate::is_plate_param(p)
-        || matches!(p, Param::ExciteGain | Param::Knob(_))
-}
-
 /// The track option of the body a knob belongs to, for errors.
 pub fn param_owner(p: Param) -> &'static str {
-    if is_string_param(p) {
-        "string"
-    } else if is_modal_param(p) {
-        "modal="
-    } else if crate::additive::is_additive_param(p) {
-        "additive"
-    } else if crate::growl::is_growl_param(p) {
-        "growl"
-    } else if crate::guitar::is_guitar_param(p) {
-        "guitar"
-    } else if crate::strings::violin::is_violin_param(p) {
-        "violin"
-    } else if crate::piano::is_piano_param(p) {
-        "piano"
-    } else if crate::plate::is_plate_param(p) {
-        "plate"
-    } else if matches!(p, Param::Knob(_)) {
-        "synth="
-    } else {
-        "string or modal="
+    match p.home() {
+        Home::String => "string",
+        Home::Modal => "modal=",
+        Home::Additive => "additive",
+        Home::Growl => "growl",
+        Home::Guitar => "guitar",
+        Home::Violin => "violin",
+        Home::Piano => "piano",
+        Home::Plate => "plate",
+        Home::Synth => "synth=",
+        _ => "string or modal=",
     }
 }
 
@@ -317,15 +260,16 @@ pub enum InstrumentKind {
 impl InstrumentKind {
     /// Whether a knob (an instrument's) belongs to this body.
     pub fn takes(&self, p: Param) -> bool {
+        let home = p.home();
         match self {
-            InstrumentKind::String => is_string_param(p) || p == Param::ExciteGain,
-            InstrumentKind::Modal(_) => is_modal_param(p) || p == Param::ExciteGain,
-            InstrumentKind::Additive(_) => crate::additive::is_additive_param(p),
-            InstrumentKind::Growl(_) => crate::growl::is_growl_param(p),
-            InstrumentKind::Guitar(_) => crate::guitar::is_guitar_param(p),
-            InstrumentKind::Violin(_) | InstrumentKind::Section(_) => crate::strings::violin::is_violin_param(p),
-            InstrumentKind::Piano(_) => crate::piano::is_piano_param(p),
-            InstrumentKind::Plate(_) => crate::plate::is_plate_param(p) || p == Param::ExciteGain,
+            InstrumentKind::String => matches!(home, Home::String | Home::Excited),
+            InstrumentKind::Modal(_) => matches!(home, Home::Modal | Home::Excited),
+            InstrumentKind::Plate(_) => matches!(home, Home::Plate | Home::Excited),
+            InstrumentKind::Additive(_) => home == Home::Additive,
+            InstrumentKind::Growl(_) => home == Home::Growl,
+            InstrumentKind::Guitar(_) => home == Home::Guitar,
+            InstrumentKind::Violin(_) | InstrumentKind::Section(_) => home == Home::Violin,
+            InstrumentKind::Piano(_) => home == Home::Piano,
             InstrumentKind::Synth(s) => matches!(p, Param::Knob(i) if (i as usize) < s.knobs.len()),
         }
     }
@@ -2609,7 +2553,7 @@ pub(crate) mod tests {
         let params: Vec<Param> = crate::song::PARAM_DEFS
             .iter()
             .map(|d| d.param)
-            .filter(|p| is_instrument_param(*p))
+            .filter(|p| p.is_instrument())
             .collect();
         for kind in &kinds {
             for end in [0, 1] {

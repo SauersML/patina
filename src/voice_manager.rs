@@ -8,7 +8,7 @@ use crate::noise::NoiseSource;
 use crate::oscillator::{CircuitModel, Waveform, PROGRAM_V};
 use crate::reverb::Reverb;
 use crate::sampler::{slot_for_channel, SamplerBank, SamplerSlot, SAMPLER_CHANNEL_BASE};
-use crate::song::Param;
+use crate::song::{Home, Param};
 use crate::spring::SpringReverb;
 use crate::echo::Echo;
 use crate::substrate::{SlewLimiter, Substrate, SubstrateState};
@@ -1900,39 +1900,20 @@ impl VoiceManager {
     /// channel's sounding voices — per-track automation. Master effects
     /// and noise fall through to the global path; LFO routing is local.
     pub fn set_channel_param(&mut self, channel: u16, param: crate::song::Param, value: f32) {
-        use crate::song::Param as P;
         if self.macros_take(channel, param, value) {
             return;
         }
-        // The glitch inserts: on the track's strip, or unscoped on the bus
-        if matches!(
-            param,
-            P::Stutter | P::Reverse | P::TapeStop | P::StutterHalve | P::TapeStopCurve
-        ) {
-            self.set_glitch(channel, param, value);
-            return;
-        }
-        if param.is_granular() {
-            self.set_granular(channel, param, value);
-            return;
-        }
-        if param.is_spectral() {
-            self.set_spectral(channel, param, value);
-            return;
-        }
-        if param.is_binaural() {
-            self.set_binaural(channel, param, value);
-            return;
-        }
-        if param.is_body() {
-            self.set_body(channel, param, value);
-            return;
-        }
-        // A strip control lands on the channel's strip. Scoped to a track,
-        // the bus compressor's knobs turn that strip's compressor.
-        if param.is_strip() || (channel != 0 && param.is_strip_comp_knob()) {
-            self.set_track_mix(channel, param, value);
-            return;
+        match param.home() {
+            // the inserts: on the track's strip, or unscoped on the bus
+            Home::Glitch => return self.set_glitch(channel, param, value),
+            Home::Grains => return self.set_granular(channel, param, value),
+            Home::Spectrum => return self.set_spectral(channel, param, value),
+            Home::Place => return self.set_binaural(channel, param, value),
+            Home::Body => return self.set_body(channel, param, value),
+            Home::Strip => return self.set_track_mix(channel, param, value),
+            // (scoped to a track, the bus compressor's knobs turn its strip's)
+            Home::Comp if channel != 0 => return self.set_track_mix(channel, param, value),
+            _ => {}
         }
         if channel == 0 {
             // A song's voice knob with no track name. The tracks that play
@@ -1966,7 +1947,7 @@ impl VoiceManager {
         if let Some(i) = crate::physical::instrument_for_channel(channel) {
             // (one rendered ahead has turned it already, on its own engine)
             let elsewhere = self.ahead.get(i).map_or(false, |a| a.is_some());
-            if elsewhere && crate::physical::is_instrument_param(param) {
+            if elsewhere && param.is_instrument() {
                 return;
             }
             if let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) {

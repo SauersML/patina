@@ -142,26 +142,6 @@ impl GtrEvent {
     }
 }
 
-/// The knobs a guitar track takes (track options and lanes).
-pub fn is_guitar_param(p: Param) -> bool {
-    matches!(
-        p,
-        Param::GtrPos
-            | Param::GtrFinger
-            | Param::GtrEdge
-            | Param::GtrPalm
-            | Param::GtrAction
-            | Param::GtrStrum
-            | Param::GtrHuman
-            | Param::GtrVibRate
-            | Param::GtrAngle
-            | Param::GtrLoss
-            | Param::GtrPush
-            | Param::GtrSlide
-            | Param::GtrSqueak
-    )
-}
-
 /// The knobs' live values.
 #[derive(Clone, Copy, Debug)]
 pub struct GtrParams {

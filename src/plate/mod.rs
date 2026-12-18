@@ -201,32 +201,6 @@ impl Default for PlateParams {
     }
 }
 
-pub fn is_plate_param(p: Param) -> bool {
-    matches!(
-        p,
-        Param::PltExcite
-            | Param::PltX
-            | Param::PltY
-            | Param::PltHard
-            | Param::PltForce
-            | Param::PltSpeed
-            | Param::PltMode
-            | Param::PltTune
-            | Param::PltAim
-            | Param::PltTouch
-            | Param::PltTouchX
-            | Param::PltTouchY
-            | Param::PltHold
-            | Param::PltDecay
-            | Param::PltDamp
-            | Param::PltBloom
-            | Param::PltBright
-            | Param::PltSpread
-            | Param::PltSplit
-            | Param::PltMute
-    )
-}
-
 /// Friction against slip, both relative to the bow's speed: grips at rest,
 /// lets go as it slips.
 fn friction(slip: f64) -> f64 {

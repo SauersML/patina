@@ -14,6 +14,51 @@ pub enum Curve {
     Step,
 }
 
+/// Where a setting lives: what keeps its value and whom it turns. The table's
+/// headings say it for every row below them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Home {
+    /// One circuit under every track: the room, the tape, the way out.
+    Mix,
+    /// The bus compressor; scoped to a track, the one on that track's strip.
+    Comp,
+    /// What the player's hands do, and the keys under them.
+    Hands,
+    /// A voice card's patch: the panel has one and so has every track.
+    Voice,
+    /// A patch's macros (macros.rs).
+    Macro,
+    /// A 909 board (drums.rs): the panel's or a kit track's.
+    Drum,
+    /// The voice box (vox.rs), the one track's that sings.
+    Vox,
+    /// A slot of the tape deck (sampler.rs).
+    Tape,
+    /// A track's or a bus's own strip on the desk (voice_manager::ChannelMix).
+    Strip,
+    /// Inserts on a strip, or across the mix where no track is named: glitch.rs,
+    /// granular.rs, spectral_fx.rs, body.rs.
+    Glitch,
+    Grains,
+    Spectrum,
+    Body,
+    /// Where a track stands around the head (binaural.rs); the mix has no place.
+    Place,
+    /// The bodies that tracks play, each with its own knobs...
+    String,
+    Modal,
+    Plate,
+    Additive,
+    Growl,
+    Guitar,
+    Violin,
+    Piano,
+    /// ...what another track drives (`excite=`)...
+    Excited,
+    /// ...and a sound that the song describes itself (synth/).
+    Synth,
+}
+
 /// One row of THE parameter table (see `param_table!` below).
 pub struct ParamDef {
     pub name: &'static str,
@@ -23,14 +68,15 @@ pub struct ParamDef {
 
 /// The structural unification: a single macro invocation declares every
 /// parameter's variant, song-file name, MIDI CC, range, and taper in ONE
-/// row, and generates the `Param` enum, `PARAM_DEFS`, and `range()` from
-/// it. A variant cannot exist without its name/cc/range, and they cannot
-/// disagree — the mismatch is unrepresentable, not merely tested-for.
+/// row, under a heading that says where it lives, and generates the `Param`
+/// enum, `PARAM_DEFS`, `range()` and `home()` from it. A variant cannot exist
+/// without its name/cc/range/home, and they cannot disagree — the mismatch
+/// is unrepresentable, not merely tested-for.
 macro_rules! param_table {
-    ($( $(#[$meta:meta])* $variant:ident : $name:literal, $cc:expr, ($lo:expr, $hi:expr, $curve:ident); )+) => {
+    ($( [$home:ident] $( $(#[$meta:meta])* $variant:ident : $name:literal, $cc:expr, ($lo:expr, $hi:expr, $curve:ident); )+ )+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Param {
-            $( $(#[$meta])* $variant, )+
+            $( $( $(#[$meta])* $variant, )+ )+
             /// Knob n of the `synth` block a track plays (synth/). The block
             /// names it, so it has no row below.
             Knob(u8),
@@ -39,7 +85,7 @@ macro_rules! param_table {
         /// Every parameter's name/cc row, in table order (`--params`,
         /// the parser, the CC chart, and the sweep test all walk this).
         pub const PARAM_DEFS: &[ParamDef] = &[
-            $( ParamDef { name: $name, param: Param::$variant, cc: $cc }, )+
+            $( $( ParamDef { name: $name, param: Param::$variant, cc: $cc }, )+ )+
         ];
 
         impl Param {
@@ -48,9 +94,17 @@ macro_rules! param_table {
             /// this, so a range change lands everywhere at once.
             pub fn range(self) -> (f32, f32, Curve) {
                 match self {
-                    $( Param::$variant => ($lo, $hi, Curve::$curve), )+
+                    $( $( Param::$variant => ($lo, $hi, Curve::$curve), )+ )+
                     // (the synth holds it in the range its block gives)
                     Param::Knob(_) => (-1e6, 1e6, Curve::Lin),
+                }
+            }
+
+            /// Where it lives: the heading over its row.
+            pub(crate) fn home(self) -> Home {
+                match self {
+                    $( $( Param::$variant )|+ => Home::$home, )+
+                    Param::Knob(_) => Home::Synth,
                 }
             }
         }
@@ -61,10 +115,11 @@ macro_rules! param_table {
 param_table! {
     // ------------------------------------------------------------------
     // THE parameter table. One row = one parameter: enum variant, song-
-    // file name, MIDI CC, range and taper. The macro generates the Param
-    // enum, PARAM_DEFS, and Param::range() from these SAME rows, so a
-    // parameter cannot exist with a missing or contradictory name/cc/
-    // range — the old three-place-edit class of bug is unrepresentable.
+    // file name, MIDI CC, range and taper, under the [Home] it lives in.
+    // The macro generates the Param enum, PARAM_DEFS, Param::range() and
+    // Param::home() from these SAME rows, so a parameter cannot exist with
+    // a missing or contradictory name/cc/range/home — the old three-place-
+    // edit class of bug is unrepresentable.
     // Setter clamps derive their bounds via Param::clamp (backstopped by
     // the no_silently_clamped_params sweep test).
     //
@@ -77,12 +132,14 @@ param_table! {
     // Envelope times run to 10 s, the Moog 911's own range (2 ms-10 s per
     // segment); a 2 s ceiling cut every slow swell and long bloom short.
     // ------------------------------------------------------------------
+    [Mix]
     Volume:          "volume",         Some(7),   (0.0, 1.0, Lin);
     Output:          "output",         None,      (0.0, 1.0, Lin);
     // Master mid/side after the tape: 0 folds the finished mix to mono,
     // 1 leaves it untouched, above 1 widens. The effects each add their
     // own decorrelation; this is the one knob that sets the image.
     Width:           "width",          None,      (0.0, 2.0, Lin);
+    [Voice]
     WaveformSel:     "waveform",       Some(113), (0.0, 3.0, Step);
     Detune:          "detune",         Some(83),  (0.0, 30.0, Lin);
     Cutoff:          "cutoff",         Some(74),  (20.0, 20000.0, Log);
@@ -94,9 +151,11 @@ param_table! {
     Sustain:         "sustain",        Some(79),  (0.0, 1.0, Lin);
     Release:         "release",        Some(72),  (0.001, 10.0, Log);
     HpfCutoff:       "hpf",            Some(102), (16.0, 8000.0, Log);
+    [Mix]
     FuzzAmount:      "fuzz",           None,      (0.0, 1.0, Lin);
     NoiseLevel:      "noise",          Some(81),  (0.0, 1.0, Lin);
     SpringWet:       "spring",         Some(95),  (0.0, 1.0, Lin);
+    [Voice]
     Glide:           "glide",          Some(5),   (0.0, 2.0, Lin);
     // Mono voice mode, the SH-101's assigner: 1 = the track owns one
     // voice (or one unison stack), last-note priority, overlapped notes
@@ -117,12 +176,14 @@ param_table! {
     OscFm:           "osc_fm",         Some(89),  (0.0, 1.0, Lin);
     SyncSel:         "sync",           Some(117), (0.0, 1.0, Step);
     RingAmount:      "ring",           Some(90),  (0.0, 1.0, Lin);
+    [Hands]
     // Keyboard register the UI should sit at; patches set it so a bass
     // preset arrives with the keys already down where it lives
     UiOctave:        "octave",         None,      (0.0, 8.0, Step);
     PitchBendSemis:  "bend",           None,      (-2.0, 2.0, Lin);
     ModWheel:        "mod_wheel",      Some(1),   (0.0, 1.0, Lin);
     SustainPedal:    "pedal",          Some(64),  (0.0, 1.0, Lin);
+    [Voice]
     PulseWidth:      "pulse_width",    Some(82),  (0.05, 0.95, Lin);
     // Oscillator 1's source mixer: four 0..1 converter levels
     MixSaw:          "mix_saw",        None,      (0.0, 1.0, Lin);
@@ -150,6 +211,7 @@ param_table! {
     // Accent: octaves the full velocity swing stretches the filter
     // envelope's decay, with a third as much in height
     VelEnv:          "vel_env",        None,      (0.0, 4.0, Lin);
+    [Mix]
     ReverbDecay:     "reverb_decay",   None,      (0.0, 0.99, Lin);
     ReverbWet:       "reverb_wet",     Some(91),  (0.0, 1.0, Lin);
     ReverbTone:      "reverb_tone",    None,      (800.0, 20000.0, Log);
@@ -164,6 +226,7 @@ param_table! {
     EchoFeedback:    "echo_feedback",  None,      (0.0, 0.95, Lin);
     EchoTone:        "echo_tone",      None,      (500.0, 12000.0, Log);
     EchoPingPong:    "echo_pingpong",  None,      (0.0, 1.0, Lin);
+    [Voice]
     Unison:          "unison",         None,      (1.0, 4.0, Step);
     UnisonDetune:    "unison_detune",  None,      (0.0, 40.0, Lin);
     // Stereo spread of the voice cards (0 = every note centered); how
@@ -176,6 +239,7 @@ param_table! {
     Spread:          "spread",         None,      (0.0, 1.0, Lin);
     SpreadMode:      "spread_mode",    None,      (0.0, 1.0, Step);
     SpreadCard:      "spread_card",    None,      (0.0, 15.0, Step);
+    [Mix]
     ChorusModeSel:   "chorus_mode",    Some(112), (0.0, 4.0, Step);
     ChorusRate:      "chorus_rate",    Some(111), (0.1, 10.0, Log);
     ChorusDepth:     "chorus_depth",   Some(93),  (0.0, 1.0, Lin);
@@ -192,6 +256,7 @@ param_table! {
     // 1..20, of which the card's switch has 2, 4 and 10 (a panel or
     // plugin turns that switch: see `knob_range`).
     CompIn:          "comp_in",        None,      (0.0, 1.0, Step);
+    [Comp]
     CompThreshold:   "comp_threshold", None,      (-48.0, 0.0, Lin);
     CompRatio:       "comp_ratio",     None,      (1.0, 20.0, Log);
     CompAttack:      "comp_attack",    None,      (0.0, 5.0, Step);
@@ -199,6 +264,7 @@ param_table! {
     CompMakeup:      "comp_makeup",    None,      (0.0, 15.0, Lin);
     CompMix:         "comp_mix",       None,      (0.0, 1.0, Lin);
     CompScHpf:       "comp_sc_hpf",    None,      (20.0, 400.0, Log);
+    [Drum]
     // The rhythm section: the 909 panel. Unscoped (the panel, MIDI CCs,
     // patches, `automate bd_tune`) a knob turns every kit's board; scoped
     // (`automate beat.bd_tune`) it turns that kit track's board alone.
@@ -253,9 +319,11 @@ param_table! {
     // Which 909: 0 today's, 1 today's with the first one's kick, 2 the first
     // one (drums/first.rs)
     Drum909:         "dr_909",         None,      (0.0, 2.0, Step);
+    [Hands]
     // What the player's keys play: 0 the panel's sound, 1 the drums, each
     // on its General MIDI note (the kit patches)
     DrumKeys:        "dr_keys",        None,      (0.0, 1.0, Step);
+    [Vox]
     // The voice box (vox.rs). vox_level reaches 2: the band vocoder's
     // per-band tanh caps its own output (see vocoder.rs's gain-staging
     // contract), so headroom above unity is the only push a song can
@@ -270,6 +338,7 @@ param_table! {
     // 0 TalkBox / 1 studio vocoder / 2 Talker (LPC) / 3 spectral
     VoxModeSel:      "vox_mode",       Some(15),  (0.0, 3.0, Step);
     VoxIntonation:   "vox_intonation", Some(16),  (0.0, 1.0, Lin);
+    [Tape]
     // The tape deck (sampler.rs): per-slot transport controls, routed to
     // a slot by the track's channel (global automation reaches all slots)
     SmpPitch:        "smp_pitch",      Some(9),   (-48.0, 48.0, Lin);
@@ -281,6 +350,7 @@ param_table! {
     SmpRelease:      "smp_release",    Some(19),  (0.003, 8.0, Log);
     SmpCutoff:       "smp_cutoff",     Some(3),   (60.0, 20000.0, Log);
     SmpRes:          "smp_res",        Some(4),   (0.0, 1.0, Lin);
+    [Strip]
     // The mixer desk (voice_manager::ChannelMix): every track owns a
     // strip. Channel-scoped: address them as `automate <track>.<param>`.
     // Linear: 0 mutes, 4 is +12 dB
@@ -365,6 +435,7 @@ param_table! {
     FeedTime:        "feed_time",      None,      (0.0, 2.0, Lin);
     FeedTone:        "feed_tone",      None,      (20.0, 20000.0, Log);
     FeedLimit:       "feed_limit",     None,      (-24.0, 0.0, Lin);
+    [Mix]
     // The master bus's peak control (limiter.rs), after the width and
     // before the arrangement trim: clipper drive in dB (0 = out), limiter
     // threshold in dBFS (0 = out; the mix comes up by -threshold), the
@@ -375,6 +446,7 @@ param_table! {
     LimitRelease:    "limit_release",  None,      (0.005, 1.0, Log);
     // Global chorus insert mix override (the mode switch re-derives it)
     ChorusMix:       "chorus_mix",     None,      (0.0, 1.0, Lin);
+    [Voice]
     // The kick-bass voice (voice.rs): a pitch envelope fired by every
     // gate — the note starts `pitch_env` semitones from its own pitch
     // and lands on it after `pitch_env_time` s along `pitch_env_curve`
@@ -404,6 +476,7 @@ param_table! {
     NoiseModeSel:    "noise_mode",     None,      (0.0, 2.0, Step);
     // The shape of a note bend (`C4:2>G3`): 0 straight, + early, - late
     BendCurve:       "bend_curve",     None,      (-1.0, 1.0, Lin);
+    [Macro]
     // The macros a patch names (macros.rs): one knob, many moved
     Macro1:          "macro1",         Some(44),  (0.0, 1.0, Lin);
     Macro2:          "macro2",         Some(45),  (0.0, 1.0, Lin);
@@ -413,13 +486,16 @@ param_table! {
     Macro6:          "macro6",         Some(49),  (0.0, 1.0, Lin);
     Macro7:          "macro7",         Some(50),  (0.0, 1.0, Lin);
     Macro8:          "macro8",         Some(51),  (0.0, 1.0, Lin);
+    [Tape]
     // The throat (sampler.rs, vox.rs): formants moved without moving the
     // pitch, in semitones, on a tape-deck slot or the voice box's voice;
     // and how much of each note's varispeed a slot's throat refuses
     // (1 = the recording's own formants at every key)
     SmpFormant:      "smp_formant",    None,      (-24.0, 24.0, Lin);
     SmpFormantKeep:  "smp_formant_keep", None,    (0.0, 1.0, Lin);
+    [Vox]
     VoxFormant:      "vox_formant",    None,      (-24.0, 24.0, Lin);
+    [Glitch]
     // Glitch inserts (glitch.rs): a beat repeat of 1/N notes, a reverser
     // in 1/N-note slices (below 1 = off), and a tape stop over N beats
     // (0 = running). On one track's strip as `automate <track>.stutter`;
@@ -432,6 +508,7 @@ param_table! {
     // curve, speed (1 - t/T)^C (1 = the constant rate)
     StutterHalve:    "stutter_halve",  None,      (0.0, 16.0, Lin);
     TapeStopCurve:   "tape_stop_curve", None,     (0.25, 4.0, Log);
+    [String]
     // The waveguide string (physical.rs, `track NAME string`): excitation
     // (0 pluck, 1 strike, 2 bow, 3 none: only the excite input), T60 of
     // the fundamental in seconds, high-partial damping (T60(f) = decay /
@@ -447,6 +524,7 @@ param_table! {
     StrHard:         "str_hard",       None,      (0.0, 1.0, Lin);
     StrPressure:     "str_pressure",   None,      (0.0, 1.0, Lin);
     StrMute:         "str_mute",       None,      (0.0, 1.0, Lin);
+    [Guitar]
     // The guitar (guitar/, `track NAME guitar`): the picking point as a
     // fraction of the scale from the saddle, plectrum 0 .. fingertip 1,
     // the edge the string slips off (0 hard: a plectrum's or a nail's ..
@@ -474,6 +552,7 @@ param_table! {
     GtrSlide:        "gtr_slide",      None,      (0.005, 1.0, Log);
     // the squeak of a finger moving along a wound string (0: none)
     GtrSqueak:       "gtr_squeak",     None,      (0.0, 1.0, Lin);
+    [Violin]
     // The violin (strings/violin.rs, `track NAME violin`): signed bow velocity
     // (m/s, + down-bow / - up-bow when automated), normal force (N), contact
     // point beta from bridge, vibrato depth (semitones), vibrato rate (Hz),
@@ -486,6 +565,7 @@ param_table! {
     VlnMute:         "vln_mute",       None,      (0.0, 1.0, Lin);
     VlnLoss:         "vln_loss",       None,      (0.0, 1.0, Lin);
     VlnHuman:        "vln_human",      None,      (0.0, 2.0, Lin);
+    [Piano]
     // The piano (piano/, `track NAME piano`): felt hardness (0.5 as voiced),
     // lid and brightness (0.5 as built), the unisons' mistuning, sustain
     // pedal (0..1, the dampers brush the strings between), una corda, how
@@ -503,11 +583,13 @@ param_table! {
     PnoMic:          "pno_mic",        None,      (0.0, 1.0, Lin);
     PnoDecay:        "pno_decay",      None,      (0.1, 4.0, Log);
     PnoStretch:      "pno_stretch",    None,      (0.0, 2.0, Lin);
+    [Violin]
     // how loud the bow arm plays, whisper to full voice: speed, force and
     // contact point move together (0.75 leaves every note as written)
     VlnDyn:          "vln_dyn",        None,      (0.0, 1.0, Lin);
     // how much slurred notes slide into each other
     VlnPort:         "vln_port",       None,      (0.0, 1.0, Lin);
+    [Modal]
     // The modal bank (physical.rs, `track NAME modal=bell`): excitation
     // (0 strike, 1 noise burst, 2 noise bow, 3 none), every T60 scaled,
     // high modes damped (t60 / (1 + damp (ratio - 1))), inharmonic stretch
@@ -526,6 +608,7 @@ param_table! {
     ModalMute:       "modal_mute",     None,      (0.0, 1.0, Lin);
     ModalSeed:       "modal_seed",     None,      (0.0, 65535.0, Step);
     ModalDiffuse:    "modal_diffuse",  None,      (0.0, 1.0, Lin);
+    [Plate]
     // The metal plate (plate/, `track NAME plate`): excitation (0 strike,
     // 1 bow, 2 only the excite input), the point it is touched at, mallet
     // hardness, bow pressure and speed, the mode a bowed note sings (0: the
@@ -554,8 +637,10 @@ param_table! {
     PltSpread:       "plt_spread",     None,      (0.0, 1.0, Lin);
     PltSplit:        "plt_split",      None,      (0.0, 60.0, Lin);
     PltMute:         "plt_mute",       None,      (0.0, 1.0, Lin);
+    [Excited]
     // How hard an instrument's `excite=` track drives its body (linear)
     ExciteGain:      "excite_gain",    None,      (0.0, 16.0, Lin);
+    [Grains]
     // The granular engine (granular.rs): grains from a live capture
     // buffer, on one track's strip (`automate pad.gran`) or unscoped
     // across the mix bus. `gran` is the wet/dry blend (0 = out); grain
@@ -575,9 +660,11 @@ param_table! {
     GranReverse:     "gran_reverse",   None,      (0.0, 1.0, Lin);
     GranFreeze:      "gran_freeze",    None,      (0.0, 1.0, Step);
     GranJitter:      "gran_jitter",    None,      (0.0, 1.0, Lin);
+    [Strip]
     // A track's send into the granular send engine (a `grains` line for
     // its knobs), like echo_send: 0..1 of the strip's signal
     GranSend:        "gran_send",      None,      (0.0, 1.0, Lin);
+    [Spectrum]
     // Spectral inserts (spectral_fx.rs): one short-time FFT processor on
     // one track's strip (`automate pad.spec_freeze`) or unscoped across
     // the mix bus. Freeze (0..1: the frame caught as it left 0, against
@@ -594,6 +681,7 @@ param_table! {
     SpecGate:        "spec_gate",      None,      (0.0, 96.0, Lin);
     SpecTilt:        "spec_tilt",      None,      (-12.0, 12.0, Lin);
     SpecMix:         "spec_mix",       None,      (0.0, 1.0, Lin);
+    [Place]
     // Binaural placement (binaural.rs), on one track's strip in place of
     // its pan: azimuth (degrees: 0 ahead, 90 right, -90 left, 180
     // behind; past +-180 it keeps turning), elevation (degrees), distance
@@ -609,6 +697,7 @@ param_table! {
     PosY:            "pos_y",          None,      (-100.0, 100.0, Lin);
     PosZ:            "pos_z",          None,      (-100.0, 100.0, Lin);
     Doppler:         "doppler",        None,      (0.0, 1.0, Lin);
+    [Body]
     // Bodies (body.rs): a track's strip (`body=glass`), or the mix bus
     // (a `body cathedral` line), heard inside a modelled object or room
     // through a convolution with its generated impulse response. Mix is
@@ -616,6 +705,7 @@ param_table! {
     // from the first body (0) to the second (`body=room..cathedral`, 1)
     BodyMix:         "body_mix",       None,      (0.0, 1.0, Lin);
     BodyMorph:       "body_morph",     None,      (0.0, 1.0, Lin);
+    [Additive]
     // The additive voice (additive.rs, `track NAME additive`): how many
     // partials sound, tilt (amp ratio^-tilt: 0 flat, 1 saw, 2 dark),
     // how far the even partials drop (1 leaves only the odd ones),
@@ -631,6 +721,7 @@ param_table! {
     AddCombFreq:     "add_comb_freq",  None,      (0.0, 1.0, Lin);
     AddCombPhase:    "add_comb_phase", None,      (-10000.0, 10000.0, Lin);
     AddWidth:        "add_width",      None,      (-1.0, 1.0, Lin);
+    [Growl]
     // The growl (growl.rs, `track NAME growl`): how far the mouth is open
     // (0 an `m`, 1 the vowels as they are; the mod wheel opens the rest), how
     // far the folds above the glottis shut and how unsteady the glottis is,
@@ -942,93 +1033,10 @@ impl Param {
             Param::Volume => vm.set_volume(value),
             Param::Output => vm.set_output(value),
             Param::Width => vm.set_width(value),
-            Param::TrackGain
-            | Param::TrackPan
-            | Param::TrackStereo
-            | Param::StereoFrom
-            | Param::MonoBelow
-            | Param::ReverbSend
-            | Param::SpringSend
-            | Param::ChorusSend
-            | Param::EchoSend
-            | Param::GranSend
-            | Param::DuckAmount
-            | Param::DuckRelease
-            | Param::DuckAttack
-            | Param::DuckHold
-            | Param::DuckLevel
-            | Param::TrackComp
-            | Param::ShapeDepth
-            | Param::ShapeSmooth
-            | Param::Dist
-            | Param::DistMode
-            | Param::DistMix
-            | Param::Ott
-            | Param::DeEss
-            | Param::EqLow
-            | Param::EqLowFreq
-            | Param::EqMid
-            | Param::EqMidFreq
-            | Param::EqMidQ
-            | Param::EqHigh
-            | Param::EqHighFreq
-            | Param::FltMode
-            | Param::FltCutoff
-            | Param::FltQ
-            | Param::FltDrive
-            | Param::FltMix
-            | Param::TrackWow
-            | Param::TrackFlutter
-            | Param::TrackAge
-            | Param::TrackHiss
-            | Param::XFm
-            | Param::XFilterFm
-            | Param::XRing
-            | Param::Feed
-            | Param::FeedTime
-            | Param::FeedTone
-            | Param::FeedLimit => vm.set_track_mix(0, self, value),
             Param::Clip => vm.set_master_clip(value),
             Param::Limit => vm.set_limit(value),
             Param::LimitCeiling => vm.set_limit_ceiling(value),
             Param::LimitRelease => vm.set_limit_release(value),
-            // unscoped, the glitch inserts sit across the bus
-            Param::Stutter
-            | Param::Reverse
-            | Param::TapeStop
-            | Param::StutterHalve
-            | Param::TapeStopCurve => vm.set_glitch(0, self, value),
-            // ...and so does the granular engine
-            Param::Gran
-            | Param::GranSize
-            | Param::GranDensity
-            | Param::GranPos
-            | Param::GranSpray
-            | Param::GranPitch
-            | Param::GranPitchScatter
-            | Param::GranPanScatter
-            | Param::GranReverse
-            | Param::GranFreeze
-            | Param::GranJitter => vm.set_granular(0, self, value),
-            Param::SpecFreeze
-            | Param::SpecBlur
-            | Param::SpecShift
-            | Param::SpecPitch
-            | Param::SpecMorph
-            | Param::SpecGate
-            | Param::SpecTilt
-            | Param::SpecMix => vm.set_spectral(0, self, value),
-            // a placement belongs to one track; the parser refuses it
-            // unscoped, and the bus has none
-            Param::Azimuth
-            | Param::Elevation
-            | Param::Distance
-            | Param::Orbit
-            | Param::PosX
-            | Param::PosY
-            | Param::PosZ
-            | Param::Doppler => {}
-            Param::BodyMix | Param::BodyMorph => vm.set_body(0, self, value),
             Param::ChorusMix => vm.set_chorus_mix(value),
             Param::WaveformSel => vm.set_waveform(waveform_from_value(value)),
             Param::Detune => vm.set_detune(value),
@@ -1115,45 +1123,6 @@ impl Param {
             Param::CompMakeup => vm.set_comp_makeup(value),
             Param::CompMix => vm.set_comp_mix(value),
             Param::CompScHpf => vm.set_comp_sc_hpf(value),
-            Param::BdLevel
-            | Param::BdTune
-            | Param::BdAttack
-            | Param::BdDecay
-            | Param::BdSweep
-            | Param::BdSweepTime
-            | Param::BdSweepCurve
-            | Param::BdDrive
-            | Param::SdLevel
-            | Param::SdTune
-            | Param::SdTone
-            | Param::SdSnappy
-            | Param::SdDecay
-            | Param::RsLevel
-            | Param::RsTune
-            | Param::CpLevel
-            | Param::CpDecay
-            | Param::HhLevel
-            | Param::HhTune
-            | Param::HhMetal
-            | Param::ChDecay
-            | Param::OhDecay
-            | Param::TomLevel
-            | Param::TomDecay
-            | Param::LowTomTune
-            | Param::MidTomTune
-            | Param::HighTomTune
-            | Param::CrashLevel
-            | Param::CrashTune
-            | Param::CrashDecay
-            | Param::RideLevel
-            | Param::RideTune
-            | Param::RideDecay
-            | Param::DrumDrive
-            | Param::DrumTone
-            | Param::DrumKit
-            | Param::BreakRoom
-            | Param::BreakDust
-            | Param::Drum909 => vm.set_drum_knob(self, value),
             Param::DrumKeys => vm.set_drum_keys(value),
             Param::VoxLevel => vm.set_vox_level(value),
             Param::VoxDry => vm.set_vox_dry(value),
@@ -1163,142 +1132,52 @@ impl Param {
             Param::VoxModeSel => vm.set_vox_mode(value),
             Param::VoxIntonation => vm.set_vox_intonation(value),
             Param::VoxFormant => vm.set_vox_formant(value),
-            // Un-addressed sampler automation reaches every slot (the
-            // per-track path routes by channel before it gets here)
-            Param::SmpPitch
-            | Param::SmpStart
-            | Param::SmpGain
-            | Param::SmpPan
-            | Param::SmpAttack
-            | Param::SmpRelease
-            | Param::SmpCutoff
-            | Param::SmpRes
-            | Param::SmpFormant
-            | Param::SmpFormantKeep => vm.set_sampler_all(self, value),
-            Param::PitchEnv
-            | Param::PitchEnvTime
-            | Param::PitchEnvCurve
-            | Param::KeySync
-            | Param::ShaperDrive
-            | Param::ShaperModeSel
-            | Param::Supersaw
-            | Param::Osc1Level
-            | Param::SupersawDetune
-            | Param::SupersawMix
-            | Param::NoiseOsc
-            | Param::NoiseCutoff
-            | Param::NoiseRes
-            | Param::NoiseModeSel
-            | Param::BendCurve => vm.set_source_param(self, value),
-            Param::Macro1
-            | Param::Macro2
-            | Param::Macro3
-            | Param::Macro4
-            | Param::Macro5
-            | Param::Macro6
-            | Param::Macro7
-            | Param::Macro8 => {} // (taken above)
-            // Un-addressed, an instrument knob turns every instrument
-            // that has it (a track prefix routes by channel first)
-            Param::StrExcite
-            | Param::StrDecay
-            | Param::StrDamp
-            | Param::StrStiff
-            | Param::StrPos
-            | Param::StrHard
-            | Param::StrPressure
-            | Param::StrMute
-            | Param::ModalExcite
-            | Param::ModalDecay
-            | Param::ModalDamp
-            | Param::ModalStretch
-            | Param::ModalBright
-            | Param::ModalSpread
-            | Param::ModalModes
-            | Param::ModalHard
-            | Param::ModalBurst
-            | Param::ModalMute
-            | Param::ModalSeed
-            | Param::ModalDiffuse
-            | Param::ExciteGain
-            | Param::AddPartials
-            | Param::AddTilt
-            | Param::AddOdd
-            | Param::AddStretch
-            | Param::AddSpread
-            | Param::AddCombDepth
-            | Param::AddCombFreq
-            | Param::AddCombPhase
-            | Param::AddWidth
-            | Param::GrlOpen
-            | Param::GrlRough
-            | Param::GrlFold
-            | Param::GrlSize
-            | Param::GrlBreath
-            | Param::GrlPath
-            | Param::GrlWalk
-            | Param::GtrPos
-            | Param::GtrFinger
-            | Param::GtrEdge
-            | Param::GtrPalm
-            | Param::GtrAction
-            | Param::GtrStrum
-            | Param::GtrHuman
-            | Param::GtrVibRate
-            | Param::GtrAngle
-            | Param::GtrLoss
-            | Param::GtrPush
-            | Param::GtrSlide
-            | Param::GtrSqueak
-            | Param::VlnBow
-            | Param::VlnForce
-            | Param::VlnPos
-            | Param::VlnVib
-            | Param::VlnVibRate
-            | Param::VlnMute
-            | Param::VlnLoss
-            | Param::VlnHuman
-            | Param::PnoTone
-            | Param::PnoLid
-            | Param::PnoDetune
-            | Param::PnoPedal
-            | Param::PnoCorda
-            | Param::PnoRes
-            | Param::PnoNoise
-            | Param::PnoWidth
-            | Param::PnoMic
-            | Param::PnoDecay
-            | Param::PnoStretch
-            | Param::VlnDyn
-            | Param::VlnPort
-            | Param::PltExcite
-            | Param::PltX
-            | Param::PltY
-            | Param::PltHard
-            | Param::PltForce
-            | Param::PltSpeed
-            | Param::PltMode
-            | Param::PltTune
-            | Param::PltAim
-            | Param::PltTouch
-            | Param::PltTouchX
-            | Param::PltTouchY
-            | Param::PltHold
-            | Param::PltDecay
-            | Param::PltDamp
-            | Param::PltBloom
-            | Param::PltBright
-            | Param::PltSpread
-            | Param::PltSplit
-            | Param::PltMute => vm.set_instrument_all(self, value),
-            // (one track's own: there is none for all of them)
-            Param::Knob(_) => {}
+            _ => match self.home() {
+                Home::Voice => vm.set_source_param(self, value),
+                Home::Drum => vm.set_drum_knob(self, value),
+                Home::Strip => vm.set_track_mix(0, self, value),
+                // the inserts sit across the bus
+                Home::Glitch => vm.set_glitch(0, self, value),
+                Home::Grains => vm.set_granular(0, self, value),
+                Home::Spectrum => vm.set_spectral(0, self, value),
+                Home::Body => vm.set_body(0, self, value),
+                // every slot, and every instrument that has the knob (a
+                // track's name in front routes by channel before it gets here)
+                Home::Tape => vm.set_sampler_all(self, value),
+                Home::String | Home::Modal | Home::Plate | Home::Additive | Home::Growl | Home::Guitar
+                | Home::Violin | Home::Piano | Home::Excited => vm.set_instrument_all(self, value),
+                // One track's own: there is none for all of them. (The parser
+                // refuses a place without a track.)
+                Home::Place | Home::Synth => {}
+                Home::Macro => {} // (taken above)
+                Home::Mix | Home::Comp | Home::Hands | Home::Vox => {
+                    debug_assert!(false, "`{}` turns nothing", self.name())
+                }
+            },
         }
     }
 
     /// Whether this knob is part of a voice's patch.
     pub(crate) fn is_voice(self) -> bool {
-        self.apply_to_params(&mut ParamValues::default(), self.range().0)
+        matches!(self.home(), Home::Voice | Home::Macro)
+    }
+
+    /// Whether it is a knob of the body a track plays (the parser checks the
+    /// family against the track's kind).
+    pub(crate) fn is_instrument(self) -> bool {
+        matches!(
+            self.home(),
+            Home::String
+                | Home::Modal
+                | Home::Plate
+                | Home::Additive
+                | Home::Growl
+                | Home::Guitar
+                | Home::Violin
+                | Home::Piano
+                | Home::Excited
+                | Home::Synth
+        )
     }
 
     /// Whether automation addressed to one track's channel lands on that
@@ -1312,14 +1191,11 @@ impl Param {
     /// so `automate buzz.noise` used to noise up the whole mix.
     pub(crate) fn reaches_track(self, channel: u16) -> bool {
         use Param as P;
-        let glitch = matches!(
-            self,
-            P::Stutter | P::Reverse | P::TapeStop | P::StutterHalve | P::TapeStopCurve
-        );
+        let home = self.home();
         // `bus mix` rides the finished mix: its fader, EQ, duck, shaper and
         // the bus glitch; a group bus is a strip and nothing else
         if channel == crate::voice_manager::MIX_CHANNEL {
-            return glitch
+            return home == Home::Glitch
                 || crate::inserts::EqKnob::of_param(self).is_some()
                 || matches!(
                     self,
@@ -1334,77 +1210,16 @@ impl Param {
                 );
         }
         if crate::voice_manager::bus_for_channel(channel).is_some() {
-            return glitch || self.is_strip() || self.is_strip_comp_knob();
+            return matches!(home, Home::Glitch | Home::Strip | Home::Comp);
         }
-        if self.is_voice() {
-            return true;
-        }
-        if self.is_strip() || self.is_strip_comp_knob() || self.is_strip_insert() {
-            return true;
-        }
-        match self {
-            P::Stutter | P::Reverse | P::TapeStop | P::StutterHalve | P::TapeStopCurve => true,
-            P::SmpPitch
-            | P::SmpStart
-            | P::SmpGain
-            | P::SmpPan
-            | P::SmpAttack
-            | P::SmpRelease
-            | P::SmpCutoff
-            | P::SmpRes
-            | P::SmpFormant
-            | P::SmpFormantKeep => crate::sampler::slot_for_channel(channel).is_some(),
-            P::BdLevel
-            | P::BdTune
-            | P::BdAttack
-            | P::BdDecay
-            | P::BdSweep
-            | P::BdSweepTime
-            | P::BdSweepCurve
-            | P::BdDrive
-            | P::SdLevel
-            | P::SdTune
-            | P::SdTone
-            | P::SdSnappy
-            | P::SdDecay
-            | P::RsLevel
-            | P::RsTune
-            | P::CpLevel
-            | P::CpDecay
-            | P::HhLevel
-            | P::HhTune
-            | P::HhMetal
-            | P::ChDecay
-            | P::OhDecay
-            | P::TomLevel
-            | P::TomDecay
-            | P::LowTomTune
-            | P::MidTomTune
-            | P::HighTomTune
-            | P::CrashLevel
-            | P::CrashTune
-            | P::CrashDecay
-            | P::RideLevel
-            | P::RideTune
-            | P::RideDecay
-            | P::DrumDrive
-            | P::DrumTone
-            | P::DrumKit
-            | P::BreakRoom
-            | P::BreakDust
-            | P::Drum909 => crate::drums::kit_for_channel(channel).is_some(),
-            P::VoxLevel
-            | P::VoxDry
-            | P::VoxBreath
-            | P::VoxClarity
-            | P::VoxVibrato
-            | P::VoxModeSel
-            | P::VoxIntonation
-            | P::VoxFormant => channel == crate::vox::VOX_CHANNEL,
-            _ if crate::physical::is_instrument_param(self) => {
-                crate::physical::instrument_for_channel(channel).is_some()
-            }
-            _ => false,
+        match home {
+            Home::Mix | Home::Hands => false,
+            Home::Voice | Home::Macro | Home::Strip | Home::Comp => true,
+            Home::Glitch | Home::Grains | Home::Spectrum | Home::Body | Home::Place => true,
+            Home::Tape => crate::sampler::slot_for_channel(channel).is_some(),
+            Home::Drum => crate::drums::kit_for_channel(channel).is_some(),
+            Home::Vox => channel == crate::vox::VOX_CHANNEL,
+            _ => crate::physical::instrument_for_channel(channel).is_some(),
         }
     }
 
@@ -1412,75 +1227,12 @@ impl Param {
     /// a track-line option (`gain=0.8`) and a scoped lane
     /// (`automate lead.gain`). Unscoped, it turns the panel channel's strip.
     pub(crate) fn is_strip(self) -> bool {
-        use Param as P;
-        matches!(
-            self,
-            P::TrackGain
-                | P::TrackPan
-                | P::TrackStereo
-                | P::StereoFrom
-                | P::MonoBelow
-                | P::ReverbSend
-                | P::SpringSend
-                | P::ChorusSend
-                | P::EchoSend
-                | P::GranSend
-                | P::DuckAmount
-                | P::DuckRelease
-                | P::DuckAttack
-                | P::DuckHold
-                | P::DuckLevel
-                | P::TrackComp
-                | P::ShapeDepth
-                | P::ShapeSmooth
-                | P::Dist
-                | P::DistMode
-                | P::DistMix
-                | P::Ott
-                | P::DeEss
-                | P::EqLow
-                | P::EqLowFreq
-                | P::EqMid
-                | P::EqMidFreq
-                | P::EqMidQ
-                | P::EqHigh
-                | P::EqHighFreq
-                | P::FltMode
-                | P::FltCutoff
-                | P::FltQ
-                | P::FltDrive
-                | P::FltMix
-                | P::TrackWow
-                | P::TrackFlutter
-                | P::TrackAge
-                | P::TrackHiss
-                | P::XFm
-                | P::XFilterFm
-                | P::XRing
-                | P::Feed
-                | P::FeedTime
-                | P::FeedTone
-                | P::FeedLimit
-        )
+        self.home() == Home::Strip
     }
 
     /// The granular engine's knobs (granular.rs).
     pub(crate) fn is_granular(self) -> bool {
-        use Param as P;
-        matches!(
-            self,
-            P::Gran
-                | P::GranSize
-                | P::GranDensity
-                | P::GranPos
-                | P::GranSpray
-                | P::GranPitch
-                | P::GranPitchScatter
-                | P::GranPanScatter
-                | P::GranReverse
-                | P::GranFreeze
-                | P::GranJitter
-        )
+        self.home() == Home::Grains
     }
 
     /// An insert a track's strip builds when a song first touches it (or
@@ -1498,46 +1250,23 @@ impl Param {
 
     /// The glitch inserts' controls (glitch.rs): on a track's strip, or unscoped on the bus.
     pub(crate) fn is_glitch(self) -> bool {
-        use Param as P;
-        matches!(self, P::Stutter | P::Reverse | P::TapeStop | P::StutterHalve | P::TapeStopCurve)
+        self.home() == Home::Glitch
     }
 
     /// A body's controls (body.rs): on a track with `body=`, or unscoped
     /// on the bus's `body` line.
     pub(crate) fn is_body(self) -> bool {
-        matches!(self, Param::BodyMix | Param::BodyMorph)
+        self.home() == Home::Body
     }
 
     /// The binaural placement's controls (binaural.rs): one track's own.
     pub(crate) fn is_binaural(self) -> bool {
-        use Param as P;
-        matches!(
-            self,
-            P::Azimuth
-                | P::Elevation
-                | P::Distance
-                | P::Orbit
-                | P::PosX
-                | P::PosY
-                | P::PosZ
-                | P::Doppler
-        )
+        self.home() == Home::Place
     }
 
     /// The spectral inserts' knobs (spectral_fx.rs).
     pub(crate) fn is_spectral(self) -> bool {
-        use Param as P;
-        matches!(
-            self,
-            P::SpecFreeze
-                | P::SpecBlur
-                | P::SpecShift
-                | P::SpecPitch
-                | P::SpecMorph
-                | P::SpecGate
-                | P::SpecTilt
-                | P::SpecMix
-        )
+        self.home() == Home::Spectrum
     }
 
     /// The bus compressor's knobs. Unscoped they turn the mix-bus
@@ -1545,17 +1274,7 @@ impl Param {
     /// `comp_ratio=` on its track line) they turn that track's strip
     /// compressor, the one `comp=` puts in.
     pub(crate) fn is_strip_comp_knob(self) -> bool {
-        use Param as P;
-        matches!(
-            self,
-            P::CompThreshold
-                | P::CompRatio
-                | P::CompAttack
-                | P::CompRelease
-                | P::CompMakeup
-                | P::CompMix
-                | P::CompScHpf
-        )
+        self.home() == Home::Comp
     }
 
     /// The values the engine takes for this parameter: the table range,

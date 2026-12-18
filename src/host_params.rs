@@ -16,10 +16,10 @@
 // exact same way.
 //
 // COMPLETENESS IS ENFORCED: every `Param` in `song::PARAM_DEFS` is either in
-// the presentation table below or in `EXCLUDED` (the MIDI/performance events
-// and song-desk lanes that are not host-automation knobs). A parameter that
-// is neither fails `every_param_is_accounted_for`, so a new engine knob
-// cannot silently go missing from Logic.
+// the presentation table below or one that `every_param_is_accounted_for`
+// says why no host has a knob for (played on keys and wheels, or a thing only
+// a song's tracks have). A parameter that is neither fails that test, so a new
+// engine knob cannot silently go missing from Logic.
 //
 // ORDER is the Audio Unit parameter-ID order (the AU uses each entry's index
 // as its AudioUnitParameterID) and the CLAP/VST3 display order. Saved projects
@@ -669,243 +669,6 @@ const PRESENTATION: &[Row] = &[
     sel (Param::Drum909,        "909 Version",           DRUM_909_NAMES),
 ];
 
-/// Parameters that are NOT host-automation knobs and are deliberately kept
-/// off the surface. They still exist in the engine and reach it by their own
-/// route; exposing them as static Logic knobs would be meaningless.
-///
-///  - MIDI / performance events: they arrive as note/CC/pitch-bend messages
-///    or as the UI's keyboard register, not as automation.
-///  - The voice box (vocoder): inert without a modulator source (lyrics or a
-///    recording), which the plugin instrument has no way to feed.
-///  - The tape deck (sampler): routes to sampler slots; the plugin has no
-///    loaded reel.
-///  - The mixer desk: per-track, channel-scoped strip controls addressed as
-///    `track.param` inside a song — no single global meaning in a plugin.
-///
-/// Referenced only by the completeness test; it documents intent for readers
-/// and is the backstop that keeps the surface honest.
-#[cfg_attr(not(test), allow(dead_code))]
-const EXCLUDED: &[Param] = &[
-    // MIDI / performance
-    Param::UiOctave,
-    Param::PitchBendSemis,
-    Param::ModWheel,
-    Param::SustainPedal,
-    // Voice box
-    Param::VoxLevel,
-    Param::VoxDry,
-    Param::VoxBreath,
-    Param::VoxClarity,
-    Param::VoxVibrato,
-    Param::VoxModeSel,
-    Param::VoxIntonation,
-    // Tape deck (sampler slots)
-    Param::SmpPitch,
-    Param::SmpStart,
-    Param::SmpGain,
-    Param::SmpPan,
-    Param::SmpAttack,
-    Param::SmpRelease,
-    Param::SmpCutoff,
-    Param::SmpRes,
-    Param::SmpFormant,
-    Param::SmpFormantKeep,
-    Param::VoxFormant,
-    Param::Stutter,
-    Param::Reverse,
-    Param::TapeStop,
-    Param::Gran,
-    Param::GranSize,
-    Param::GranDensity,
-    Param::GranPos,
-    Param::GranSpray,
-    Param::GranPitch,
-    Param::GranPitchScatter,
-    Param::GranPanScatter,
-    Param::GranReverse,
-    Param::GranFreeze,
-    Param::GranJitter,
-    Param::GranSend,
-    Param::SpecFreeze,
-    Param::SpecBlur,
-    Param::SpecShift,
-    Param::SpecPitch,
-    Param::SpecMorph,
-    Param::SpecGate,
-    Param::SpecTilt,
-    Param::SpecMix,
-    Param::Azimuth,
-    Param::Elevation,
-    Param::Distance,
-    Param::Orbit,
-    Param::PosX,
-    Param::PosY,
-    Param::PosZ,
-    Param::Doppler,
-    Param::BodyMix,
-    Param::BodyMorph,
-    Param::StutterHalve,
-    Param::TapeStopCurve,
-    // Mixer desk (per-track strips, the song's post-effects arrangement
-    // trim, a track's own pitch CV) + the song-only chorus insert override
-    Param::Output,
-    Param::PitchShift,
-    Param::TrackGain,
-    Param::TrackPan,
-    Param::TrackStereo,
-    Param::StereoFrom,
-    Param::MonoBelow,
-    // a song part's first slot on the voice cards' fan
-    Param::SpreadCard,
-    Param::ReverbSend,
-    Param::SpringSend,
-    Param::ChorusSend,
-    Param::EchoSend,
-    Param::DuckAmount,
-    Param::DuckRelease,
-    Param::DuckAttack,
-    Param::DuckHold,
-    Param::DuckLevel,
-    Param::TrackComp,
-    Param::ShapeDepth,
-    Param::ShapeSmooth,
-    Param::Dist,
-    Param::DistMode,
-    Param::DistMix,
-    Param::Ott,
-    Param::DeEss,
-    Param::EqLow,
-    Param::EqLowFreq,
-    Param::EqMid,
-    Param::EqMidFreq,
-    Param::EqMidQ,
-    Param::EqHigh,
-    Param::EqHighFreq,
-    Param::FltMode,
-    Param::FltCutoff,
-    Param::FltQ,
-    Param::FltDrive,
-    Param::FltMix,
-    // (a track's own worn tape; the plug-in's is the TAPE section's)
-    Param::TrackWow,
-    Param::TrackFlutter,
-    Param::TrackAge,
-    Param::TrackHiss,
-    // Cross-track routes need a second track to listen to
-    Param::XFm,
-    Param::XFilterFm,
-    Param::XRing,
-    Param::Feed,
-    Param::FeedTime,
-    Param::FeedTone,
-    Param::FeedLimit,
-    Param::ChorusMix,
-    // Note bends are written on song notes (`C4:2>G3`); their curve has
-    // nothing to shape in a plugin
-    Param::BendCurve,
-    // The song's master peak control (a clipper and a look-ahead limiter
-    // before the arrangement trim): a mastering stage for bounces, not an
-    // instrument knob — a host has its own on the master bus
-    Param::Clip,
-    Param::Limit,
-    Param::LimitCeiling,
-    Param::LimitRelease,
-    // Physical-model instruments live on song tracks (`track NAME string`,
-    // `modal=`), each its own body; the plugin's voices are the synth's
-    Param::StrExcite,
-    Param::StrDecay,
-    Param::GtrPos,
-    Param::GtrFinger,
-    Param::GtrEdge,
-    Param::GtrPalm,
-    Param::GtrAction,
-    Param::GtrStrum,
-    Param::GtrHuman,
-    Param::GtrVibRate,
-    Param::GtrAngle,
-    Param::GtrPush,
-    Param::GtrLoss,
-    Param::GtrSlide,
-    Param::GtrSqueak,
-    Param::VlnBow,
-    Param::VlnForce,
-    Param::VlnPos,
-    Param::VlnVib,
-    Param::VlnVibRate,
-    Param::VlnMute,
-    Param::VlnLoss,
-    Param::VlnHuman,
-    Param::PnoTone,
-    Param::PnoLid,
-    Param::PnoDetune,
-    Param::PnoPedal,
-    Param::PnoCorda,
-    Param::PnoRes,
-    Param::PnoNoise,
-    Param::PnoWidth,
-    Param::PnoMic,
-    Param::PnoDecay,
-    Param::PnoStretch,
-    Param::VlnDyn,
-    Param::VlnPort,
-    // the metal plate
-    Param::PltExcite,
-    Param::PltX,
-    Param::PltY,
-    Param::PltHard,
-    Param::PltForce,
-    Param::PltSpeed,
-    Param::PltMode,
-    Param::PltTune,
-    Param::PltAim,
-    Param::PltTouch,
-    Param::PltTouchX,
-    Param::PltTouchY,
-    Param::PltHold,
-    Param::PltDecay,
-    Param::PltDamp,
-    Param::PltBloom,
-    Param::PltBright,
-    Param::PltSpread,
-    Param::PltSplit,
-    Param::PltMute,
-    Param::StrDamp,
-    Param::StrStiff,
-    Param::StrPos,
-    Param::StrHard,
-    Param::StrPressure,
-    Param::StrMute,
-    Param::ModalExcite,
-    Param::ModalDecay,
-    Param::ModalDamp,
-    Param::ModalStretch,
-    Param::ModalBright,
-    Param::ModalSpread,
-    Param::ModalModes,
-    Param::ModalHard,
-    Param::ModalBurst,
-    Param::ModalMute,
-    Param::ModalSeed,
-    Param::ModalDiffuse,
-    Param::ExciteGain,
-    Param::AddPartials,
-    Param::AddTilt,
-    Param::AddOdd,
-    Param::AddStretch,
-    Param::AddSpread,
-    Param::AddCombDepth,
-    Param::AddCombFreq,
-    Param::AddCombPhase,
-    Param::AddWidth,
-    Param::GrlOpen,
-    Param::GrlRough,
-    Param::GrlFold,
-    Param::GrlSize,
-    Param::GrlBreath,
-    Param::GrlPath,
-    Param::GrlWalk,
-];
-
 /// THE host parameter table, built from the presentation rows above with
 /// each row's range/taper read straight from `Param::knob_range` (the
 /// table range, except the 909 voice levels' stock 0..1). Order here is
@@ -1317,19 +1080,46 @@ mod tests {
     }
 
     use super::*;
-    use crate::song::PARAM_DEFS;
+    use crate::song::{Home, PARAM_DEFS};
+
+    /// Why no host has a knob for it. It is in the engine and reaches it by
+    /// its own way; standing in Logic's list it would mean nothing.
+    fn kept_from_hosts(p: Param) -> bool {
+        match p.home() {
+            // They come as note, controller and pitch-bend messages, or are
+            // the register the keyboard on the screen sits at
+            Home::Hands => p != Param::DrumKeys,
+            // Tracks of a song: a voice box with words to sing, a tape deck
+            // with reels in it, bodies that are played
+            Home::Vox | Home::Tape => true,
+            _ if p.is_instrument() => true,
+            // The desk: `track.param`, with no meaning for a whole plug-in
+            Home::Strip | Home::Glitch | Home::Grains | Home::Spectrum | Home::Body | Home::Place => true,
+            // A track's own pitch CV, a song part's first slot on the voice
+            // cards' fan, and the curve of a song note's bend (`C4:2>G3`)
+            Home::Voice => matches!(p, Param::PitchShift | Param::SpreadCard | Param::BendCurve),
+            // The song's trim after the effects, its chorus insert and its
+            // peak control: a mastering stage for bounces, where a host has
+            // its own on the master bus
+            Home::Mix => matches!(
+                p,
+                Param::Output | Param::ChorusMix | Param::Clip | Param::Limit | Param::LimitCeiling | Param::LimitRelease
+            ),
+            _ => false,
+        }
+    }
 
     /// Structural completeness: every engine parameter is either presented
-    /// to hosts or explicitly excluded — never silently dropped, never both.
+    /// to hosts or explicitly kept from them — never silently dropped, never both.
     #[test]
     fn every_param_is_accounted_for() {
         for def in PARAM_DEFS {
             let p = def.param;
             let presented = PRESENTATION.iter().any(|r| r.param == p);
-            let excluded = EXCLUDED.contains(&p);
+            let excluded = kept_from_hosts(p);
             assert!(
                 presented ^ excluded,
-                "{} must be in exactly one of PRESENTATION / EXCLUDED (presented={presented}, excluded={excluded})",
+                "{} must be in PRESENTATION or kept from hosts, and not both (presented={presented}, excluded={excluded})",
                 def.name
             );
         }

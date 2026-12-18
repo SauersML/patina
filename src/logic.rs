@@ -35,7 +35,7 @@ use crate::host_params::{self, Display, ParamDef};
 use crate::json::{list, text};
 use crate::macros::{in_a_patch, of_channel, Wiring, MACROS};
 use crate::midi_write::{self, Ticks};
-use crate::song::{EventKind, Param, Song, PARAM_DEFS};
+use crate::song::{EventKind, Home, Param, Song, PARAM_DEFS};
 use crate::voice_manager::{bus_for_channel, ParamValues, VoiceManager, MIX_CHANNEL};
 
 /// The most points one lane has, and how far it may be from the song's in
@@ -53,9 +53,7 @@ fn is_room(p: Param) -> bool {
 
 /// What lies over the whole mix when a song turns it without naming a track.
 fn is_over_all(p: Param) -> bool {
-    use Param as P;
-    let glitch = matches!(p, P::Stutter | P::Reverse | P::TapeStop | P::StutterHalve | P::TapeStopCurve);
-    is_room(p) || p.is_granular() || p.is_spectral() || p.is_body() || glitch
+    is_room(p) || matches!(p.home(), Home::Glitch | Home::Grains | Home::Spectrum | Home::Body)
 }
 
 /// A knob of the kits, the voice box, the tape deck or an instrument. Whatever has one comes as a recording, and `dry`

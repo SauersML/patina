@@ -503,7 +503,7 @@ const _: () = assert!(KEYS == KEY_HI - KEY_LO + 1);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{piano::is_piano_param, song::PARAM_DEFS};
+    use crate::song::{Home, PARAM_DEFS};
 
     const SR: f32 = 48000.0;
 
@@ -651,7 +651,7 @@ mod tests {
     /// next one added is asked too.)
     #[test]
     fn a_struck_key_is_as_good_as_new() {
-        let knobs = PARAM_DEFS.iter().map(|d| d.param).filter(|k| is_piano_param(*k));
+        let knobs = PARAM_DEFS.iter().map(|d| d.param).filter(|k| k.home() == Home::Piano);
         let mut p = piano(Preset::Grand);
         let mut changed = 0;
         for (n, knob) in knobs.enumerate() {
