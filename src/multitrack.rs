@@ -40,7 +40,6 @@ pub fn render_multitrack(mut song: Song, dir: &str, options: &RenderOptions) -> 
         options.threads,
         cut.heard.clone(),
         Outputs::Strips(&channels),
-        crate::song::card_lanes(),
     );
     let path = |name: &str| format!("{}/{name}.wav", dir.trim_end_matches('/'));
     let mut files = parts.iter().map(|p| WavFile::create(&path(&p.0), n)).collect::<Result<Vec<_>>>()?;

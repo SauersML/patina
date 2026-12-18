@@ -2544,8 +2544,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             song.events.len()
         );
         let notes = SongNotes::from_song(&song);
-        let frames =
-            crate::song::render_offline(&song, 48000.0).with_card_lanes(crate::song::card_lanes());
+        let frames = crate::song::render_offline(&song, 48000.0);
         feel(frames, 48000.0, settings, Some(&notes))
     };
     let mut text = report(&felt, &input);

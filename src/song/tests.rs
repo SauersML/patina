@@ -1236,38 +1236,6 @@ fn sharps_survive_comment_stripping() {
     assert_eq!(ons, 3);
 }
 
-/// Cards rendered on several threads and summed in voice order must be
-/// the serial render, sample for sample: the pool is a speedup, never a
-/// different instrument.
-#[test]
-fn parallel_cards_are_bit_identical() {
-    let song = parse_song(
-        "bpm 120\ntail 0.5\n\
-             track pad patch=tidewater\n[C3 E3 G3 B3]:4 [F3 A3 C4]:4\n\
-             track lead patch=init echo_send=0.3\n(C5:0.5 G4:0.5 E5:1)x4\n\
-             automate cutoff\n400 3000:8@exp\n",
-    )
-    .unwrap();
-    let serial: Vec<(f32, f32)> = render_offline(&song, 48000.0).collect();
-    let parallel: Vec<(f32, f32)> =
-        render_offline(&song, 48000.0).with_card_lanes(3).collect();
-    // after a stall the owner renders alone for a while, then hands the
-    // cards back to the lanes: still the same render
-    let stalled: Vec<(f32, f32)> = render_offline(&song, 48000.0)
-        .with_card_lanes(3)
-        .with_stalled_lanes(50_000)
-        .collect();
-    for (name, other) in [("parallel", &parallel), ("after a stall", &stalled)] {
-        assert_eq!(serial.len(), other.len());
-        for (i, (s, p)) in serial.iter().zip(other.iter()).enumerate() {
-            assert!(
-                s.0.to_bits() == p.0.to_bits() && s.1.to_bits() == p.1.to_bits(),
-                "sample {i}: serial {s:?} vs {name} {p:?}"
-            );
-        }
-    }
-}
-
 /// `spread_mode=1` fans a chord out from its bass the same way every
 /// time it is struck: the lowest note in the middle, then right, left,
 /// right and left again a step wider each pair; a note let go frees

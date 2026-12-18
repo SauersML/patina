@@ -1229,10 +1229,6 @@ RENDER OPTIONS (also the `bounce` example's):
 {render}
 {audition}
 
-ENVIRONMENT:
-    PATINA_LANES=N   --render runs its voice cards on N threads: the same samples,
-                     sooner only where that many cores have nothing else to do
-
 THE MANUAL of this version, how to write a song first of all:
     https://github.com/SauersML/patina/blob/v{version}/docs/songs.md";
 

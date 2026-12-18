@@ -175,7 +175,6 @@ fn render_stems_cut(
             threads,
             None,
             crate::pipeline::Outputs::Stems(&channels),
-            crate::song::card_lanes(),
         );
         let mut files = tapped
             .iter()
@@ -527,8 +526,7 @@ fn render_cut(
     println!("Rendering {} events...", song.events.len());
     let start = std::time::Instant::now();
     let cpu = cpu_seconds();
-    let (frames, n) = frames_of(song, cut, options.threads);
-    let mut frames = frames.with_card_lanes(crate::song::card_lanes());
+    let (mut frames, n) = frames_of(song, cut, options.threads);
     let mut mastering = std::time::Duration::ZERO;
     let (peak, rms, lufs) = match options.lufs {
         None => write_wav(path, frames.by_ref().take(n), options.normalize, options.format)?,
