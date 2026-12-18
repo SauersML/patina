@@ -561,3 +561,39 @@ fn what_only_the_note_knows_comes_in() {
     assert!(finds(&mut next, &note, &file));
     all_there(&next, &["# saved\n", "# lark\n"]);
 }
+
+#[test]
+fn how_long_after_a_kill() {
+    let mut said = String::new();
+    for (lines, edits) in [(300, 400), (4000, 400), (4000, 3000)] {
+        let long: String = (0..lines).map(|n| format!("C4:1 D4 E4 F4 # {n} la la la la la la la la la la\n")).collect();
+        let mut three = Three::new(&(SONG.to_string() + &long));
+        let mut note = String::new();
+        for n in 0..edits {
+            let who = n % 3;
+            says(&mut three.songs[who], &format!("# {} la la", (n * 7) % lines), &format!(" new {n}"));
+            if n + 40 > edits {
+                three.meet(&EVERYBODY);
+                let since = std::time::Instant::now();
+                note = killed(&mut three.songs[CROW]);
+                if n + 1 == edits {
+                    said += &format!("note of {} bytes: {:?}; ", note.len(), since.elapsed());
+                }
+            }
+        }
+        let saved = with(three.songs[CROW].text(), "# one\n", "# more\n");
+        for n in 0..12 {
+            says(&mut three.songs[1 + n % 2], "# two\n", &format!("# late {n}\n"));
+        }
+        let mut next = three.next("crow.bbbbb");
+        let since = std::time::Instant::now();
+        let stood = next.recall(&note)[0];
+        said += &format!("{} kB, {edits} edits, recall: {:?}; ", saved.len() / 1000, since.elapsed());
+        next.save().unwrap();
+        let since = std::time::Instant::now();
+        next.outside_before(&saved, stood).unwrap().unwrap();
+        said += &format!("outside_before: {:?}\n", since.elapsed());
+        all_there(&next, &["# more\n", "# late 0\n", "# late 11\n"]);
+    }
+    panic!("{said}");
+}
