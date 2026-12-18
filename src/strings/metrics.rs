@@ -1,10 +1,8 @@
 // src/strings/metrics.rs
 //
-// Shared acoustic measurement and verification utilities for string instruments:
-// heterodyne phase/amplitude estimation, partial tracking, inharmonicity fit,
-// T60 decay estimation, Helmholtz bowed-string metrics, and body admittance sweeps.
+// What the strings' tests measure with: a partial's phase and size, its pitch and
+// how it fades, and how cleanly a bowed string sticks and slips.
 
-use super::body::AcousticBody;
 use std::f64::consts::PI;
 
 /// Pitch interval in cents between `actual` and `target` Hz.
@@ -29,25 +27,6 @@ pub fn heterodyne(x: &[f64], sr: f64, hz: f64, start: usize, win: usize) -> (f64
         let (sn, cs) = (-w0 * n as f64).sin_cos();
         re += xn * w * cs;
         im += xn * w * sn;
-    }
-    (im.atan2(re), (re * re + im * im).sqrt() * 2.0 / (0.5 * win as f64))
-}
-
-/// Same as [`heterodyne`] for `f32` audio buffers.
-pub fn heterodyne_f32(x: &[f32], sr: f64, hz: f64, start: usize, win: usize) -> (f64, f64) {
-    if win == 0 || start >= x.len() {
-        return (0.0, 0.0);
-    }
-    let (mut re, mut im) = (0.0, 0.0);
-    let w0 = 2.0 * PI * hz / sr;
-    let inv_win = 1.0 / win as f64;
-    let end = (start + win).min(x.len());
-    for (i, &xn) in x[start..end].iter().enumerate() {
-        let n = start + i;
-        let w = 0.5 - 0.5 * (2.0 * PI * i as f64 * inv_win).cos();
-        let (sn, cs) = (-w0 * n as f64).sin_cos();
-        re += xn as f64 * w * cs;
-        im += xn as f64 * w * sn;
     }
     (im.atan2(re), (re * re + im * im).sqrt() * 2.0 / (0.5 * win as f64))
 }
@@ -91,33 +70,6 @@ pub fn partial_track(x: &[f64], sr: f64, guess: f64, tol: f64, t0: f64, t1: f64)
         f = refine(f, t0, t0 + h);
     }
     Some((f, best.1))
-}
-
-/// Same as [`partial_track`] for `f32` audio buffers.
-pub fn partial_track_f32(x: &[f32], sr: f64, guess: f64, tol: f64, t0: f64, t1: f64) -> Option<(f64, f64)> {
-    let x64: Vec<f64> = x.iter().map(|&v| v as f64).collect();
-    partial_track(&x64, sr, guess, tol, t0, t1)
-}
-
-/// Least-squares fit of `(f_k / k)^2 = f0^2 * (1 + B * k^2)`: returns `(f0, B)`.
-pub fn fit_b(parts: &[(f64, f64)]) -> (f64, f64) {
-    if parts.is_empty() {
-        return (0.0, 0.0);
-    }
-    let pts: Vec<(f64, f64)> = parts.iter().map(|&(k, f)| (k * k, (f / k) * (f / k))).collect();
-    let n = pts.len() as f64;
-    let (sx, sy) = pts.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
-    let (mx, my) = (sx / n, sy / n);
-    let (mut sxy, mut sxx) = (0.0, 0.0);
-    for p in &pts {
-        sxy += (p.0 - mx) * (p.1 - my);
-        sxx += (p.0 - mx) * (p.0 - mx);
-    }
-    let slope = if sxx > 0.0 { sxy / sxx } else { 0.0 };
-    let f0sq = my - slope * mx;
-    let f0 = f0sq.max(0.0).sqrt();
-    let b = if f0sq > 0.0 { slope / f0sq } else { 0.0 };
-    (f0, b)
 }
 
 /// T60 (seconds) of the component at `hz` over `[t0, t1]` via linear regression
@@ -220,43 +172,4 @@ pub fn helmholtz_metrics(
         harmonics_db,
         max_err_db,
     })
-}
-
-/// One frequency point from [`body_admittance_sweep`].
-#[derive(Clone, Copy, Debug)]
-pub struct AdmittancePoint {
-    pub hz: f64,
-    pub y_re: f64,
-    pub y_im: f64,
-    pub y_mag_db: f64,
-    pub p_mag_db: f64,
-}
-
-/// Log-spaced sweep of analytic driving-point vertical admittance `Y(f)` at
-/// saddle `string_idx` and far-field pressure response `|p/F|(f)`.
-pub fn body_admittance_sweep<const N: usize>(
-    body: &AcousticBody<N>,
-    string_idx: usize,
-    f_lo: f64,
-    f_hi: f64,
-    steps: usize,
-) -> Vec<AdmittancePoint> {
-    let steps = steps.max(2);
-    let mut out = Vec::with_capacity(steps);
-    let ratio = (f_hi / f_lo).ln();
-    for i in 0..steps {
-        let hz = f_lo * (ratio * i as f64 / (steps - 1) as f64).exp();
-        let (y_re, y_im) = body.admittance(hz, string_idx);
-        let y_mag = y_re.hypot(y_im);
-        let (p_re, p_im) = body.pressure_response(hz);
-        let p_mag = p_re.hypot(p_im);
-        out.push(AdmittancePoint {
-            hz,
-            y_re,
-            y_im,
-            y_mag_db: 20.0 * y_mag.max(1e-18).log10(),
-            p_mag_db: 20.0 * p_mag.max(1e-18).log10(),
-        });
-    }
-    out
 }
