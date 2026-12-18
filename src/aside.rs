@@ -1,5 +1,3 @@
-// src/aside.rs
-//
 // A new text takes the place of a file that others write in too. Nobody's save is written
 // over, and there is a whole song in the folder at every moment.
 //
@@ -14,6 +12,9 @@
 // Each of these names exists once: it has the mark of the program that made it, which is new
 // at every start, and a number. So nothing is ever moved over another file, however late a
 // network drive does it. Whether an old text may go isn't known here, so that is asked.
+//
+// Whoever had just found the old file, or has it open, can still write in it after it has given its
+// place. How long somebody looks there before it goes is up to whoever uses this.
 
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
