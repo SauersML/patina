@@ -14,6 +14,7 @@
 use super::effect::{self, Hands};
 use super::house::{House, News};
 use super::noted::UNNOTED;
+use super::sheet::can_come_back;
 use super::wish::{wishes, About, Wish};
 use super::{called, new_name, Aside, Change};
 use crate::hand::{Hand, Splice};
@@ -120,7 +121,8 @@ fn with_a_way(why: String, song: &Path, name: Option<&str>) -> String {
 }
 
 fn join(song: &Path, name: Option<&str>) -> Result<(), String> {
-    if !song.exists() {
+    // (or it has only given its place, and the new one is there in a moment)
+    if !song.exists() && !can_come_back(song) {
         println!("{} isn't here yet. I wait for it for a minute", song.display());
     }
     let way = |why: String| with_a_way(why, song, name);
