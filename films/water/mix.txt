@@ -1,0 +1,13 @@
+automate reverb_wet
+0.3
+automate reverb_decay
+0.86
+automate reverb_lowcut
+220
+automate reverb_pre
+0.03
+automate reverb_tone
+14000
+automate limit
+-2.5
+limit_holds samples
