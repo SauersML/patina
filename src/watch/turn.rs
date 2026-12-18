@@ -20,9 +20,11 @@ use crate::audition::Chase;
 use crate::drums::kit_for_channel;
 use crate::physical::instrument_for_channel;
 use crate::sampler::{slot_for_channel, PlayMode};
-use crate::song::{dispatch, end_seconds, sets_at_the_start, EventKind, Param, Player, Song, SongEvent, PARAM_DEFS};
+use crate::song::{
+    dispatch, end_seconds, sets_at_the_start, EventKind, Home, Param, Player, Song, SongEvent, PARAM_DEFS,
+};
 use crate::strings::violin::VlnEvent;
-use crate::voice_manager::{ChannelMix, ParamValues, VoiceManager};
+use crate::voice_manager::{ChannelMix, VoiceManager};
 use crate::vox::VOX_CHANNEL;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -175,8 +177,8 @@ impl Turn {
         let kits: Vec<u16> = numbers.fresh.iter().copied().filter(|c| kit_for_channel(*c).is_some()).collect();
         let mut by_hand = Vec::new();
         if !kits.is_empty() {
-            let (was, is, mut panel) = (knobs_set(old), knobs_set(new), ParamValues::default());
-            let all = PARAM_DEFS.iter().map(|def| def.param).filter(|&p| panel.drum_knob_mut(p).is_some());
+            let (was, is) = (knobs_set(old), knobs_set(new));
+            let all = PARAM_DEFS.iter().map(|def| def.param).filter(|p| p.home() == Home::Drum);
             by_hand.extend(all.filter(|p| !was.contains(p) && !is.contains(p)));
         }
         Some(Turn { at, frame, over, now, next_word, later, end, sets, joining, kits, by_hand, strips })

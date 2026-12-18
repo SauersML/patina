@@ -361,8 +361,7 @@ impl Player {
             Action::Param { param, value } => {
                 param.apply(vm, value);
                 // A sounding voice follows the panel, as its own keys do
-                let mut panel = vm.params;
-                if param.apply_to_params(&mut panel, value) {
+                if param.is_voice() {
                     for i in 0..OSC_VOICES {
                         let slot = self.slots[i];
                         if slot.held && !slot.sung {
@@ -724,7 +723,7 @@ fn is_voice_knob(param: Param) -> bool {
             | Param::SpringSend
             | Param::ChorusSend
             | Param::EchoSend
-    ) || param.apply_to_params(&mut ParamValues::default(), 0.0)
+    ) || param.is_voice()
 }
 
 /// A message's arguments, taken from the front.

@@ -211,15 +211,6 @@ fn at_rest(param: Param) -> Option<f32> {
     }
 }
 
-/// Where `param` stands in `p`. (A saved patch doesn't hold the pitch shift, so
-/// `read` doesn't know it.)
-fn stands(param: Param, p: &ParamValues) -> Option<f32> {
-    match param {
-        Param::PitchShift => Some(p.pitch_shift),
-        _ => param.read(p),
-    }
-}
-
 /// Whether `param` belongs to the drums, the instruments or the tapes.
 fn struck(param: Param) -> bool {
     let kinds = [DRUM_CHANNEL, SAMPLER_CHANNEL_BASE, INSTRUMENT_CHANNEL_BASE];
@@ -566,7 +557,7 @@ fn read_wire(slot: u8, item: &str) -> Result<Wire, String> {
 /// part of a patch only if a macro moves it.)
 pub fn heard(p: &ParamValues, param: Param) -> Option<f32> {
     let at = match param.read(p) {
-        None if p.wiring.has(param) => stands(param, p),
+        None if p.wiring.has(param) => param.kept(p),
         at => at,
     };
     Some(p.wiring.carry(param, at?, &p.macros))
@@ -754,7 +745,7 @@ impl Gang {
     /// Where the macros have knob `i` at this moment.
     fn place(&self, i: usize, p: Option<&ParamValues>) -> f32 {
         let wire = self.wiring.wires[i];
-        let kept = p.filter(|_| self.is_kept(wire.param)).and_then(|p| stands(wire.param, p));
+        let kept = p.filter(|_| self.is_kept(wire.param)).and_then(|p| wire.param.kept(p));
         wire.moved(kept.unwrap_or(self.stands[i]), self.ways[i])
     }
 
@@ -776,7 +767,7 @@ impl Gang {
         let mut heard = *p;
         for (wire, &way) in self.wiring.wires.iter().zip(&self.ways) {
             if way != 0.0 && on_card(wire.param) {
-                if let Some(stands) = stands(wire.param, p) {
+                if let Some(stands) = wire.param.kept(p) {
                     wire.param.apply_to_params(&mut heard, wire.moved(stands, way));
                 }
             }

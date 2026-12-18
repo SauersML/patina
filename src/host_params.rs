@@ -436,7 +436,7 @@ pub fn tail_seconds(value: impl Fn(Param) -> f32, bpm: f64) -> f32 {
 }
 
 /// Engine order for the waveform selector — the order of `Waveform as u8`,
-/// which is also the order `song::waveform_from_value` inverts. A host
+/// which is also the order `Waveform::of` (song/params.rs) inverts. A host
 /// selector index is therefore the exact value `Param::apply` expects, and
 /// the variant NAMES below sit in this same order. Nothing maps between two
 /// orderings, so a "picked Triangle, got Square" mismatch cannot occur.

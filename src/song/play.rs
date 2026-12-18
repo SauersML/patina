@@ -2,8 +2,8 @@
 // (`register_part`), its events (`dispatch`), and the two that send them on time,
 // a bounce (`OfflineRender`) and the live `Player`.
 
-use super::{EventKind, Param, Song, SongEvent};
-use crate::voice_manager::{ParamValues, VoiceManager};
+use super::{EventKind, Home, Param, Song, SongEvent};
+use crate::voice_manager::VoiceManager;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -646,8 +646,8 @@ pub(crate) fn sets_at_the_start(song: &Song) -> Vec<(Param, f32)> {
     let first = song.events.first().map_or(0.0, |e| e.time.max(0.0));
     let set = |e: &SongEvent| {
         let EventKind::Param { param, value, channel } = e.kind else { return None };
-        let drum = || ParamValues::default().drum_knob_mut(param).is_some();
-        (channel == 0 || channel == crate::drums::DRUM_CHANNEL && drum()).then_some((param, value))
+        let drum = param.home() == Home::Drum;
+        (channel == 0 || channel == crate::drums::DRUM_CHANNEL && drum).then_some((param, value))
     };
     song.events.iter().take_while(|e| e.time <= first).filter_map(set).collect()
 }

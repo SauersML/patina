@@ -695,10 +695,9 @@ impl Text {
 /// and those a track can't have for itself (its drums, its voice), which
 /// `set_channel_param` turns there too.
 fn knobs_set(song: &Song) -> HashSet<Param> {
-    let mut card = ParamValues::default();
-    let mut knob = |kind: &EventKind| match *kind {
-        EventKind::Param { param, value, channel } => {
-            let its_own = param.is_strip_comp_knob() || param.apply_to_params(&mut card, value);
+    let knob = |kind: &EventKind| match *kind {
+        EventKind::Param { param, channel, .. } => {
+            let its_own = param.is_strip_comp_knob() || param.is_voice();
             (channel == 0 || !its_own).then_some(param)
         }
         _ => None,
