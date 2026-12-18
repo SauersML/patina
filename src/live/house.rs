@@ -936,7 +936,8 @@ impl Host {
                     self.book.came(&room.song, version, *stood, seen);
                 }
                 (Some(_), Ok(text)) if !is_known => {
-                    let took = super::Took { knew: (version, Vec::new()), made: None, other: false, once: false };
+                    let knew = (version, Vec::new());
+                    let took = super::Took { knew, made: None, other: false, once: false, cut: false };
                     self.book.read(&room.song, *stood, aside.as_ref(), &took, text);
                 }
                 _ => {}
@@ -992,11 +993,10 @@ impl Host {
         let mut is_older = false;
         match read.and(text.as_ref().map_err(String::clone)) {
             Ok(text) => {
-                let is_cut = how.cut && room.song.with_its_end(text).is_some();
                 match if asks { room.song.asks(text, how) } else { room.song.takes(text, how) } {
                     Ok(took) => {
                         self.book.read(&room.song, *stood, aside.as_ref(), &took, text);
-                        says(&mut room, &took, text, is_cut, asks, is_first);
+                        says(&mut room, &took, text, asks, is_first);
                     }
                     Err(Refused::Older) => is_older = true,
                     Err(why) => room.broken = Some(why.to_string()),
@@ -1415,10 +1415,10 @@ fn say(room: &mut Room, what: String) {
 }
 
 /// What has come of a save, where that isn't what whoever saved it would think.
-fn says(room: &mut Room, took: &super::Took, text: &str, is_cut: bool, asks: bool, is_first: bool) {
+fn says(room: &mut Room, took: &super::Took, text: &str, asks: bool, is_first: bool) {
     let file = if room.own { "your file" } else { "the song's file" };
     let is_old = took.made.is_none() && text != room.song.text();
-    if took.once && is_cut {
+    if took.cut {
         let why = "whoever saved it may have been stopped in the middle, so that end stays";
         say(room, format!("the end of the song is missing in {file}: {why}. If it was meant, save it once more"));
     } else if room.own && is_old && !asks && !is_first {

@@ -210,7 +210,7 @@ impl Known {
             Line::Read(read) => {
                 let made = read.made.map(|line| song.recall(&line)).transpose()?;
                 let aside = read.aside.and_then(|(mark, number)| self.put(&mark, number));
-                let took = Took { knew: read.knew, made, other: read.other, once: read.once };
+                let took = Took { knew: read.knew, made, other: read.other, once: read.once, cut: false };
                 self.files.insert(read.stood, needs(&took));
                 song.takes_in(read.text.as_deref(), read.stood.is, &took, read.stood.when, aside);
             }

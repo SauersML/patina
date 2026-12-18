@@ -194,6 +194,16 @@ pub struct Went {
     pub now: Option<String>,
 }
 
+/// Does this lack just the end of the old text, as if somebody had been stopped while they wrote
+/// it? Then this is what it says with that end.
+fn with_its_end(old: &str, file: &str) -> Option<String> {
+    let all = Splice { at: 0, old: old.to_string(), new: file.to_string() };
+    let (at, new) = words::changes(old, &[all])?.pop()?;
+    let end = &old[at.clone()];
+    let is_cut = at.end == old.len() && end.len() > new.len() && end.starts_with(&new);
+    is_cut.then(|| format!("{}{end}", file.strip_suffix(&new).unwrap_or(file)))
+}
+
 /// How somebody has saved a text.
 #[derive(Clone, Copy, Default)]
 struct Saved {
@@ -219,6 +229,8 @@ pub(crate) struct Took {
     /// Not all of it was taken: the song has said this before, or it would take the whole song away.
     /// Saved once more it's meant.
     once: bool,
+    /// The end was missing, and stays.
+    cut: bool,
 }
 
 /// Somebody at the other end.
@@ -619,8 +631,6 @@ impl Song {
         self.recall_texts();
         let is_again = how.aside.is_none() && self.once == Some(hash(file.as_bytes()));
         let is_meant = how.knew.or(is_again.then_some(self.version()));
-        let whole = self.with_its_end(file).filter(|_| how.cut && is_meant.is_none());
-        let (is, file, is_cut) = (file, whole.as_deref().unwrap_or(file), whole.is_some());
         let now = || ((self.version(), Vec::new()), self.text.clone());
         let read = if is_meant.is_some() && self.once.is_none() { None } else { self.read_for(file, how.when, how.aside)? };
         let (((version, also), old), other) = match read {
@@ -630,26 +640,19 @@ impl Song {
             Some(read) => (read, false),
             None => (now(), true),
         };
+        // (the end is that of the text it was made from: what others wrote since would come in twice)
+        let whole = with_its_end(&old, file).filter(|_| how.cut && is_meant.is_none());
+        let (is, file, is_cut) = (file, whole.as_deref().unwrap_or(file), whole.is_some());
         let is_new = |edit: &usize| !also.contains(edit) && self.edits[*edit].who != self.me;
         self.missed = (version..self.version()).filter(is_new).collect();
         let made = match also.last().copied().filter(|edit| self.is_aside(*edit)) {
-            Some(aside) if old == file => self.again(aside).unwrap_or(None),
+            Some(aside) if old == is => self.again(aside).unwrap_or(None),
             _ => self.make_it_say(file, version, &also)?,
         };
         let once = is_cut || made.is_none() && is_meant.is_none() && file != self.text;
-        let took = Took { knew: (version, also), made, other, once };
+        let took = Took { knew: (version, also), made, other, once, cut: is_cut };
         self.takes_in(Some(is), hash(is.as_bytes()), &took, how.when, how.aside);
         Ok(took)
-    }
-
-    /// Does this lack just the end of the song, as if somebody had been stopped while they wrote it?
-    /// Then this is what it says with that end.
-    fn with_its_end(&self, file: &str) -> Option<String> {
-        let all = Splice { at: 0, old: self.text.clone(), new: file.to_string() };
-        let (at, new) = words::changes(&self.text, &[all])?.pop()?;
-        let end = &self.text[at.clone()];
-        let is_cut = at.end == self.text.len() && end.len() > new.len() && end.starts_with(&new);
-        is_cut.then(|| format!("{}{end}", file.strip_suffix(&new).unwrap_or(file)))
     }
 
     /// That came of a save, now or when it was written down. (Then what it says is worked out
@@ -747,7 +750,7 @@ impl Song {
         let knew = (self.version(), Vec::new());
         let made = Some(self.put_in(what, file.to_string(), true)?);
         self.missed.clear();
-        let took = Took { knew, made, other: false, once: true };
+        let took = Took { knew, made, other: false, once: true, cut: false };
         self.takes_in(Some(file), hash(file.as_bytes()), &took, how.when, how.aside);
         Ok(took)
     }
