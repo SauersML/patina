@@ -68,5 +68,5 @@ track bass patch=deepsine vel=0.65 len=0.5
   (A1 . . A1 . . A1 . | F1 . . F1 . G1 . .)x2
   (A1 . . A1 . . A1 . | F1 . . F1 . G1 G1 .)x2 A1:2
 
-track beat kit=909 len=0.5
+track beat kit=909-first-kick len=0.5
   (BD CH:0.25 CH:0.25 OH@0.5 BD CH SD@0.5 CH | BD CH:0.25 CH:0.25 OH@0.5 BD CH SD@0.6 [CH OH]@0.5)x8 [BD CP]:1

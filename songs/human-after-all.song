@@ -55,5 +55,5 @@ automate voice.attack
 track bass patch=deepsine vel=0.7 len=0.5
   (C1 . C1 . C1 . C1 D#1 | C1 . C1 . A#0 . G0 .)x2 C1:2
 
-track beat kit=909 len=0.5
+track beat kit=909-first-kick len=0.5
   (BD CH:0.25 CH:0.25 OH@0.5 BD CH SD@0.5 CH | BD CH:0.25 CH:0.25 OH@0.5 BD CH SD@0.6 [CH OH]@0.5)x2 [BD CP]:1

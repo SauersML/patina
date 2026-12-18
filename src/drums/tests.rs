@@ -501,7 +501,7 @@ fn voice_levels_reach_twelve_db_over_full() {
 #[test]
 fn a_non_finite_knob_cannot_poison_the_board() {
     type Knob = fn(&mut DrumMachine, f32);
-    let knobs: [(&str, Knob); 32] = [
+    let knobs: [(&str, Knob); 33] = [
         ("bd_level", DrumMachine::set_bd_level),
         ("bd_tune", DrumMachine::set_bd_tune),
         ("bd_attack", DrumMachine::set_bd_attack),
@@ -532,6 +532,7 @@ fn a_non_finite_knob_cannot_poison_the_board() {
         ("drive", DrumMachine::set_drive),
         ("tone", DrumMachine::set_tone),
         ("kit", DrumMachine::set_kit),
+        ("909", DrumMachine::set_909),
         ("br_room", DrumMachine::set_br_room),
         ("br_dust", DrumMachine::set_br_dust),
     ];
@@ -747,11 +748,11 @@ fn the_sliver_kick_is_the_gm_kick() {
     }
 }
 
-/// Default kick sweep settings (`bd_sweep_time = 0.0`) preserve the legacy
-/// 909 dual-RC pitch envelope bit-for-bit, independent of `bd_sweep_curve`,
+/// Default kick sweep settings (`bd_sweep_time = 0.0`) are the stock
+/// fall bit-for-bit, independent of `bd_sweep_curve`,
 /// and settle rapidly to the tuned fundamental.
 #[test]
-fn kick_default_sweep_matches_legacy_909_bit_for_bit() {
+fn kick_default_sweep_ignores_the_glide_curve() {
     let render_kick = |sweep_time: f32, sweep_curve: f32| -> Vec<u32> {
         let mut dm = DrumMachine::new(SR);
         dm.set_bd_sweep_time(sweep_time);
@@ -773,8 +774,8 @@ fn kick_default_sweep_matches_legacy_909_bit_for_bit() {
     assert_eq!(stock_bits, render_kick(0.0, 0.75));
     assert_eq!(stock_bits, render_kick(0.0, -0.5));
 
-    // Verify the stock 909 dual-RC time constants (4 ms / 45 ms): by 150 ms
-    // the shell has already settled near f0.
+    // The slow part of the stock fall has a time constant of 20 ms: by
+    // 150 ms the shell has already settled near f0.
     let mut clean = DrumMachine::new(SR);
     clean.set_bd_attack(0.0);
     clean.set_bd_drive(0.0);
@@ -784,7 +785,7 @@ fn kick_default_sweep_matches_legacy_909_bit_for_bit() {
     let mid_hz = crossings(&out[(0.15 * SR) as usize..(0.35 * SR) as usize]) as f32 / 0.2;
     assert!(
         (mid_hz - f0).abs() < f0 * 0.1,
-        "legacy 909 should settle near {f0:.1} Hz by 150 ms, got {mid_hz:.1} Hz"
+        "the stock fall should settle near {f0:.1} Hz by 150 ms, got {mid_hz:.1} Hz"
     );
 }
 

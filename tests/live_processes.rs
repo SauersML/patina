@@ -13,7 +13,6 @@
 mod guest;
 
 use guest::Guest;
-use patina::hand::Splice;
 use patina::live::house::House;
 use patina::rng::{seed, Rng};
 use std::collections::BTreeSet;
@@ -75,7 +74,7 @@ impl Program {
             .arg("join")
             .arg(song)
             .args(how)
-            .env("PATINA_CACHE", song.with_file_name("cache"))
+            .env("PATINA_STATE", song.with_file_name("state"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -480,105 +479,83 @@ fn what_is_saved_as_the_keeper_is_killed_is_heard() {
     soon("what the editor wrote", || [&song, &own].iter().all(|file| read(file).as_ref() == Some(&both)));
 }
 
-/// Somebody may write only in the song's folder. Their program can't write down what their file
-/// holds, so it ends, says how to start it, and leaves the file they had as it was. If that
-/// happens later, on a full disk, what they save is heard all the same, and nothing new comes into
-/// their file until it can be written down.
+/// Somebody may write only in the song's folder. Their program can't write down what happens to their
+/// file, so it ends, says how to start it, and leaves the file they had as it was.
 #[test]
-fn who_can_write_no_notes_is_told_the_way() {
-    let folder = Folder::new("unnoted");
-    let [song, own, cache, away] = ["x.song", "x.lark.song", "cache", "away"].map(|name| folder.0.join(name));
+fn who_can_write_nothing_down_is_told_the_way() {
+    let folder = Folder::new("unwritten");
+    let [song, own, state] = ["x.song", "x.lark.song", "state"].map(|name| folder.0.join(name));
     let old = format!("{BASS}# old\n");
     (std::fs::write(&song, BASS).unwrap(), std::fs::write(&own, &old).unwrap());
-    std::fs::write(&cache, "").unwrap();
-    let ada = House::open(&song, Some("ada")).unwrap();
-    let said = |lark: &Program, what: &str| lark.said.lock().unwrap().contains(what);
-    let way = format!("`PATINA_CACHE=/a/folder/you/may/write patina join {} --as lark`", song.display());
+    std::fs::write(&state, "").unwrap();
+    // (nobody else here has the song open in this program)
+    std::env::set_var("PATINA_STATE", folder.0.join("ada"));
+    let _ada = House::open(&song, Some("ada")).unwrap();
+    let way = format!("`PATINA_STATE=/a/folder/you/may/write patina join {} --as lark`", song.display());
     let mut lark = Program::start(&song, &["--as", "lark"]).0;
-    soon("the way", || said(&lark, &way));
+    soon("the way", || lark.said.lock().unwrap().contains(&way));
     assert!(!lark.child.wait().unwrap().success() && !lark.is_ready());
-    let names = || -> BTreeSet<String> {
-        let all = std::fs::read_dir(&folder.0).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap());
-        all.filter(|name| name.contains("lark")).collect()
-    };
-    assert_eq!((names(), read(&own)), (BTreeSet::from(["x.lark.song".to_string()]), Some(old)));
+    let all = std::fs::read_dir(&folder.0).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap());
+    let names: Vec<String> = all.filter(|name| name.contains("lark")).collect();
+    assert_eq!((names, read(&own)), (vec!["x.lark.song".to_string()], Some(old)));
 
-    (std::fs::remove_file(&cache).unwrap(), std::fs::remove_file(&own).unwrap());
+    std::fs::remove_file(&state).unwrap();
     let lark = Program::start(&song, &["--as", "lark"]).0;
     soon("lark", || lark.is_ready());
-    (std::fs::rename(&cache, &away).unwrap(), std::fs::write(&cache, "").unwrap());
-    let mine = format!("{BASS}# mine\n");
-    patiently(|| std::fs::write(&own, &mine)).unwrap();
-    soon("what lark saved", || ada.news(0).text == mine && read(&song).as_ref() == Some(&mine));
-    let new = Splice { at: "bpm 120\n".len(), old: String::new(), new: "# ada\n".to_string() };
-    ada.edit(ada.news(0).version, &[new]).unwrap().unwrap();
-    soon("word of it", || said(&lark, "nothing new comes into your file") && said(&lark, &way));
-    assert_eq!(read(&own), Some(mine.clone()));
-    (std::fs::remove_file(&cache).unwrap(), std::fs::rename(&away, &cache).unwrap());
-    let both = mine.replace("120\n", "120\n# ada\n");
-    soon("both", || [&song, &own].iter().all(|file| read(file).as_ref() == Some(&both)));
-    soon("better news", || said(&lark, "that is all right again"));
 }
 
-/// Everybody has left, and an editor that has had the song open all along saves its old
-/// text. Whoever comes next hears it once, and the text stays as it is. If a save like that
-/// takes nobody's line away, nobody hears anything.
+/// Somebody comes, and their file says the song.
+fn come(name: &'static str, song: &Path) -> (Program, PathBuf) {
+    let program = Program::start(song, &["--as", name]).0;
+    soon(name, || program.is_ready());
+    (program, person(name, song).file)
+}
+
+/// Everybody has left, and an editor that has had the song open all along saves its old text. It's
+/// the song now, for nobody was there. But whose line went hears that when they come back, once.
 #[test]
-fn an_old_copy_saved_after_everybody_left_is_said_once() {
+fn whose_line_went_while_they_were_away_hears_it_once() {
+    if cfg!(windows) {
+        return; // (no program can be told to leave there)
+    }
+    let folder = Folder::new("away");
+    let song = folder.0.join("x.song");
+    std::fs::write(&song, BASS).unwrap();
+    let (mut lark, own) = come("lark", &song);
+    patiently(|| std::fs::write(&own, BASS.replace("D4", "E4"))).unwrap();
+    soon("the answer to a save", || lark.said.lock().unwrap().contains("yours: "));
+    lark.leaves();
+    assert_eq!(read(&song), Some(BASS.replace("D4", "E4")));
+    // (a disk may count whole seconds)
+    std::thread::sleep(Duration::from_millis(1100));
+    let old = format!("{BASS}G4:2\n");
+    std::fs::write(&song, &old).unwrap();
+    for (n, name) in [(0, "wren"), (1, "lark"), (0, "lark")] {
+        let (mut program, own) = come(name, &song);
+        assert_eq!((read(&own), read(&song)), (Some(old.clone()), Some(old.clone())), "{name}");
+        program.leaves();
+        let said = program.said.lock().unwrap().clone();
+        assert_eq!(said.matches("line 3 was `C4:1 E4`, yours; ").count(), n, "{name}: {said}");
+    }
+}
+
+/// The same, but the next one is there already when the editor saves. Then the old copy takes nothing
+/// out: it's known from before lark's note came.
+#[test]
+fn an_old_copy_saved_when_the_next_one_is_there_takes_nothing_out() {
     if cfg!(windows) {
         return; // (no program can be told to leave there)
     }
     let folder = Folder::new("since");
     let song = folder.0.join("x.song");
     std::fs::write(&song, BASS).unwrap();
-    // Somebody comes, changes this, hears that it's in, and leaves
-    let visit = |name: &'static str, old: &str, new: &str| {
-        let mut program = Program::start(&song, &["--as", name]).0;
-        soon(name, || program.is_ready());
-        let own = person(name, &song).file;
-        let text = read(&own).unwrap();
-        assert!(text.contains(old), "{name}: {text}");
-        patiently(|| std::fs::write(&own, text.replace(old, new))).unwrap();
-        soon("the answer to a save", || program.said.lock().unwrap().contains("yours: "));
-        program.leaves();
-        let said = program.said.lock().unwrap().clone();
-        said
-    };
-    visit("lark", "D4", "E4");
-    assert_eq!(read(&song), Some(BASS.replace("D4", "E4")));
-    std::fs::write(&song, format!("{BASS}G4:2\n")).unwrap();
-    let said = visit("wren", "G4:2", "A4:2");
-    let what = "`C4:1 D4` again in line 3, where lark had written `C4:1 E4`";
-    assert_eq!(said.matches(what).count(), 1, "{said}");
-    std::fs::write(&song, format!("# mine\n{BASS}A4:2\n")).unwrap();
-    let said = visit("robin", "# mine", "# ours");
-    assert!(!said.contains("again in line"), "{said}");
-    assert_eq!(read(&song), Some(format!("# ours\n{BASS}A4:2\n")));
-}
-
-/// The same, and the next one is there already when the editor saves.
-#[test]
-fn an_old_copy_saved_when_the_next_one_is_there_is_said() {
-    if cfg!(windows) {
-        return; // (no program can be told to leave there)
-    }
-    let folder = Folder::new("since-then");
-    let song = folder.0.join("x.song");
-    std::fs::write(&song, BASS).unwrap();
-    let come = |name: &'static str| {
-        let program = Program::start(&song, &["--as", name]).0;
-        soon(name, || program.is_ready());
-        program
-    };
-    let mut lark = come("lark");
-    patiently(|| std::fs::write(person("lark", &song).file, BASS.replace("D4", "E4"))).unwrap();
-    soon("the new note", || read(&song).is_some_and(|text| text.contains("E4")));
+    let (mut lark, own) = come("lark", &song);
+    let new = BASS.replace("D4", "E4");
+    patiently(|| std::fs::write(&own, &new)).unwrap();
+    soon("the new note", || read(&song).as_ref() == Some(&new));
     lark.leaves();
-    let wren = come("wren");
-    let says = |what: &str| wren.said.lock().unwrap().contains(what);
-    assert!(!says("again in line"));
-    let old = format!("{BASS}G4:2\n");
-    std::fs::write(&song, &old).unwrap();
-    soon("what the old copy undid", || says("`C4:1 D4` again in line 3, where lark had written `C4:1 E4`"));
-    assert_eq!(read(&person("wren", &song).file), Some(old));
+    let (_wren, own) = come("wren", &song);
+    std::fs::write(&song, format!("{BASS}G4:2\n")).unwrap();
+    let both = format!("{new}G4:2\n");
+    soon("both", || [&song, &own].iter().all(|file| read(file).as_ref() == Some(&both)));
 }

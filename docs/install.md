@@ -7,7 +7,7 @@ Without Rust and without a DAW: download the app for your system from the
 It is silent until you play, on the keys in its window or on a MIDI keyboard.
 
 What is newer than the last release, and less tried, is in the newest green
-[build of main](https://github.com/SauersML/patina/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess):
+[build of main](https://github.com/SauersML/patina/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess+event%3Aworkflow_dispatch):
 the same files under "Artifacts", for anybody signed in to GitHub.
 
 - **macOS** (11 or newer, Apple Silicon and Intel), `Patina-app-macos.zip`. **The first start
@@ -32,10 +32,10 @@ it (in the Mac app: Show Package Contents, then Contents/Resources).
 
 ### A song with the app
 
-A song is started from a terminal, in any folder; the README has
+Double-click a song on a Mac, or drop it on Patina's window; the README has
 [a first one](../README.md#-a-song-is-a-text-file). The sounds that come with Patina
-are in the app, and a song looks for its recordings next to itself first. With the
-app in Applications on a Mac:
+are in the app, and a song looks for its recordings next to itself first. From a
+terminal, in any folder, with the app in Applications on a Mac:
 
 ```
 /Applications/Patina.app/Contents/MacOS/Patina first.song

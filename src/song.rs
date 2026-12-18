@@ -136,7 +136,8 @@
 //                                # small acoustic kit in a room (BD SD CH
 //                                # OH PH RD CR), whose quiet hits are
 //                                # ghost notes. kit=909-first is Patina's
-//                                # first 909, for songs mixed on it.
+//                                # first 909, for songs mixed on it, and
+//                                # kit=909-first-kick has only its kick.
 //                                # kit=<track> plays an earlier kit
 //                                # track's board instead: one machine, one
 //                                # strip, one stem, and a closed hat on one
@@ -175,7 +176,10 @@
 //                                # and `@amp`: `=S:200@0.6-IH-NG-Z`.
 //                                # Onsets speak at note-on, the vowel
 //                                # sustains while held (pitch = lowest held
-//                                # note), the coda speaks at note-off.
+//                                # note), the coda speaks at note-off. A
+//                                # word starts on time and cuts what is left
+//                                # of the last one; with `words=wait` on the
+//                                # track it waits for it, as it used to.
 //                                # `wav=file.wav` on the track replaces the
 //                                # built-in voice with a recording as the
 //                                # vocoder's modulator (any voice you like).
@@ -521,7 +525,8 @@
 // semitones from their own), dr_drive, dr_tone (bus lowpass:
 // 1 = wire, 0 = felt blanket — the dusty-kit knob), dr_kit (0 = 909,
 // 1 = break, as kit= sets it; from the next hit on), br_room and
-// br_dust (the break kit's air and dirt). Per kit track via
+// br_dust (the break kit's air and dirt), dr_909 (0 = 909,
+// 1 = 909-first-kick, 2 = 909-first, as kit= sets it). Per kit track via
 // `automate <track>.<knob>` (that track's board alone), or unscoped to
 // turn every kit's board at once, as the panel does.
 //
@@ -1001,11 +1006,15 @@ pub enum EventKind {
     /// A syllable for the voice box, fired `onset_lead_ms` BEFORE its
     /// note-on so the onset consonants speak early and the vowel lands
     /// on the beat (sung diction: the vowel owns the beat). `note` is
-    /// the pitch the onset approaches; the note-on holds the nucleus.
+    /// the pitch the onset approaches; the note-on holds the nucleus. The
+    /// next syllable is fired `next` seconds later.
     VoxLead {
         syl: crate::vox::Syllable,
         note: u8,
         velocity: f32,
+        next: f32,
+        /// When that note is, seconds from the song's start.
+        at: f64,
     },
     /// A note bend (`C4:2>G3`): the note just struck on `channel` glides
     /// `semitones` from its own pitch over `seconds` (its held length),
@@ -1237,10 +1246,10 @@ pub struct SongMix {
     pub buses: Vec<(u16, Vec<u16>)>,
     /// `duck_at=`: strips keyed by the song's listed hits.
     pub duck_lists: Vec<u16>,
-    /// `kit=909-first`: the boards that play the first 909.
-    pub first_kits: Vec<u16>,
     /// `glide_from=any`: tracks that glide from the last note of any track.
     pub glide_from_any: Vec<u16>,
+    /// `words=wait`: a word of the voice box waits for the last one's end.
+    pub words_wait: bool,
     /// `wow=` `flutter=` `age=` `hiss=`: (channel, how late its tape plays);
     /// found by worn::even_out.
     pub worn: Vec<(u16, u32)>,
@@ -1324,14 +1333,22 @@ pub fn load_song_with_patch(path: &str, patch: Option<&str>) -> Result<Song, Str
             name, path
         ));
     }
-    let text = text_of(path).map_err(|e| format!("could not read song file '{}': {}", path, e))?;
+    let text = text_of(path).map_err(|e| format!("could not read song file {e}"))?;
     read_song(path, &text)
 }
 
 /// What a song's file says. If Patina was stopped just when it gave its place to a new text, it gets
-/// its name back first (src/aside.rs), and that is said.
-pub fn text_of(path: &str) -> std::io::Result<String> {
-    crate::aside::read(std::path::Path::new(path))
+/// its name back first (src/aside.rs). If a byte in it is no text (from an old editor, or a disk that
+/// fails), this says where it is, so that somebody can mend it.
+pub fn text_of(path: impl AsRef<std::path::Path>) -> Result<String, String> {
+    let path = path.as_ref();
+    let bytes = crate::aside::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    String::from_utf8(bytes).map_err(|e| {
+        let good = String::from_utf8_lossy(&e.as_bytes()[..e.utf8_error().valid_up_to()]);
+        let (line, before) = good.split('\n').enumerate().last().unwrap_or((0, ""));
+        let place = if before.is_empty() { "its beginning".to_string() } else { format!("what follows `{before}`") };
+        format!("{}: line {}: {place} is no text. Write it again there, and save the file as UTF-8", path.display(), line + 1)
+    })
 }
 
 /// The song this text says, if it stands in the file at `path`: it finds what
@@ -1387,7 +1404,12 @@ pub(crate) fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
             syl,
             note,
             velocity,
-        } => vm.vox_speak(&syl.phones, syl.boundary, *note, *velocity),
+            next,
+            ..
+        } => {
+            vm.vox_speak(&syl.phones, syl.boundary, *note, *velocity);
+            vm.vox_next_in(*next);
+        }
         &EventKind::Bend {
             note,
             channel,
@@ -1541,7 +1563,6 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
         for &(_, channel) in song.tracks.iter().filter(|t| joins(t.1)) {
             vm.add_kit(channel);
         }
-        vm.set_first_kits(&song.mix.first_kits);
     }
     for channel in on(Need::Grains).filter(|&c| ours(c)) {
         vm.arm_granular(channel);
@@ -1613,11 +1634,23 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     for &channel in &song.mix.glide_from_any {
         vm.set_glide_from_any(channel);
     }
+    vm.set_words_wait(song.mix.words_wait);
     for (channel, shaper) in song.mix.shapers.iter().filter(|s| joins(s.0)) {
         vm.set_shaper(*channel, shaper.clone());
     }
     for &route in song.mix.routes.iter().filter(|r| joins(r.dst)) {
         vm.add_route(route);
+    }
+}
+
+/// Tell every word how long after it the next one begins.
+fn time_the_words(events: &mut [SongEvent]) {
+    let mut spoken = f64::INFINITY;
+    for e in events.iter_mut().rev() {
+        if let EventKind::VoxLead { next, .. } = &mut e.kind {
+            *next = (spoken - e.time) as f32;
+            spoken = e.time;
+        }
     }
 }
 
@@ -2988,6 +3021,7 @@ fn parse_song_pass(
                 let mut track_body: Option<String> = None;
                 let mut track_pitches: Option<Vec<f32>> = None;
                 let mut glide_from_any = false;
+                let mut words_wait = false;
                 let mut shape_spec: Option<String> = None;
                 let mut shape_beats: Option<f64> = None;
                 // A physical-model instrument: its body, its excite source
@@ -3155,6 +3189,14 @@ fn parse_song_pass(
                             )));
                         }
                         glide_from_any = true;
+                    } else if let Some(v) = opt.strip_prefix("words=") {
+                        if v != "wait" {
+                            return Err(err(format!(
+                                "words={v}: only words=wait is known, a word waits for the end of the last \
+                                 one; without it every word starts on time"
+                            )));
+                        }
+                        words_wait = true;
                     } else if let Some(v) = opt.strip_prefix("shape=") {
                         shape_spec = Some(v.to_string());
                     } else if let Some(v) = opt.strip_prefix("shape_beats=") {
@@ -3412,10 +3454,9 @@ fn parse_song_pass(
                             // the panel's knobs stand
                             let turned = own == crate::drums::Kit::Break;
                             mix_opts.push((Param::DrumKit, turned as u8 as f32));
+                            let which = crate::drums::Kit::ALL_909.iter().position(|&k| k == own);
+                            mix_opts.push((Param::Drum909, which.unwrap_or(0) as f32));
                             let board = crate::drums::kit_channel(kit_boards - 1);
-                            if own == crate::drums::Kit::First {
-                                mix.first_kits.push(board);
-                            }
                             kits.push((board, own));
                             board
                         } else {
@@ -3885,6 +3926,10 @@ fn parse_song_pass(
                     }
                     mix.glide_from_any.push(channel);
                 }
+                if words_wait && channel != crate::vox::VOX_CHANNEL {
+                    return Err(err("words= needs a vox track, no other sings words".into()));
+                }
+                mix.words_wait |= words_wait;
                 if let Some(spec) = shape_spec {
                     let shaper = crate::inserts::Shaper::parse(&spec, shape_beats).map_err(err)?;
                     // one strip per channel: a later shape on a shared
@@ -4333,6 +4378,8 @@ fn parse_song_pass(
                                     syl,
                                     note,
                                     velocity: vel,
+                                    next: f32::INFINITY,
+                                    at: sound_beat,
                                 },
                             ));
                         }
@@ -5243,6 +5290,9 @@ fn parse_song_pass(
             if let EventKind::Bend { seconds, .. } | EventKind::Length { seconds, .. } = &mut kind {
                 *seconds = (time_of(*seconds) - time_of(beats)).max(0.0);
             }
+            if let EventKind::VoxLead { at, .. } = &mut kind {
+                *at = time_of(*at);
+            }
             let mut time = time_of(beats);
             if let EventKind::Guitar { ev, ahead, at, .. } = &mut kind {
                 if let Some(end) = ev.span_mut() {
@@ -5276,6 +5326,7 @@ fn parse_song_pass(
         .collect();
     // (stable: events sent at one time keep their order)
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
+    time_the_words(&mut events);
     for (channel, wiring) in macros {
         // (a patch played on the keys may turn what in a song is everybody's)
         let turned = |m: Param, start: f32| {
@@ -5395,10 +5446,10 @@ fn lane_param(channel: u16, name: &str, instruments: &[crate::physical::Instrume
         Some(s) => format!("unknown parameter '{name}': {}", s.knob_names()),
         None => format!("unknown parameter '{name}'"),
     })?;
-    // (the panel's voice knobs turn nothing on a synth track but its gate)
+    // (the panel's voice knobs turn nothing on a synth track but its gate and the shape of its glides)
     let panel = param.macro_slot().is_none() && param.apply_to_params(&mut ParamValues::default(), param.range().0);
     match synth {
-        Some(s) if panel && !matches!(param, Param::Attack | Param::Release) => {
+        Some(s) if panel && !matches!(param, Param::Attack | Param::Release | Param::BendCurve) => {
             Err(format!("'{name}' is a knob of the panel's synth, which this track doesn't play: {}", s.knob_names()))
         }
         _ => Ok(param),
@@ -6631,7 +6682,7 @@ fn expand_groups(line: &Piece) -> Result<Piece, String> {
         }
         let close = s.text[open..]
             .find(')')
-            .ok_or_else(|| "unmatched '('".to_string())?
+            .ok_or_else(|| "unmatched '(': a group ends on the line it begins on".to_string())?
             + open;
         let content = s.text[open + 1..close].trim_start();
         let from = close - content.len();
@@ -6840,10 +6891,20 @@ fn parse_note_token(
     }
 
     let one = |s: &str| -> Result<(u8, Fine), String> {
-        if let Some(kit) = drums {
-            if let Some(voice) = drum_named(s, kit)? {
-                return Ok((voice.gm_note(), Fine::Key));
+        match drums {
+            Some(kit) => {
+                if let Some(voice) = drum_named(s, kit)? {
+                    return Ok((voice.gm_note(), Fine::Key));
+                }
             }
+            // (a grid's row has become such notes)
+            None if crate::drums::DrumVoice::from_name(s).is_some() => {
+                return Err(format!(
+                    "{s} is a drum, and this track has no kit (kit=909). A pattern of notes is written out: \
+                     (C2:0.25 R:0.75)x4"
+                ));
+            }
+            None => {}
         }
         parse_pitch(s)
     };

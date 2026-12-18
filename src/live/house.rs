@@ -1127,7 +1127,7 @@ impl Host {
         let own = matches!(self.paper, Paper::Own(_));
         drop(room);
         match &self.book.why {
-            Some(why) if own && !path.exists() => return Err(why.clone()),
+            Some(why) if own => return Err(why.clone()),
             // (no song yet: it may come over a cable, or somebody is just putting it there)
             _ if !has && !path.exists() && !can_come_back(&path) => return Ok(()),
             _ => {}

@@ -3,8 +3,9 @@
 ## The window
 
 - **Keys**: the row Z to M is the lower keyboard (its sharps on S D G H J), the row Q to ] the upper one, an octave up (sharps on 2 3 5 6 7 9 0 =). The arrow keys shift the octave. The mouse plays the keys on the screen.
+- **Space holds**: strike a note, and it sounds until the next Space, so that one hand can play and turn the knobs. The bar under the keys does the same with the mouse, and a MIDI keyboard's pedal moves it too. Where you have opened a song or a MIDI file, Space plays and stops that, and the bar holds the notes.
 - **Drums**: `,` kick, `.` snare, `/` clap, `K` closed hat, `L` open hat, `;` rim, `'` a soft snare; Shift for an accent. Or click the pads: where you click is how hard. "Keys play" on the Drums page puts them on the piano's keys ([more](#drums-on-the-keys)).
-- **With a song that plays at once** (`--play`) the window opens on the settings that `--render` starts from too, and no sound at the top is chosen. One you choose there brings its own volume and room, and the song gets those as well. A double-click on a knob takes it back to where the song starts with it.
+- **With a song that plays at once** (`--play`) the window opens on the settings that `--render` starts from too, and no sound at the top is chosen. One you choose there brings its own volume and room, and the song gets those as well. Space stops the song, and plays it again. A double-click on a knob takes it back to where the song starts with it.
 - **Macros**: a sound that has [macros](synth.md#macros), like Growler, has a page "Play" for them. Beside each knob you see what it moves and how far. Drag across that picture to turn it.
 - Knobs, waveforms and the list of sounds at the top work while you play. A MIDI keyboard is found by itself, also when you plug it in later (on a Mac, the IAC driver counts as one).
 
@@ -58,7 +59,8 @@ Double-click a song on a Mac, drop one on the window (on Linux only with X11), o
 `patina x.song`: it takes the place of what was open, and a sound that you had changed and
 not saved is saved first. All of the song is there at once: time goes to the right, each track
 is a band, and its notes lie on it, the thicker the louder. It is silent until you press
-Space, which plays from where the pointer is, and stops; with Shift only the track under
+Space, which plays from the beginning, and stops. Once you have clicked or scrolled in it,
+Space plays from where the pointer is; with Shift only the track under
 the pointer is heard. Go closer with the wheel or two fingers and pull a note: up or down
 for its pitch, sideways for its time, its right end for its length, its upper edge for how
 hard it is struck. In a rest, pull to the right for a new one. Every change goes straight
@@ -157,12 +159,19 @@ of any channel: from C-2 (note 0) up kick, rim, snare, clap, closed hat, open ha
 three toms, crash, ride, bell, hand, pedal. "Keys play" on the Drums page (in a host's list
 "Keys Play", in a patch `dr_keys 1`) gives them the whole keyboard.
 
+There are three 909s: today's, today's with the kick of Patina's first one, and the
+first one. The switch is over the drums' picture on the Drums page (in a host's list
+"909 Version", in a patch `dr_909 0`, `1` or `2`). New sounds have today's. Projects and
+patches from 0.1.1 and before keep the first one; to give them the new drums, set the
+switch to 909.
+
 All sound off (CC 120) is a panic: everything stops, a playing song's notes too, and
 only echoes and the room fade out by themselves, and what a freeze or a stutter holds
 stays until it is switched off. The song goes on with its next notes.
 All notes off (CC 123) ends what you hold and leaves a playing song alone.
 
-`patina --play tune.mid --patch ember` plays a MIDI file, every melodic channel on
+A MIDI file opens like a song (`patina tune.mid`), in the synth's window, and waits for Space.
+`patina --play tune.mid --patch ember` plays it at once, every melodic channel on
 that patch. An instrument is a channel if the file says which sounds it wants (program
 changes). If it names none, or several for one channel, each track is an instrument of
 its own, because sequencers put all their tracks on channel 1. Channel 10 is the drum

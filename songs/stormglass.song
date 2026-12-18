@@ -1,0 +1,18 @@
+# Stormglass. Eight notes, and nobody lets go of them.
+#
+#   beats  0-4    the riff, as it is played
+#   beats  4-16   it goes round by itself and wears away, more with every round
+#   beats 16-24   the storm: wind out of all its notes, and under it you can still
+#                 tell which they are; of the rhythm only the lowest strokes
+#                 are left, softly
+#   beat  24      one new key, and the riff is back
+
+bpm 96
+gate 1
+tail 2
+set reverb_wet=0 reverb_decay=0.55
+
+track glass synth=stormglass reverb_send=0.12
+>0 E1:31 >0 E2:31@0.9 >0.5 G3:30.5@0.8 >1 E3:30@0.75 >1.5 B2:29.5@0.8
+>2.25 F#3:28.75@0.85 >2.75 D3:28.25@0.75 >3.25 A2:27.75@0.8
+>24 C2:7

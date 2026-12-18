@@ -92,7 +92,7 @@ track motor patch=heartbass gain=0.8 duck=0.1 duck_release=0.2
   A2:8@0.5
 
 # ---- hats: base bar recurs with exactly one micro-edit per variant ----
-track hats kit=909 len=0.5 vel=0.8
+track hats kit=909-first-kick len=0.5 vel=0.8
   >PULSE
   (CH:0.5@0.7 CH:0.5@0.45)x4 (CH:0.5@0.7 CH:0.5@0.45)x3 CH:0.5@0.7 CH:0.25@0.5 CH:0.25@0.6
   (CH:0.5@0.7 CH:0.5@0.45)x4 (CH:0.5@0.7 CH:0.5@0.45)x2 CH:0.125@0.6 CH:0.125@0.52 CH:0.125@0.45 CH:0.125@0.4 CH:0.5@0.45 CH:0.5@0.7 CH:0.5@0.45

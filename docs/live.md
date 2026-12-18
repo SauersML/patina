@@ -15,12 +15,17 @@ instant as Patina's can get lost.
 A program that keeps the song's file open for more than two seconds after Patina has put a
 new one there, and only then writes, writes where nobody looks any more. Editors that open
 the file when they save aren't affected.
-If a program is killed after the others have changed more than 32 things since you last read the
-song, and you save only then, some of their lines can go without a word.
-If Patina is killed in the instant in which it writes x.song, and an editor saves x.song before
-Patina starts again, your last line isn't in the song but in `x.before.song`. Patina says so at every
-start until that file is gone. `patina join x.song --take x.before.song` puts the line back, and what
-stood in its place stays under it as a comment.
+Where two files can't change places in one step, on Windows and many network drives, x.song isn't
+there for an instant whenever Patina writes it. If a program says just then that it can't find the
+file, open it again. If Patina is stopped in that instant, the song lies there as `x.was-….song`. It
+opens like any other, and gets its name back as soon as somebody opens x.song with Patina.
+If a program was stopped while it saved, and nothing but the end of the song is missing, that end
+stays, and you are told. If you meant it, save once more.
+
+Patina keeps a journal of what happens to a song that is open, and only you can read it: on a Mac in
+`~/Library/Application Support/Patina`, on Linux in `~/.local/state/patina`, on Windows in
+`%LOCALAPPDATA%\Patina`. It goes on from one day to the next, and lines that were deleted stay in it.
+You may delete it when nobody has the song open. `PATINA_STATE=/some/folder` puts it elsewhere.
 
 ## You
 
@@ -51,16 +56,15 @@ An agent that can't keep a command open while it works asks with
 `wren has left` also comes if Wren's program was stopped or can't be reached. Wren may come back
 under the same name.
 If the program is killed, start it again under the same name. What had been saved in `x.lark.song`
-and heard by nobody comes in then. For each of these files Patina writes down, in the folder where
-it keeps recorded tracks, what had come there from the others, and the song's last changes. If two
-had changed the same line, the first stands as always, and the other one is told. If that note is gone, or
-`x.lark.song` is from another computer, it can't tell what a save was meant to change. Then the file
-is put beside the song as `x.lark.before.song`, and the command says so, at every start until that
-file is gone. `patina join x.song --take x.lark.before.song` puts into the song what it doesn't have
-of it, and shows it. If it only says what the song has said before, nothing changes, and the command lists
-the lines it didn't have, so whoever had taken one out can do it again. If the note can't be
-written, nothing new comes into the file, though what is saved there is still heard. The command says
-why, and how to start it with another folder for the notes. (With `PATINA_CACHE=off` there are none.)
+and heard by nobody comes in then. If two had changed the same line, the first stands as always, and
+the other one is told. If a line of yours goes while you are away, the command says so when you come
+back, with the whole line. If `x.lark.song` is from another computer, or its journal is gone, Patina
+can't tell what a save was meant to change. Then the file is put beside the song as
+`x.lark.before.song`, and the command says so, at every start until that file is gone.
+`patina join x.song --take x.lark.before.song` puts into the song what it doesn't have of it, and
+shows it. If it only says what the song has said before, nothing changes, and the command lists the
+lines it didn't have, so whoever had taken one out can do it again. If the journal can't be written,
+the command ends and says how to start it with another folder for that.
 If nobody of that name comes back, look into `x.lark.song` for what was saved last.
 
 Everybody needs a file of their own, and `patina join` gives them one. Two who open x.song
@@ -69,13 +73,21 @@ what the other has saved since. Everyone in the song sees that change. As long a
 the song open in Patina, what comes from the window or from somebody's own file stays, even if an
 editor saves x.song without having seen it. Once everyone has left, x.song is a file like any
 other: an editor that still shows an older text writes over what is new. So read it again there first.
-vim, nano and Emacs ask before they do that; VS Code only if the length has changed.
+Not every editor asks before it does that:
+
+| editor | shows a new text by itself, if you have typed nothing | asks before it saves over a newer text |
+|---|---|---|
+| vim 9.1, nano 7.2, Emacs 29.3 (Linux) | no | yes |
+| VS Code 1.151 (Linux, macOS 15, Windows) | yes | only if the length has changed |
+| Notepad (Windows Server 2025) | no | no |
+
+Tried by their keys, with Patina running, gone, and started again. Not tried: TextEdit, Notepad on Windows 11, and all others.
 
 - A wish is a line in the song: `#? 17-18 less busy`. The bars come first, counted from 1. The line right under it says whose it is, and comments in between don't count: a track's line means that track alone, a `section` line that part, and an empty line or one like `bpm 120` the whole song, notes by others included. Whoever does it does all of it and takes the line out in the same save. Change single lines and not your whole track at once, because a wish may have come in between them since you read it. If several hear it, it belongs to all of them: whoever saves first has done it, and what the others wrote for it is set aside. If it leaves something open, choose. If whoever wished then writes the notes, theirs are the ones that were meant. Whoever wished needn't wait, and goes on playing.
 - To ask something, write it the same way, with a question mark: `#? 7 is the D5 meant to be here?` The answer goes behind it, in the same line, and whoever asked takes the line out.
 - Two at the same note: the first stands. The other one is told, and can write it again. One may change its pitch and the other its length, but two never leave a word between them that no song can have, such as `E2A2` or `C4:1:2`. Put in again, a change takes only what it is about, the pitch, the length or the velocity, and leaves the note the rest that others gave it. If the note isn't there any more, nothing goes in, and whoever still wants the change has to write it again.
 - If your file lacks what somebody else has just changed, theirs stays: nobody can tell from it whether you have seen the change. If you had been told of it, you hear that it stays, and how the old one comes back.
-- The last one to leave writes down in Patina's cache folder which lines were changed. If one of them says again what it said before when the next one comes, or while they are there, they hear it once, because an editor may have saved an older copy, and nothing is put back.
+- If an editor saves an older copy once everybody has left, that's the song, for nobody else was there. Whose line went that way is told when they come back.
 - If two put nearly the same line in the same place, the second counts as a change of the first, and whoever was first is told. But if the first had come into that file less than two seconds before the save, or nobody knows when, it doesn't count as read, and both stay. If both changed the same place within these two seconds, the first stands, and the other one lies beside it. If all that had just come is still there in what was saved, it was read, however fast that was.
 - What is saved at once goes in whole or not at all. If one of its places was taken, you are told of every one of them, line by line.
 - What the others change comes with the bars it sounds in. After a save of your own you are told if it moved a note into another bar (`hum: your D5 was in bar 7 and is in bar 8 now`), or if a track is longer than the round.

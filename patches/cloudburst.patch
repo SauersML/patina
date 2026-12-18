@@ -1,0 +1,32 @@
+# A drum turns into rain, and the rain is its harmony.
+#
+# tags: morph drum rain
+# keys: C1..E2
+# wheel: burst
+synth cloudburst
+  burst = 0.7 0..1            # 0 a drum, 1 rain; turned up, it brings down the strokes already played
+  rain  = 2.5s 0.3s..8s       # how long a stroke goes on raining
+  tone  = 0.9 0..1            # large dark drops or small bright ones
+  skin  = 0.5 0..1            # how hard the drum is struck
+
+  # the largest drop is the drum's own low tone: always one, always on the beat.
+  # A drum falls onto its note, a drop rises onto it
+  down  = 3*exp(-t/10ms) + 0.4*exp(-t/45ms)
+  up    = -0.4*exp(-t/60ms)
+  big   = sine(pitch*(1 + mix(down, up, burst)))*exp(-t/mix(300ms, 450ms, burst))
+  low   = big | drive(3)
+
+  # the skin: overtones from 200 to 800 Hz, so that small speakers tell the note
+  twice = 2*pitch*(1 + down)
+  body  = (sine(twice, 4*exp(-t/300ms)*sine(twice)) | highpass(200hz))*exp(-t/160ms)*(1 - burst)
+
+  # everything above it: in one instant, or each for itself
+  wet   = drops(pitch, burst, rain, 600hz*exp(1.6*tone))
+  tops  = (wet + 0.6*tone*(wet | highpass(1500hz))) | lowpass(1.5khz + 8khz*exp(-t/1s))
+  # (softer on the lowest notes, whose own tone the ear hardly hears)
+  heard = 1/(1 + (30hz/pitch)^2)
+  slap  = (hiss()*exp(-t/7ms) | bandpass(700hz + 2600hz*skin, 0.7))*(1 - burst)*(0.3 + 1.4*skin)
+  out   = (1 + 0.8*burst)*low + 1.6*body + (mix(0.9, 1.6*heard, burst) - burst*(1 - burst))*tops + slap
+  attack = 0.3ms
+  release = 8s
+  voices = 16

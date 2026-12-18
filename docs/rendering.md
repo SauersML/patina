@@ -3,10 +3,10 @@
 ## Bounces
 
 ```
-patina --play x.song --render out.wav               # the song as a WAV, its peak at -1 dBFS
-patina --play x.song --render out.wav --lufs -14    # ... at a loudness instead
-patina --play x.song --render-stems stems/          # one WAV for each track
-patina --play x.song --multitrack parts/            # files to mix somewhere else
+patina x.song --render out.wav               # the song as a WAV, its peak at -1 dBFS
+patina x.song --render out.wav --lufs -14    # ... at a loudness instead
+patina x.song --render-stems stems/          # one WAV for each track
+patina x.song --multitrack parts/            # files to mix somewhere else
 ```
 
 - **Loudness**: peak, RMS and LUFS are printed either way, and `--no-normalize` keeps the engine's own gain. `--lufs` (−40 to −5) turns the mix up into a look-ahead limiter with its true peak at −1 dBTP and prints how much that took off. −14 is what Spotify plays at; for louder masters they advise a true peak under −2 dBTP, which patina does not do for you. At most 12 dB come off a peak, then it warns. That is where patina stops, not a recommendation.
@@ -32,7 +32,7 @@ Without a window or a sound card:
 
 ## Events
 
-`patina --play x.song --export-events out.json` writes every note and knob change
+`patina x.song --export-events out.json` writes every note and knob change
 with its time in seconds, the tempo (`clock`: a beat and its BPM, at the start and
 wherever it moves) and the names of the tracks, for pictures that move with the
 music.
@@ -40,8 +40,8 @@ music.
 ## MIDI, for a sequencer
 
 ```
-patina --play x.song --export-midi x.mid       # the notes, for Logic or another sequencer
-patina --play x.song --export-logic x/         # a folder to build the song from in Logic
+patina x.song --export-midi x.mid       # the notes, for Logic or another sequencer
+patina x.song --export-logic x/         # a folder to build the song from in Logic
 ```
 
 The file has the tempo with its glides, the meters, a marker for each section and a
@@ -109,11 +109,8 @@ hear each other through their power supply, so they always play; `--range` helps
 
 **It keeps up to 1 GB for that**, on a Mac in `~/Library/Caches/Patina`, on Linux in
 `~/.cache/patina`, on Windows in `%LOCALAPPDATA%\Patina\cache`. You can delete the folder
-at any time, and the next time takes longer. Small notes on songs that several
-[play together](live.md) lie there as well, for 90 days. If one of those is gone and
-somebody's program is killed, their next one puts their file beside the song, for it
-can't tell what they had read. `PATINA_CACHE=/some/folder` puts it all elsewhere,
-`PATINA_CACHE=off` keeps nothing.
+at any time: the next time takes longer, and that is all. `PATINA_CACHE=/some/folder`
+puts it elsewhere, `PATINA_CACHE=off` keeps nothing.
 
 "Heard" is the partial loudness of Moore, Glasberg and Baer (1997), simplified: two
 equally loud tracks in the same range leave each other about 25 %. Not counted: reverb

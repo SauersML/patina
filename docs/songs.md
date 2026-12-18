@@ -29,18 +29,19 @@ automate reverb_wet: 0.5 during CH1 base 0.15
 | `C4@0.6` | its velocity |
 | `C4>G3` | a glide from its own pitch to another over the note; `A1:4>-12` in semitones, `[C4>D4 G4]:2` for one note of a chord |
 | `C4:2>G3@0.6` | length, glide and velocity on one note |
-| `(C4 E4)x4` | four times |
+| `(C4 E4)x4` | four times; the bracket closes on the line it opens on |
 | `>16` | go to beat 16, forwards or back, on any track or lane |
 | `\|` | a bar line, for the reader |
 
 `automate TRACK.bend_curve` (−1 to 1) shapes glides: 0 is straight, positive moves
-early and settles, negative falls late. Synth, vox, sampler and instrument tracks
-glide. A synth written in the song has neither this lane nor the next ([its knobs](#sounds)).
+early and settles, negative falls late. Synth tracks glide, also those that play a
+`synth` block of your own, and so do vox, sampler and instrument tracks.
 
 `automate TRACK.glide` (seconds per octave, 0 is off) slides each note of a synth
 track in from the track's last one, and the notes of a chord start in tune. With
 `glide_from=any` on the track line the slide starts from the last note of any synth
 track, and the first note of a chord slides too: `songs/last-warm-room.song`.
+A `synth` block has a setting of its own for that, `glide = 60ms`.
 
 ## Phrases
 
@@ -71,7 +72,7 @@ automate lead.cutoff
 `patch=NAME` is a finished sound. One of your own is a `synth` block in the song, played with
 `synth=NAME`: [own-synth.md](own-synth.md). It has the knobs it names itself, `attack`,
 `release` and the track's strip (`gain`, `pan`, the sends), and none of the finished
-sounds' own, such as `cutoff` or `bend_curve`.
+sounds' own, such as `cutoff`.
 
 ## Drums
 
@@ -106,7 +107,7 @@ and no two hits are alike. `br_room` is the air its drums share, `br_dust` the d
 an old tape and sampler, and `dr_kit` 0 or 1 switches a kit between the 909 and this
 one while it plays.
 
-`kit=909-first` is Patina's first 909, for songs that were mixed on it: its snare, clap and hats stay as they were, and the hats have no pedal.
+`kit=909-first` is Patina's first 909, for songs that were mixed on it: its kick, snare, clap and hats stay as they were, and the hats have no pedal. `kit=909-first-kick` is today's 909 with only the kick from there. `dr_909` 0, 1 or 2 switches between `909`, `909-first-kick` and `909-first` while the kit plays.
 
 ```song
 bpm 165

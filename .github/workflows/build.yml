@@ -4,25 +4,29 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    # (words and pictures start nothing; the songs in the pages are tested at night. A tag always runs)
+    paths-ignore: ["**.md", "docs/**", "**.png", "**.webp"]
   pull_request:
     paths-ignore: ["**.md", "docs/**", "LICENSE*"]
+  # Everything on every system: nightly.yml asks for it, and before a release somebody does by hand (gh workflow run build.yml)
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
-# A newer push to a pull request cancels its older runs. On main one run works and one waits: a newer merge replaces
-# the waiting one, so a wave of merges is tested at its last commit and not at each one. Tags get a group of their own
-# (the run id) and are never cancelled or replaced.
+# A newer push to a pull request cancels its older runs. On main one run works and one waits: a newer push replaces the
+# waiting one, so there is an answer every quarter of an hour, however fast the pushes come. The runs with everything are
+# a line of their own. Tags get a group of their own (the run id) and are never cancelled or replaced.
 concurrency:
-  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/tags/') && github.run_id || github.ref }}
+  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/tags/') && github.run_id || github.ref }}-${{ github.event_name == 'workflow_dispatch' && 'everything' || 'push' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-# Every job waits for a machine of its own, and that wait is most of a build's time. So a pull request is one job, and
-# the others follow only where they can say something new.
+# Every job waits for a machine of its own, and that wait is most of a build's time. So a push to main and a pull request
+# are one job, and the others follow only where they can say something new.
 jobs:
-  # The suite is DSP, so a pull request tests on Linux. macOS and the bundles run on one only when it touches what is
-  # built differently elsewhere (build.rs, the plugins, Cargo files, xtask, this file) or depends on the processor or
-  # the C library (lanes.rs, the plate's kernel). main and tags run everything.
+  # The suite is DSP, so main and a pull request test on Linux. macOS and the bundles run on a pull request only when it
+  # touches what is built differently elsewhere (build.rs, the plugins, Cargo files, xtask, this file) or depends on the
+  # processor or the C library (lanes.rs, the plate's kernel). For main they run once a night, and for every tag.
   test-linux:
     name: Test suite (Linux)
     # A plugin wants a system at least as new as the one it was linked on, so not GitHub's newest
@@ -41,6 +45,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           elsewhere=true
+          if [ "$GITHUB_EVENT_NAME $GITHUB_REF_TYPE" = "push branch" ]; then elsewhere=false; fi
           # If the files cannot be listed it stays true: everything runs.
           if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
              files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)'); then
@@ -141,7 +146,7 @@ jobs:
       # Logic refuses an Audio Unit that Apple's validator fails (dev profile: its dependencies are built by now)
       - run: PROFILE=dev scripts/bundle-au.sh --validate
 
-  # The macOS universal bundle is built on main and tags; on a pull request it would only repeat the macOS build.
+  # The macOS universal bundle is built for main and tags; on a pull request it would only repeat the macOS build.
   # The Linux job has made the Linux bundle.
   bundle:
     name: Bundle plugins (${{ matrix.name }})
@@ -231,7 +236,7 @@ jobs:
   # Before there is a draft: a fresh machine per system that has only the app and the README, no checkout, so nothing the
   # app needs can lie there by accident. The README's first five minutes have to work word for word
   first-minutes:
-    name: First five minutes (${{ matrix.app }})
+    name: First five minutes (${{ matrix.app }}, ${{ matrix.system }})
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [test-linux, bundle]
     strategy:
@@ -241,6 +246,7 @@ jobs:
           - { app: app-linux, system: ubuntu-24.04 }
           - { app: app-windows, system: windows-latest }
           - { app: app-macos-universal, system: macos-latest }
+          - { app: app-macos-universal, system: macos-15-intel }
     runs-on: ${{ matrix.system }}
     steps:
       - uses: actions/download-artifact@v4
@@ -270,7 +276,7 @@ jobs:
           PYTHONUTF8=1 $python -I first_minutes.py README.md alone
 
   # A draft: nobody sees it until somebody has read it, put the notes in and published it.
-  # To make one: raise the version in Cargo.toml, let main's build turn green, tag that commit of main. Never an older
+  # To make one: raise the version in Cargo.toml, let a run of everything turn green on it, tag that commit of main. Never an older
   # one: GitHub takes this file from the tagged commit, and before December 2026 it published at once.
   release:
     name: Draft a release

@@ -194,10 +194,10 @@ pub struct Voice {
     fm_os: Option<Box<FmOversample>>,
     /// Hard sync, 2600-style: VCO1 masters VCO2's ramp reset.
     sync_on: bool,
-    /// Under sync oscillator 2 comes one step late (`step_synced`), so
-    /// oscillators 1 and 3 and the sub (at its level) wait here for it.
-    /// None: sync starts over, from where the cores stand.
-    late: Option<[f32; 3]>,
+    /// Under sync oscillator 2 comes two steps late (`step_synced`), so
+    /// oscillators 1 and 3 and the sub (at its level) wait here for it, the
+    /// older step first. None: sync starts over, from where the cores stand.
+    late: Option<[[f32; 3]; 2]>,
     /// Ring modulator: (o1 * o2) / PROGRAM_V, the ARP manual's literal
     /// transfer ("the product of the two input voltages divided by 5"),
     /// crossfaded into the filter input. Carrier leakage is this unit's
@@ -553,7 +553,7 @@ impl Voice {
     /// before it keep theirs for good: hence the look at the node between.
     /// (Under hard sync one can also still wait to be heard.)
     fn is_broken(&self) -> bool {
-        let waiting: f32 = self.late.iter().flatten().sum();
+        let waiting: f32 = self.late.iter().flatten().flatten().sum();
         !(self.dc_y1 + self.prev_prefilter + waiting).is_finite()
     }
 
@@ -583,7 +583,8 @@ impl Voice {
     /// engine's per-track patches. Bus effects and noise stay shared;
     /// per-track LFO routing is resolved by the voice manager.
     pub fn apply_params(&mut self, p: &crate::voice_manager::ParamValues) {
-        self.set_waveform(p.waveform);
+        // (not `set_waveform`, which would turn the other two as well)
+        self.oscs[0].set_waveform(p.waveform);
         self.set_osc_waveform(1, p.osc2_wave);
         self.set_osc_waveform(2, p.osc3_wave);
         self.set_osc_pitch(1, p.osc2_pitch);
@@ -775,6 +776,9 @@ impl Voice {
 
     pub fn set_fm_amount(&mut self, amount: f32) {
         self.fm_amount = amount.clamp(0.0, 1.0);
+        for osc in &mut self.oscs[..2] {
+            osc.set_in_fm(self.fm_amount > 1e-4);
+        }
     }
 
     pub fn set_sync(&mut self, on: bool) {
@@ -1183,7 +1187,7 @@ impl Voice {
         // the FM coupling into osc 1 therefore uses osc 2's previous
         // sample — the one-sample transport of the sync/FM pair, chosen so
         // the sync reset lands at its exact sub-sample position. (Under
-        // sync osc 2 comes a step late itself, so there it is two.)
+        // sync that one isn't finished yet, so there it is two.)
         let fm_mult = if self.fm_amount > 1e-4 {
             let raw = (self.fm_amount * self.prev_osc2 * 2.0).exp2();
             // Exponential FM is not pitch-neutral: any DC in the modulator
@@ -1244,10 +1248,13 @@ impl Voice {
         let o3 = self.oscs[2].step(self.common_drift, pitch_mult, pulse_width, o3_heard, Sub::Unused);
         let mut now = [o1, o3, self.oscs[0].sub() * self.sub_level];
         if self.sync_on {
-            now = self.late.replace(now).unwrap_or(now);
+            let [ready, last] = self.late.unwrap_or([now; 2]);
+            self.late = Some([last, now]);
+            now = ready;
         }
         let [o1, o3, sub] = now;
-        self.prev_osc2 = (o2 / (0.9 * PROGRAM_V)).clamp(-1.0, 1.0);
+        let source = if self.sync_on && self.fm_amount > 1e-4 { self.oscs[1].one_late() } else { o2 };
+        self.prev_osc2 = (source / (0.9 * PROGRAM_V)).clamp(-1.0, 1.0);
 
         // Ring modulator (ARP: "the product of the two input voltages
         // divided by 5" — PROGRAM_V, since we carry volts), with this
@@ -1740,7 +1747,7 @@ mod tests {
         assert!(diff(&c, &d) > 0.5, "free-running hits should start apart");
     }
 
-    /// Hard sync hands oscillator 2 over one step late, and the others wait
+    /// Hard sync hands oscillator 2 over two steps late, and the others wait
     /// for it: at the same pitch all three draw the same saw.
     #[test]
     fn hard_sync_keeps_the_oscillators_together() {
@@ -1834,8 +1841,12 @@ mod tests {
             v.set_sub_level(f32::NAN);
             play(&mut v, samples);
             v.set_sub_level(0.0);
-            assert!(v.late.is_some_and(|l| l[2].is_nan()), "nothing broke");
+            assert!(v.late.is_some_and(|l| l[1][2].is_nan()), "nothing broke");
             v.trigger(60, 1.0, 1, None);
+            // (one last NaN is swallowed by this filter, which is at rest; in
+            // a batch, or behind the drive stage, it would stay)
+            let to = v.to_filter(0.0, 1.0, 0.0, 0.0, NEUTRAL, 0.0);
+            assert!(to.input.is_finite(), "it still waits after {samples} samples of NaN");
             let next = play(&mut v, 14_400);
             assert!(next.iter().all(|y| y.is_finite()), "still broken after {samples} samples of NaN");
             assert!(rms(&next) > 0.01, "the next note is silent");
@@ -1868,9 +1879,9 @@ mod tests {
             let y = v.osc_core(1.0, 0.5, k, sr);
             if let Some(last) = last.replace(y) {
                 // Two sines of 5 V at 100 Hz rise by 0.06 V a sample at most
-                // behind the mixer, and a switch skips or repeats one sample
+                // behind the mixer, and a switch skips or repeats two samples
                 let step = (y - last).abs();
-                assert!(step < 0.15, "sample {n}: a jump of {step} V");
+                assert!(step < 0.2, "sample {n}: a jump of {step} V");
             }
         }
     }

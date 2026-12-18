@@ -83,6 +83,8 @@ pub const NUM_HEADS: usize = 24;
 /// `start=`/`end=` cut mid-waveform can't click.
 const EDGE_DECLICK_SECS: f32 = 0.003;
 
+/// Two hits on one key are further apart than this, seconds.
+const NEAR_S: f64 = 0.002;
 /// A choked head dies in ~4 ms — fast enough to read as a cut, slow
 /// enough not to snap.
 const CHOKE_RELEASE_SECS: f32 = 0.004;
@@ -301,6 +303,8 @@ struct Head {
     /// Overrides the slot release when choked.
     choke: bool,
     age: u64,
+    /// So many samples it has sounded for.
+    played: u64,
     /// State-variable filter integrator states: [ic1_l, ic2_l, ic1_r, ic2_r].
     svf: [f32; 4],
     /// PSOLA: source-time cursor (frames), next grain onset (output
@@ -340,6 +344,12 @@ struct Head {
 }
 
 impl Head {
+    fn stop(&mut self) {
+        if self.stage != Stage::Off {
+            (self.held, self.choke, self.stage) = (false, true, Stage::Release);
+        }
+    }
+
     fn idle() -> Self {
         Self {
             stage: Stage::Off,
@@ -356,6 +366,7 @@ impl Head {
             vel_gain: 1.0,
             choke: false,
             age: 0,
+            played: 0,
             svf: [0.0; 4],
             ps_cursor: 0.0,
             ps_next: 0.0,
@@ -1173,6 +1184,7 @@ impl SamplerBank {
             vel_gain: 1.0 - cfg.vel_amt + cfg.vel_amt * vel.powf(1.5),
             choke: false,
             age: self.counter,
+            played: 0,
             svf: [0.0; 4],
             ps_cursor: 0.0,
             ps_next: 0.0,
@@ -1237,11 +1249,14 @@ impl SamplerBank {
 
     /// Every head lets go, one-shots too, and fades as fast as a choked one.
     pub fn stop(&mut self) {
-        for h in self.heads.iter_mut().filter(|h| h.stage != Stage::Off) {
-            h.held = false;
-            h.choke = true;
-            h.stage = Stage::Release;
-        }
+        self.heads.iter_mut().for_each(Head::stop);
+    }
+
+    /// The same for the one that was struck on this key `ago` seconds ago, if it sounds.
+    pub fn stop_hit(&mut self, slot_idx: usize, note: u8, ago: f64) {
+        let rate = self.sample_rate as f64;
+        let is_it = |h: &&mut Head| h.slot == slot_idx && h.note == note && (h.played as f64 / rate - ago).abs() < NEAR_S;
+        self.heads.iter_mut().filter(is_it).for_each(Head::stop);
     }
 
     /// Mix all heads for one output sample, in volts. `pitch_mult` is the
@@ -1272,6 +1287,7 @@ impl SamplerBank {
                 h.stage = Stage::Off;
                 continue;
             };
+            h.played += 1;
             let cfg = &slot.cfg;
             let data = &slot.data;
             let src_rate = data.rate as f64;

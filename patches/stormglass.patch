@@ -1,0 +1,50 @@
+# A riff turns into a storm of its own notes, and one key turns the storm back
+# into the riff. Hold what you play: it goes round by itself.
+#
+# tags: morph riff storm
+# wheel: storm
+#
+#   storm  0: the storm comes by itself while no key is struck; up to 1 by hand
+#   lap    beats until a held note strikes again
+#   laps   how many laps without a key until it is all storm
+#   tone   how bright
+synth stormglass
+  storm = 0 0..1
+  lap   = 4 0.5..16
+  laps  = 4 1..32
+  tone  = 700hz 150hz..5khz
+
+  turn  = lap*beat
+  since = fract(t/turn)*turn                    # seconds since this note's last stroke
+  still = (idle - since)/turn                   # laps without a key, at that stroke
+  worn  = smooth(clamp(storm + max(ceil(still - 0.02), 0)/laps, 0, 1), 4ms)
+
+  deep  = min(1, 60hz/pitch)                    # 1 for the lowest notes: they keep time best
+  fall  = path(worn, 450ms, 900ms, 2s, 6s, 100s)          # each stroke rings longer, in the end into the next
+  fades = exp(-since/fall)/sqrt(fall/turn*(1 - exp(-2*turn/fall)))
+  ring  = smooth(fades, 6ms)
+  knock = smooth(fades*(1 + 5*deep*worn^2*exp(-since/350ms)), 6ms)      # the riff's bass still strikes in the storm
+  gust  = 0.5*sine(t*0.23hz + 7*rand(2)) + 0.5*sine(t*0.41hz + 5*rand(3)) + 0.3*sine(b*0.11)
+  roll  = (pitch < 60hz)*sine(t*0.8hz + 0.15*sine(t*0.3hz + rand(4)))      # low notes roll like thunder, the others blow
+  swell = worn*(gust + 0.6*roll)
+
+  mine  = floor(rand(1)*1000)*4 + side          # each note has its own weather, another in each ear
+  rough = path(worn, 3hz, 6hz, 0.05*pitch, 0.12*pitch, 0.2*pitch)
+  torn  = 2.8*smooth(noise(since*2*rough + 99*floor(t/turn), mine), 2ms)      # tears the tone, slowly at first
+  tear  = 0.51*(1 + deep)*worn                  # never all of it: every note can still be heard as itself
+  gale  = 2.8*noise(t*200hz, mine + 2)          # what tears its upper overtones, all of them, to wind
+  cut   = tone*(1 + (5 - 2.5*deep)*(1 - worn)^2*exp(-since/70ms)*vel)*(1 + 2*worn^2)*exp(1.6*swell)
+  stack = harmonics(pitch, k^(deep/2 - 1)/(1 + (f/cut)^4), 1)
+  body  = stack | lowpass(max(800hz, 3*pitch))  # the ear takes the note from here
+  core  = body*(cos(tear)*knock + sin(tear)*torn*ring) + (stack - body)*(cos(worn*pi/2)*knock + 1.5*sin(worn*pi/2)*gale*ring)
+
+  high  = pitch*(pitch < 60hz ? 8 : (pitch < 250hz ? 4 : (pitch < 500hz ? 2 : 1)))
+  blow  = max(sine(b*0.11 + 0.62*pitch/1hz) + 0.3, 0)*worn^2    # the wind whistles the held notes, in turn
+  wind  = (hiss(mine) | bandpass(high*(1 + 0.008*gust), 50))*1200/sqrt(high/1hz)*blow
+
+  both  = (core*exp(0.8*swell) + wind)*vel*line(worn, 1.25, 1.2, 0.9, 1, 0.75)
+  sides = (both - swap(both))/2
+  out   = both - sides + (sides | highpass(150hz))     # the deep end stays in the middle
+  attack = 2ms
+  release = 1.2s
+  voices = 12

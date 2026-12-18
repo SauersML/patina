@@ -315,11 +315,11 @@ pub(crate) fn back(path: &Path, last: impl Fn(&[Aside]) -> Option<usize>) -> Opt
 }
 
 /// What this file says. If it has only given its place it gets its name back first, and that is said.
-pub(crate) fn read(path: &Path) -> io::Result<String> {
-    match fs::read_to_string(path) {
+pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
+    match fs::read(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => {
             back(path, |_| None).iter().for_each(|says| eprintln!("{says}"));
-            fs::read_to_string(path)
+            fs::read(path)
         }
         done => done,
     }
@@ -640,7 +640,7 @@ mod tests {
         let song = folder.join("x.song");
         assert_eq!(read(&song).unwrap_err().kind(), ErrorKind::NotFound);
         fs::write(folder.join("x.was-k3f9a7-2.song"), "old\n").unwrap();
-        assert_eq!(read(&song).unwrap(), "old\n");
+        assert_eq!(read(&song).unwrap(), b"old\n");
         assert_eq!(names(&folder), ["x.song"]);
         fs::remove_dir_all(&folder).unwrap();
     }

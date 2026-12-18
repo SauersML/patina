@@ -1,6 +1,8 @@
-# Sea of Dials — PWM dream pad that still moves: pulse-heavy core
-# with the LFO breathing its width, moderate attack (a swell, not a
-# sunrise), wow underneath.
+# Sea of Dials: a dream pad that still moves. A pulse-heavy core with the LFO
+# breathing its width, moderate attack (a swell, not a sunrise), wow
+# underneath.
+#
+# tags: pad pulse dreamy
 waveform 1
 mix_saw 0.2
 mix_pulse 0.9

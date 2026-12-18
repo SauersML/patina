@@ -5,24 +5,21 @@
 
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, Sense, Shape, Stroke};
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::panel::{well, BG2_HOVER, TOUCH, TOUCH_HI, TOUCH_TXT, TXT, TXT_LOW, TXT_MID, WELL_TXT};
+use crate::patches::FAMILIES;
 
 /// A sound on the shelf.
 pub struct Sound<'a> {
-    pub name: &'a str,
-    /// One of `FAMILIES` or any other word. Empty: it stands first, alone.
+    pub name: Cow<'a, str>,
+    /// One of `FAMILIES`, or any other word: those come after them. Empty: it
+    /// stands first, alone.
     pub family: &'a str,
     /// A sentence to read while the mouse is on it.
     pub about: &'a str,
 }
-
-/// The families in their order on the sheet. Others come after these.
-const FAMILIES: [&str; 12] = [
-    "", "bass", "lead", "pluck", "bell", "pad", "strings", "keys", "brass", "drum", "riser",
-    "texture",
-];
 
 /// What a sound is called that somebody changed and left. Stand it right after
 /// the one it began as, with the same family: then a step back leads to it.
@@ -109,19 +106,36 @@ pub fn row(
     }
     let close = egui::PopupCloseBehavior::CloseOnClick;
     egui::popup_below_widget(ui, popup, &response, close, |ui| {
-        let most = ui.ctx().screen_rect().height() - 130.0;
-        ui.set_max_height(most); // a popup has room for 400 otherwise
-        egui::ScrollArea::vertical()
+        // All the room below the row, less its frame and a little air (a popup
+        // has 400 otherwise)
+        let most = ui.ctx().screen_rect().bottom() - rect.bottom() - 24.0;
+        ui.set_max_height(most);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let talks = sounds.iter().any(|sound| !sound.about.is_empty());
+        let most = if talks { most - FOOT } else { most };
+        let shown = egui::ScrollArea::vertical()
             .max_height(most)
             .show(ui, |ui| {
                 sheet(ui, most, sounds, &order, chosen, &mut touched)
             });
+        if !talks {
+            return;
+        }
+        // The sentence stands below what scrolls: it is always in view
+        let size = vec2(shown.inner, FOOT);
+        let (foot, _) = ui.allocate_exact_size(size, Sense::hover());
+        if let Some(i) = touched.pointed.or(chosen) {
+            let about = sounds[i].about.to_string();
+            let font = FontId::proportional(14.0);
+            let about = ui.painter().layout(about, font, TXT, size.x - 16.0);
+            ui.painter().galley(foot.min + vec2(8.0, 8.0), about, TXT);
+        }
     });
     touched
 }
 
 /// All the sounds, in columns no higher than `most` as long as they fit side by
-/// side.
+/// side. Returns how wide it is.
 fn sheet(
     ui: &mut egui::Ui,
     most: f32,
@@ -129,11 +143,9 @@ fn sheet(
     order: &[usize],
     chosen: Option<usize>,
     touched: &mut Touched,
-) {
-    let talks = sounds.iter().any(|sound| !sound.about.is_empty());
-    let foot = if talks { FOOT } else { 0.0 };
+) -> f32 {
     // Each family under its name; one too long for a column goes on in the next
-    let tall = (((most - foot) / LINE) as usize).max(2);
+    let tall = ((most / LINE) as usize).max(2);
     let mut blocks: Vec<(&str, &[usize])> = Vec::new();
     for family in order.chunk_by(|&a, &b| sounds[a].family == sounds[b].family) {
         let heading = sounds[family[0]].family;
@@ -149,7 +161,7 @@ fn sheet(
     let wide = places.last().map_or(1, |&(column, _)| column + 1);
     let ends = places.iter().zip(&heights);
     let high = ends.map(|(&(_, line), h)| line + h).max().unwrap_or(0);
-    let size = vec2(wide as f32 * COLUMN, high as f32 * LINE + foot);
+    let size = vec2(wide as f32 * COLUMN, high as f32 * LINE);
     let (sheet, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter();
 
@@ -188,13 +200,7 @@ fn sheet(
             painter.galley(corner, name, color);
         }
     }
-
-    if let (true, Some(i)) = (talks, touched.pointed.or(chosen)) {
-        let about = sounds[i].about.to_string();
-        let font = FontId::proportional(14.0);
-        let about = painter.layout(about, font, TXT, sheet.width() - 16.0);
-        painter.galley(sheet.left_bottom() + vec2(8.0, 8.0 - FOOT), about, TXT);
-    }
+    size.x
 }
 
 /// One line of letters, cut short where the room ends: a name can be a file's.
@@ -217,7 +223,7 @@ fn by_family(sounds: &[Sound]) -> Vec<usize> {
     order.sort_by_key(|&i| {
         let family = sounds[i].family;
         let known = FAMILIES.iter().position(|&f| f == family);
-        (known.unwrap_or(FAMILIES.len()), family)
+        (!family.is_empty(), known.unwrap_or(FAMILIES.len()), family)
     });
     order
 }
@@ -253,7 +259,7 @@ mod tests {
     fn sound<'a>(name: &'a str, family: &'a str) -> Sound<'a> {
         let about = "It says something about itself, in a sentence that is not short.";
         Sound {
-            name,
+            name: name.into(),
             family,
             about,
         }
@@ -269,7 +275,8 @@ mod tests {
             sound("Aurora", "pad"),
             sound("Basement", "bass"),
         ];
-        let names: Vec<_> = by_family(&sounds).iter().map(|&i| sounds[i].name).collect();
+        let order = by_family(&sounds);
+        let names: Vec<_> = order.iter().map(|&i| &*sounds[i].name).collect();
         let want = ["Init", "Fathom", "Basement", "Ember", "Aurora", "mine"];
         assert_eq!(names, want);
     }
@@ -326,7 +333,7 @@ mod tests {
     /// one picks it: in ten families, and in one.
     #[test]
     fn a_full_shelf_is_all_in_view() {
-        all_in_view(|i| FAMILIES[(i + 10) / 9]);
+        all_in_view(|i| FAMILIES[(i + 1) / 9]);
         all_in_view(|_| "yours");
     }
 
@@ -392,13 +399,13 @@ mod tests {
         let mut now = 2;
         let mut steps = Vec::new();
         for _ in 0..3 {
-            let playing = (Some(now), sounds[now].name, false);
+            let playing = (Some(now), &*sounds[now].name, false);
             let at = rect.right_center() - vec2(14.0, 0.0);
             frame(&ctx, &sounds, playing, rect, None);
             frame(&ctx, &sounds, playing, rect, Some((at, true)));
             let after = frame(&ctx, &sounds, playing, rect, Some((at, false))).1;
             now = after.picked.expect("a step to the next sound");
-            steps.push(sounds[now].name);
+            steps.push(&*sounds[now].name);
         }
         assert_eq!(steps, ["Fathom", "Ember", "Init"]);
     }
