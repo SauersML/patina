@@ -514,6 +514,29 @@ fn an_old_copy_saved_after_everybody_left_is_said_once() {
     assert_eq!(read(&song), Some(format!("# ours\n{BASS}A4:2\n")));
 }
 
+/// Lark has put a line in and left, and the editor's old text is without it. The next one hears
+/// that it was there.
+#[test]
+fn a_line_that_an_old_copy_has_not_got_is_said() {
+    if cfg!(windows) {
+        return; // (no program can be told to leave there)
+    }
+    let folder = Folder::new("since-added");
+    let song = folder.0.join("x.song");
+    std::fs::write(&song, BASS).unwrap();
+    let mut lark = Program::start(&song, &["--as", "lark"]).0;
+    soon("lark", || lark.is_ready());
+    patiently(|| std::fs::write(person("lark", &song).file, format!("{BASS}G4:1 A4\n"))).unwrap();
+    soon("the new line", || read(&song).is_some_and(|text| text.contains("G4:1 A4")));
+    lark.leaves();
+    let old = format!("# mine\n{BASS}");
+    std::fs::write(&song, &old).unwrap();
+    let wren = Program::start(&song, &["--as", "wren"]).0;
+    let what = "x.song has no `G4:1 A4` any more, which lark had added";
+    soon("what the old copy hasn't got", || wren.said.lock().unwrap().contains(what));
+    assert_eq!(read(&song), Some(old));
+}
+
 /// The same, and the next one is there already when the editor saves.
 #[test]
 fn an_old_copy_saved_when_the_next_one_is_there_is_said() {
