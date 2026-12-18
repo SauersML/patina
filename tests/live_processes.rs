@@ -13,6 +13,7 @@
 mod guest;
 
 use guest::Guest;
+use patina::live::hash;
 use patina::rng::{seed, Rng};
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -181,8 +182,9 @@ struct Table {
     went: String,
     /// Everyone who was killed or left, and when.
     kills: Vec<(&'static str, Instant)>,
-    /// What lay beside the song right after somebody was killed.
-    beside: Vec<(Instant, String)>,
+    /// What the song's file was and what lay beside it, right after somebody was killed and a
+    /// second later. (A network drive may show the last step of the dead only then.)
+    beside: Arc<Mutex<Vec<(Instant, String)>>>,
     /// Every program, also those that are gone: whose it was, when it came, what it has said.
     said: Vec<(&'static str, Instant, Arc<Mutex<Said>>)>,
     when: Instant,
@@ -203,7 +205,15 @@ impl Table {
     fn kill(&mut self, i: usize) {
         self.people[i].program.take().unwrap().kill();
         let name = self.people[i].name;
-        self.beside.push((Instant::now(), beside(&self.people[i].song)));
+        let (song, found) = (self.people[i].song.clone(), Arc::clone(&self.beside));
+        // (the round doesn't wait for it: on a slow disk that would take a while)
+        std::thread::spawn(move || {
+            for wait in [0, 1] {
+                std::thread::sleep(Duration::from_secs(wait));
+                let it = (Instant::now(), beside(&song));
+                found.lock().unwrap().push(it);
+            }
+        });
         (self.went, self.when) = (format!("{name} was killed"), Instant::now());
         self.kills.push((name, Instant::now()));
     }
@@ -505,9 +515,14 @@ impl Table {
     }
 }
 
-/// The hidden files beside a song. One that has two names was just getting its place, on a disk
+/// The song's file, with the number that its text has in Patina's names, and the hidden files
+/// beside it. One that has two names was just getting its place, on a disk
 /// where that takes two steps.
 fn beside(song: &Path) -> String {
+    let is = match std::fs::read(song) {
+        Ok(text) => format!("x.song is {:016x}", hash(&text)),
+        Err(why) => format!("x.song: {why}"),
+    };
     #[cfg(unix)]
     let has_two = |file: &Path| std::fs::metadata(file).is_ok_and(|it| std::os::unix::fs::MetadataExt::nlink(&it) > 1);
     #[cfg(not(unix))]
@@ -520,7 +535,8 @@ fn beside(song: &Path) -> String {
     };
     let mut names: Vec<String> = files.filter_map(said).collect();
     names.sort();
-    if names.is_empty() { "nothing hidden".to_string() } else { names.join(", ") }
+    names.insert(0, is);
+    names.join(", ")
 }
 
 /// A round that fails says all that happened, in order, and what every file says at the end.
@@ -537,7 +553,8 @@ impl Drop for Table {
             all.extend(said.when.iter().zip(said.lines()).map(|(when, line)| (*when, format!("{who} is told: {line}"))));
         }
         all.extend(self.kills.iter().map(|(who, when)| (*when, format!("{who} is gone"))));
-        all.extend(self.beside.iter().map(|(when, names)| (*when, format!("beside the song: {names}"))));
+        let found = self.beside.lock().unwrap_or_else(|broken| broken.into_inner());
+        all.extend(found.iter().map(|(when, names)| (*when, format!("beside the song: {names}"))));
         for Save { who, gone, new, at, read } in &self.saves {
             all.push((*at, format!("{who} saves {gone:?} => {new:?}, and had read it {:?} before", *at - *read)));
         }
@@ -579,7 +596,7 @@ fn table(song: &Path, far: &Path, people: Vec<Person>, n: usize) -> Table {
         rng,
         went: String::new(),
         kills: Vec::new(),
-        beside: Vec::new(),
+        beside: Arc::default(),
         said,
         when: Instant::now(),
     }
