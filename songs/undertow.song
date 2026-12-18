@@ -1,0 +1,83 @@
+# Undertow: a beat that turns into its own bass note.
+# One instrument says the same sentence twice. First it is a drum, one stroke a note. Then its strokes
+# don't stop: they get faster until they are a note, and that note says the sentence again as the bass.
+# 137.5 bpm, so that a beat is exactly 24 swings of the low A and every division of it is in tune.
+
+bpm 137.5
+gate 1
+tail 1
+set reverb_wet=0 reverb_decay=0.6 reverb_tone=5000 reverb_pre=0.012
+
+synth thud                    # kick
+  ball = sine(pitch*t + 3*(1 - exp(-t/13ms)))*exp(-t/170ms) | drive(2.4)
+  tap  = hiss()*exp(-t/1.5ms) | lowpass(3.5khz)
+  out  = ball + 0.3*tap
+  release = 100ms
+
+synth crack                   # snare
+  skin  = sine(pitch*t + 1 - exp(-t/8ms))*exp(-t/75ms) + 0.5*sine(pitch*1.83)*exp(-t/42ms)
+  wires = hiss()*(exp(-t/105ms) + 0.8*exp(-t/9ms)) | highpass(1.5khz) | lowpass(8.5khz)
+  out   = skin + 0.55*wires | drive(1.9)
+  release = 200ms
+
+synth tin                     # hats
+  plate = sum(6, square(pitch*(0.62 + 0.38*i^1.17))) | highpass(6.8khz)
+  out   = (0.35*plate + 0.5*(hiss() | highpass(8khz)))*(exp(-t/28ms) + 0.5*exp(-t/4ms)) | lowpass(13khz)
+  release = 12ms
+
+synth door                    # two knocks on heavy wood
+  low  = 0.8*sine(pitch*t/2 + 0.5*(1 - exp(-t/10ms)))*exp(-t/75ms) + sine(pitch)*exp(-t/48ms)
+  high = 0.55*sine(pitch*2.76)*exp(-t/20ms) + 0.35*sine(pitch*5.4)*exp(-t/8ms)
+  tap  = hiss()*exp(-t/2ms) | lowpass(4khz)
+  out  = low + high + 0.35*tap | drive(1.5)
+  release = 200ms
+
+phrase says                   # the sentence
+A1:0.75@0.97 A1:0.75@0.62 C2:0.25@0.86 A1:0.75@0.5 D2:0.5@0.9 C2:1@0.78 | E2:2.5
+
+phrase bass                   # and its end: the bass opens into two strokes
+says A1:1 R:0.5
+
+track low synth=undertow rush=0 bite=0.6 gain=0.8
+says A1:11.5 R:2              # a drum, and then it doesn't stop
+bass bass+5 bass              # a bass
+
+automate low.speed            # strokes a second
+1 >6.48 4.5833 R:1 13.75:4.5@exp     # every fourth swing of the A, and then in steps:
+>11.98 18.3333 >13.98 27.5 >15.98 55   # every third, every second, every one: the note
+>19.6 200 >26.48 4.5833
+>27.6 200 >34.48 4.5833
+>35.6 200 >42.48 4.5833
+
+automate low.bite
+0.6 >8 0.6 0.9:4@smooth >19.6 0.45
+
+track door synth=door gain=0.75 pan=-0.25 reverb_send=0.12
+>6.5  A3:0.5@0.86 A3:0.5
+>18.5 A3:0.5@0.86 A3:0.5
+>26.5 A3:0.5@0.7 A3:0.5@0.85
+>34.5 A3:0.5@0.7 A3:0.5@0.85
+>42.5 A3:0.5@0.86 A3:0.5
+
+phrase kicks                  # on the bass' own notes
+A1:1.5 C2:1@0.84 D2:1.5@0.84 | A1:1.5 A1:2.5@0.63
+
+track kick synth=thud gain=1.1
+>20 kicks kicks+5 kicks
+
+phrase snares
+R:0.5 G3:0.5@0.2 G3:0.75 G3:0.5@0.2 G3:0.75@0.2 G3:0.75@0.95 G3:0.25@0.3
+R:0.5 G3:0.5@0.2 G3:0.5 G3:0.75@0.2 G3:1.75@0.2
+
+track snare synth=crack gain=0.8 reverb_send=0.08
+>20 (snares)x3
+
+phrase tins
+E4:0.5@0.5 E4:0.25@0.7 E4:0.5@0.3 E4:0.25@0.5 E4:0.5@0.7 E4:0.5@0.3 E4:0.25@0.7 E4:0.5@0.5 E4:0.5@0.3 E4:0.25@0.7
+E4:0.5@0.5 E4:0.25@0.7 E4:0.5@0.3 E4:0.25@0.5 E4:0.5@0.7 E4:2@0.3
+
+track hats synth=tin gain=0.19 pan=0.3
+>20 (tins)x3
+
+automate limit
+-11
