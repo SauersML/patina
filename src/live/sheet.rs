@@ -141,7 +141,11 @@ fn was(path: &Path, last: u64, stood: u64, new: u64) -> (u64, PathBuf) {
 /// any other. (Both by their hashes: what had been read in it, and what comes.)
 fn make_way(path: &Path, stood: u64, new: u64) -> io::Result<()> {
     let number = were(path).last().map_or(0, |(number, ..)| *number);
-    patiently(|| did(path, std::fs::rename(path, was(path, number, stood, new).1)))
+    match patiently(|| did(path, std::fs::rename(path, was(path, number, stood, new).1))) {
+        // (they had begun to do the same, and a network drive has only just done it)
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
 }
 
 /// What had been read in this file, which `is` something else by now or still the same: the last
@@ -482,6 +486,8 @@ impl Sheet {
     /// `look` finds that first.
     pub fn inherit(&mut self) {
         let Ok(path) = std::fs::canonicalize(&self.path) else { return };
+        #[cfg(test)]
+        tests::comes_late(&self.path, "before it was looked for");
         let mut all = were(&path);
         let song = std::fs::read(&path).unwrap_or_default();
         // A text that never came because whoever was to put it there was stopped.
@@ -511,6 +517,27 @@ impl Sheet {
             let (read, seen, news, only, left) = (stood, None, true, false, true);
             self.were.push(Before { path, stood, read, new, seen, since, news, only, left });
         }
+        #[cfg(test)]
+        tests::comes_late(&self.path, "after that");
+    }
+
+    /// There is no file, though we have found one. But if one lies beside it that had given its
+    /// place before we came, that was the last step of a program that was killed: a network drive
+    /// may do it later than that. So it comes back, with what we had read there or else what is
+    /// newest. (If somebody has moved the file themselves there is none, and it's theirs.)
+    fn comes_again(&mut self) -> bool {
+        let path = end_of(&self.path);
+        let is_ours = |was: &Path| {
+            let mut ours = self.were.iter().filter(|before| !before.left);
+            ours.any(|before| before.path.file_name() == was.file_name())
+        };
+        let mut left = were(&path);
+        left.retain(|(.., was)| !is_ours(was));
+        let is_it = |was: &Path| std::fs::read(was).is_ok_and(|text| hash(&text) == self.stood());
+        let Some((.., was)) = left.iter().rfind(|(.., was)| is_it(was)).or(left.last()) else { return false };
+        let is_back = place(was, &path).is_ok();
+        self.were.retain(|before| !is_back || before.path.file_name() != was.file_name());
+        is_back
     }
 
     /// Some of what stood there nobody has heard of, though it's noted. So `look` says it, also if
@@ -648,7 +675,9 @@ impl Sheet {
             }
             if !is_there || says.is_ok() && read == before.read {
                 before.news = false;
-                if is_there && (still < STAYS || before.only) {
+                // (and as long as there is no other it's all there is of the song on this disk)
+                let is_all = || !self.gone && !self.path.exists();
+                if is_there && (still < STAYS || before.only || is_all()) {
                     continue;
                 }
                 // (on Windows somebody may still have it for themselves)
@@ -683,6 +712,10 @@ impl Sheet {
         }
         let seen = stamp(&self.path.to_string_lossy());
         self.moved = seen != self.seen;
+        let has_gone = seen.is_none() && (self.moved || self.since.elapsed() < STAYS);
+        if has_gone && !self.half && self.comes_again() {
+            return None;
+        }
         if self.moved {
             (self.seen, self.since, self.sure, self.blank) = (seen, Instant::now(), false, false);
             if seen.is_some() {
@@ -1012,6 +1045,8 @@ fn give_way(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
     // go with it)
     let away: fn(&Path, &Path) -> io::Result<()> =
         if cfg!(windows) { place } else { |a, b| did(a, std::fs::rename(a, b)) };
+    #[cfg(test)]
+    tests::ends_early(path, was);
     match away(path, was) {
         // (a network drive may have done it all the same)
         Err(e) if path.exists() => {
@@ -1085,6 +1120,36 @@ pub(super) mod tests {
 
     pub fn stopped(path: &Path) -> bool {
         STOPS.lock().unwrap().iter().all(|(stops, _)| stops != path)
+    }
+
+    /// Whose program is killed just before the old file goes, when that is done all the same, and
+    /// what it's called then.
+    static LATE: std::sync::Mutex<Vec<(PathBuf, &str, Option<PathBuf>)>> = std::sync::Mutex::new(Vec::new());
+
+    pub fn late(path: &Path, when: &'static str) {
+        LATE.lock().unwrap().push((path.to_path_buf(), when, None));
+    }
+
+    /// Has the program been killed, and has the old file gone?
+    pub fn is_late(path: &Path) -> [bool; 2] {
+        let all = LATE.lock().unwrap();
+        let it = all.iter().find(|late| late.0 == path);
+        [it.is_none_or(|late| late.2.is_some()), it.is_none()]
+    }
+
+    pub(super) fn ends_early(path: &Path, was: &Path) {
+        let mut all = LATE.lock().unwrap();
+        let Some(late) = all.iter_mut().find(|late| late.0 == path && late.2.is_none()) else { return };
+        late.2 = Some(was.to_path_buf());
+        drop(all);
+        panic!("stopped, as it should be, before the old one has gone");
+    }
+
+    pub(super) fn comes_late(path: &Path, when: &str) {
+        let mut all = LATE.lock().unwrap();
+        let it = all.iter().position(|late| late.0 == path && late.1 == when && late.2.is_some());
+        let Some(was) = it.and_then(|n| all.remove(n).2) else { return };
+        std::fs::rename(path, was).unwrap();
     }
 
     /// The thread that has the file ends here, and cleans nothing up.
@@ -1360,6 +1425,42 @@ pub(super) mod tests {
             assert_eq!(found, if read.is_empty() { 0 } else { is(read) }, "row {n}: {says:?}");
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// Somebody has moved the file away. What lies beside it stays as long as there is no other, and
+    /// doesn't come in its place: it's theirs.
+    #[test]
+    fn what_stood_there_before_stays_until_there_is_a_file() {
+        let dir = std::env::temp_dir().join(format!("patina-moved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [path, away] = ["x.song", "away"].map(|name| dir.join(name));
+        std::fs::write(&path, "bpm 120\n").unwrap();
+        let (mut sheet, _) = Sheet::open(&path).unwrap();
+        put(&mut sheet, "bpm 121\n");
+        std::fs::rename(&path, &away).unwrap();
+        let since = Instant::now();
+        while since.elapsed() < STAYS + Duration::from_secs(1) {
+            assert_eq!(sheet.look(), None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let left = names(&dir);
+        assert!(left.len() == 2 && left[0].ends_with(".was") && left[1] == "away", "{left:?}");
+        std::fs::rename(&away, &path).unwrap();
+        until_the_old_ones_go(&mut sheet);
+        assert_eq!(names(&dir), ["x.song"]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "bpm 121\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Whoever comes back wants to give their file's place to a new one, and it has gone already.
+    #[test]
+    fn a_new_one_comes_also_where_the_old_one_has_just_gone() {
+        let dir = std::env::temp_dir().join(format!("patina-just-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.lark.song");
+        let sheet = Sheet::new(&path, "bpm 120\n", String::new(), Some(hash(b"bpm 97\n"))).unwrap();
+        assert_eq!((std::fs::read_to_string(&path).unwrap().as_str(), sheet.has_old()), ("bpm 120\n", false));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Lark was killed while the file changed, and stays away for more than a minute. What lies

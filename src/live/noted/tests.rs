@@ -2,7 +2,7 @@
 //! it hears what they have saved. And notes that aren't whole.
 
 use super::super::house::House;
-use super::super::sheet::tests::{ends, has_ended, hold_every_step, stop, stopped, WAYS};
+use super::super::sheet::tests::{ends, has_ended, hold_every_step, is_late, late, stop, stopped, WAYS};
 use super::{find, note_of, write};
 use crate::hand::Splice;
 use std::path::{Path, PathBuf};
@@ -287,6 +287,59 @@ fn end_everywhere(when: &[When], saves: &[([Saves; 2], bool)]) {
     println!("{tried} ends in {count} rows, {} of them bad", bad.len());
     assert!(tried > 5 * count, "only {tried} ends in {count} rows");
     assert!(bad.is_empty(), "{} of {tried}:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// ada's program is killed as the song's file is about to go, and a network drive does that only
+/// once robin has the file, or ada again. The song has a file all the same, and all is in it.
+#[test]
+fn the_song_has_a_file_also_if_its_old_one_goes_late() {
+    for when in ["before it was looked for", "after that"] {
+        for name in ["robin", "ada"] {
+            let (dir, what) = (folder("late"), format!("{when}, {name}"));
+            let song = dir.join("x.song");
+            std::fs::write(&song, BASS).unwrap();
+            let ada = House::open(&song, Some("ada")).unwrap();
+            let robin = (name == "robin").then(|| House::open(&song, Some(name)).unwrap());
+            wait("the note", || !find(&song).is_empty());
+            ends(&song, WAYS[WAYS.len() - 1], usize::MAX, None);
+            late(&song, when);
+            says(&ada, "track bass\n", "# ada\n");
+            wait("the kill", || is_late(&song)[0]);
+            if let Some(robin) = &robin {
+                wait("ada's line", || robin.news(0).text.contains("# ada\n"));
+            }
+            drop(ada);
+            let next = robin.unwrap_or_else(|| House::open(&song, Some(name)).unwrap());
+            wait("the old file goes", || is_late(&song)[1]);
+            says(&next, "bpm 120\n", "# later\n");
+            let whole = "bpm 120\n# later\ntrack bass\n# ada\nC4:1 D4\n";
+            wait(&format!("the song, {what}"), || next.news(0).text == whole && text(&song) == whole);
+            wait("no trouble", || next.trouble().is_none());
+            std::thread::sleep(Duration::from_millis(2500));
+            drop(next);
+            assert_eq!(text(&song), whole, "{what}");
+            let mut left = std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap().path());
+            assert!(!left.any(|file| file.extension().is_some_and(|end| end == "was")), "{what}: an old one stays");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+}
+
+/// Somebody moves the song's file away while ada has it open. ada goes on, and leaves. What was said
+/// since is in the song's file.
+#[test]
+fn what_is_said_without_a_file_is_in_one_at_the_end() {
+    let dir = folder("moved");
+    let (song, away) = (dir.join("x.song"), dir.join("away"));
+    std::fs::write(&song, BASS).unwrap();
+    let ada = House::open(&song, Some("ada")).unwrap();
+    wait("the note", || !find(&song).is_empty());
+    std::fs::rename(&song, &away).unwrap();
+    says(&ada, "track bass\n", "# ada\n");
+    wait("word that the file is gone", || ada.trouble().is_some());
+    drop(ada);
+    assert_eq!([text(&song), text(&away)], [BASS.replace("C4", "# ada\nC4"), BASS.to_string()]);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
