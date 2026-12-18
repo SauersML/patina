@@ -331,7 +331,7 @@ fn handle_message(vm: &Arc<Mutex<VoiceManager>>, state: &Arc<Mutex<PortState>>, 
             // parameter answers to a controller, scaled like its knob.
             if let Some(param) = crate::song::Param::from_cc(controller.as_int()) {
                 let t = value.as_int() as f32 / 127.0;
-                param.apply(&mut vm.lock(), param.midi_value(t));
+                vm.lock().set(param, param.midi_value(t));
             }
         }
         // On the drum channel a program picks a kit (GM), and there is only
@@ -363,6 +363,7 @@ fn handle_message(vm: &Arc<Mutex<VoiceManager>>, state: &Arc<Mutex<PortState>>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::song::Param;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// It quit before its window came whenever the MIDI service was slow.
@@ -389,7 +390,7 @@ mod tests {
     fn disconnect_releases_notes_already_lifted_under_sustain() {
         let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
         let state = Arc::new(Mutex::new(PortState::default()));
-        vm.lock().set_release(0.005);
+        vm.lock().set(Param::Release, 0.005);
         handle_message(&vm, &state, &[0x90, 60, 100]);
         handle_message(&vm, &state, &[0xb0, 64, 127]);
         for _ in 0..128 {
@@ -524,7 +525,7 @@ mod tests {
     /// host. What a playing song has turned stays, and so does the range.
     #[test]
     fn a_reset_is_for_the_players_wheels_and_pedal() {
-        use crate::song::{dispatch, parse_song_text, EventKind, Param, Player};
+        use crate::song::{dispatch, parse_song_text, EventKind, Player};
         const KEY: [u8; 3] = [0x90, 69, 100];
         const DOWN: [u8; 3] = [0xe0, 0, 0];
         const VIBRATO: [u8; 3] = [0xb0, 1, 127];
@@ -633,7 +634,7 @@ mod tests {
         assert!(vm.lock().program.is_none());
         handle_message(&vm, &state, &[0xc0, 12]);
         let loaded = vm.lock().params;
-        vm.lock().set_volume(loaded.volume * 0.5);
+        vm.lock().set(Param::Volume, loaded.volume * 0.5);
         // Neither the drum channel nor a number past the bank loads anything
         handle_message(&vm, &state, &[0xc9, 3]);
         handle_message(&vm, &state, &[0xc0, 127]);

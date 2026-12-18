@@ -482,7 +482,7 @@ mod tests {
             let mut turn = between(old, new, 2.1).expect("a kit can join");
             let mut vm = VoiceManager::new(RATE as f32, 10);
             let mut player = Player::cut_in(&mut vm, song(old), 0.0);
-            Param::BdLevel.apply(&mut vm, 0.0);
+            vm.set(Param::BdLevel, 0.0);
             let mut out = Vec::new();
             for _ in 0..(4.0 * RATE) as usize {
                 if turn.at == player.frame() {

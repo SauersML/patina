@@ -10,7 +10,7 @@
 // (song.rs). A host parameter is nothing but a `Param` plus the cosmetics a
 // host needs that the engine table does not carry: a human display name, a
 // unit/formatting hint and a default value. Because every host parameter APPLIES
-// through `Param::apply`, the old class of bug — a host selector that never
+// through `VoiceManager::set`, the old class of bug — a host selector that never
 // reached the engine, or a hand-copied range that disagreed with the real
 // clamp — is unrepresentable: if the engine can set it, the host sets it the
 // exact same way.
@@ -202,12 +202,12 @@ impl ParamDef {
 
     /// Apply a host value to the engine through the canonical setter path.
     /// Floats pass their native value; selectors pass the index as an f32,
-    /// which `Param::apply` maps to the enum position (the ratio switch's
+    /// which `VoiceManager::set` maps to the enum position (the ratio switch's
     /// positions are ratios: `Param::switch_value`).
     pub fn apply(&self, vm: &mut VoiceManager, value: f32) {
         match self {
-            ParamDef::Float(f) => f.param.apply(vm, value),
-            ParamDef::Choice(c) => c.param.apply(vm, c.param.switch_value(value)),
+            ParamDef::Float(f) => vm.set(f.param, value),
+            ParamDef::Choice(c) => vm.set(c.param, c.param.switch_value(value)),
         }
     }
 }
@@ -437,7 +437,7 @@ pub fn tail_seconds(value: impl Fn(Param) -> f32, bpm: f64) -> f32 {
 
 /// Engine order for the waveform selector — the order of `Waveform as u8`,
 /// which is also the order `Waveform::of` (song/params.rs) inverts. A host
-/// selector index is therefore the exact value `Param::apply` expects, and
+/// selector index is therefore the exact value `VoiceManager::set` expects, and
 /// the variant NAMES below sit in this same order. Nothing maps between two
 /// orderings, so a "picked Triangle, got Square" mismatch cannot occur.
 pub const WAVEFORM_VARIANTS: [Waveform; 4] = [
@@ -903,7 +903,7 @@ mod tests {
         let mut vm = VoiceManager::new(48_000.0, 2);
         note_on(&mut vm, 0, 36, 1.0);
         assert!(held(&vm) > 0 && !hit(&vm), "a kick nobody asked for");
-        Param::DrumKeys.apply(&mut vm, 1.0);
+        vm.set(Param::DrumKeys, 1.0);
         note_off(&mut vm, 0, 36);
         assert_eq!(held(&vm), 0, "the key from before hangs");
         note_on(&mut vm, 0, 60, 1.0);
@@ -911,7 +911,7 @@ mod tests {
         // (a hand on the crash makes no sound)
         for voice in DrumVoice::ALL.into_iter().filter(|&v| v != DrumVoice::CrashChoke) {
             let mut vm = VoiceManager::new(48_000.0, 2);
-            Param::DrumKeys.apply(&mut vm, 1.0);
+            vm.set(Param::DrumKeys, 1.0);
             note_on(&mut vm, 0, voice.gm_note(), 1.0);
             for _ in 0..64 {
                 vm.render_next();
@@ -1361,7 +1361,7 @@ mod tests {
             (Param::Cutoff, 12000.0),
             (Param::FilterEnvAmount, 0.0),
         ] {
-            knob.apply(&mut vm, at);
+            vm.set(knob, at);
         }
         note_on(&mut vm, 0, note, 0.8);
         vm
@@ -1375,7 +1375,7 @@ mod tests {
             for (knob, at) in
                 [(Param::Release, 3.0), (Param::ReverbWet, 0.0), (Param::EchoWet, 0.0), (Param::SpringWet, 0.0)]
             {
-                knob.apply(&mut vm, at);
+                vm.set(knob, at);
             }
             let peak = |vm: &mut VoiceManager| (0..14_400).fold(0.0f32, |top, _| top.max(vm.render_next().0.abs()));
             let loud = peak(&mut vm);
@@ -1416,7 +1416,7 @@ mod tests {
             let _song = Player::new(&mut vm, parse_song_text("track lead\n  A3:1\n").unwrap());
             if turned {
                 for param in [Param::PitchBendSemis, Param::ModWheel] {
-                    param.apply(&mut vm, 1.0);
+                    vm.set(param, 1.0);
                     dispatch(&mut vm, &EventKind::Param { param, value: 1.0, channel: 0 });
                 }
             }
@@ -1483,7 +1483,7 @@ mod tests {
                 def.apply(&mut vm, def.default_value());
             }
             for &(param, value) in knobs {
-                param.apply(&mut vm, value);
+                vm.set(param, value);
             }
             let tail = tail_seconds(|p| p.read(&vm.params).unwrap(), vm.song_clock().1);
             let peak = |vm: &mut VoiceManager, seconds: f32| {

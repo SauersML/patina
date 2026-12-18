@@ -311,7 +311,7 @@ mod tests {
         let mut t = Table::new();
         t.choose("tone", TONE);
         t.vm.lock().turn_block(0, 0.5);
-        Param::ReverbWet.apply(&mut t.vm.lock(), 0.31);
+        t.vm.lock().set(Param::ReverbWet, 0.31);
         t.frame(vec![]);
         let (next, next_text) = crate::patch::FACTORY[2];
         t.choose(next, next_text);

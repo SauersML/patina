@@ -2024,9 +2024,9 @@ mod tests {
         crate::patch::load(&mut vm, growler.unwrap().1).unwrap();
         let on_wheel = |param| vm.params.wiring.on_wheel(param);
         assert!(on_wheel(Param::Macro1) && !on_wheel(Param::Macro2));
-        Param::Resonance.apply(&mut vm, 0.9);
+        vm.set(Param::Resonance, 0.9);
         for part in [0.0, 0.3, 0.7, 1.0] {
-            Param::Macro1.apply(&mut vm, part);
+            vm.set(Param::Macro1, part);
             let panel = Panel::new(Arc::new(Still(vm.params)));
             assert_eq!(panel.count(), PAGES.len());
             assert_eq!(

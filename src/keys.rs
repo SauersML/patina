@@ -613,7 +613,7 @@ track tape sample=@reel root=A3
                 let listen = |on_keys: bool, by_player: Option<bool>| {
                     let (mut vm, _, track) = stage(WHEELS, name);
                     match by_player {
-                        Some(true) => param.apply(&mut vm, 1.0),
+                        Some(true) => vm.set(param, 1.0),
                         Some(false) => dispatch(&mut vm, &EventKind::Param { param, value: 1.0, channel: 0 }),
                         None => {}
                     }
@@ -678,7 +678,7 @@ track tape sample=@reel root=A3
             twin.open(&mut vm);
             if by_player {
                 for param in WHEELS {
-                    param.apply(&mut vm, 1.0);
+                    vm.set(param, 1.0);
                 }
             }
             match on_keys {

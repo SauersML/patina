@@ -5,7 +5,7 @@ use crate::fuzz::Fuzz;
 use crate::lfo::Lfo;
 use crate::macros::{Gang, Wiring};
 use crate::noise::NoiseSource;
-use crate::oscillator::{CircuitModel, Waveform, PROGRAM_V};
+use crate::oscillator::PROGRAM_V;
 use crate::reverb::Reverb;
 use crate::sampler::{slot_for_channel, SamplerBank, SamplerSlot, SAMPLER_CHANNEL_BASE};
 use crate::song::{Home, Param};
@@ -1414,24 +1414,6 @@ impl VoiceManager {
         self.master_peak.hold_samples();
     }
 
-    /// The master clipper's drive, dB (0 = out).
-    pub fn set_master_clip(&mut self, db: f32) {
-        self.master_peak.set_clip(Param::Clip.clamp(db));
-    }
-
-    /// The master limiter's threshold, dBFS (0 = out).
-    pub fn set_limit(&mut self, db: f32) {
-        self.master_peak.set_threshold(Param::Limit.clamp(db));
-    }
-
-    pub fn set_limit_ceiling(&mut self, db: f32) {
-        self.master_peak.set_ceiling(Param::LimitCeiling.clamp(db));
-    }
-
-    pub fn set_limit_release(&mut self, seconds: f32) {
-        self.master_peak.set_release(Param::LimitRelease.clamp(seconds));
-    }
-
     /// Make room for the voices played by id, so that playing them never
     /// allocates.
     pub fn open_osc_channels(&mut self) {
@@ -1455,6 +1437,122 @@ impl VoiceManager {
         *self.plain_strip(channel) = strip;
     }
 
+    /// Turn `param` for all who have no knob of their own: the panel, the mix,
+    /// every kit, tape and instrument. (One channel's: `set_channel_param`.)
+    pub fn set(&mut self, param: Param, value: f32) {
+        if !self.macros_take(0, param, value) {
+            self.turn_for_all(param, value);
+        }
+    }
+
+    fn turn_for_all(&mut self, param: Param, value: f32) {
+        // (What isn't a number would stay for good in whatever remembers it.)
+        if value.is_nan() {
+            return;
+        }
+        match param.home() {
+            Home::Mix | Home::Comp | Home::Hands | Home::Vox => self.set_shared(param, value),
+            Home::Voice => self.set_cards(param, value),
+            Home::Drum => self.set_drum_knob(param, value),
+            Home::Strip => self.set_track_mix(0, param, value),
+            // the inserts sit across the bus
+            Home::Glitch => self.set_glitch(0, param, value),
+            Home::Grains => self.set_granular(0, param, value),
+            Home::Spectrum => self.set_spectral(0, param, value),
+            Home::Body => self.set_body(0, param, value),
+            Home::Tape => self.set_sampler_all(param, value),
+            _ if param.is_instrument() => self.set_instrument_all(param, value),
+            // A place is one track's (the parser refuses it without one), and
+            // the macros had theirs before they came here
+            _ => {}
+        }
+    }
+
+    /// One of the circuits under every track, the voice box, or what the
+    /// player's hands do.
+    fn set_shared(&mut self, param: Param, value: f32) {
+        use Param as P;
+        let value = param.settled(value);
+        param.keep(&mut self.params, value);
+        match param {
+            // (the sound reads these off the panel)
+            P::Volume | P::Output | P::Width | P::NoiseLevel | P::UiOctave | P::DrumKeys => {}
+            P::PitchBendSemis => self.set_pitch_bend(value),
+            P::ModWheel => self.set_mod_wheel(value),
+            P::SustainPedal => self.set_sustain_pedal(value >= 0.5),
+            P::FuzzAmount => self.fuzz.set_amount(value),
+            P::SpringWet => self.spring.set_wet(value),
+            P::ReverbDecay => self.reverb.set_decay(value),
+            P::ReverbWet => {
+                self.reverb.set_wet(value);
+                self.keep_aside();
+            }
+            P::ReverbTone => self.reverb.set_tone(value),
+            P::ReverbPre => self.reverb.set_pre(value),
+            P::ReverbLowcut => self.reverb.set_low_cut(value),
+            P::EchoWet => self.echo.set_wet(value),
+            P::EchoTime => {
+                self.echo_time = value;
+                self.time_echo();
+            }
+            P::EchoBeats => self.time_echo(),
+            P::EchoFeedback => self.echo.set_feedback(value),
+            P::EchoTone => self.echo.set_tone(value),
+            P::EchoPingPong => self.echo.set_pingpong(value),
+            P::ChorusModeSel => self.chorus.set_mode(self.params.chorus_mode),
+            P::ChorusRate => self.chorus.set_rate(value),
+            P::ChorusDepth => self.chorus.set_depth(value),
+            P::ChorusHiss => self.chorus.set_hiss(value),
+            P::ChorusMix => self.chorus.set_mix(value),
+            P::TapeWow => self.tape.set_wow(value),
+            P::TapeFlutter => self.tape.set_flutter(value),
+            P::TapeDrive => self.tape.set_drive(value),
+            P::TapeAge => self.tape.set_age(value),
+            P::TapeAzimuth => self.tape.set_azimuth(value),
+            P::CompIn => self.comp.set_engaged(value >= 1.0),
+            P::CompThreshold => self.comp.set_threshold(value),
+            P::CompRatio => self.comp.set_ratio_value(value),
+            P::CompAttack => self.comp.set_attack(value as usize),
+            P::CompRelease => self.comp.set_release(value as usize),
+            P::CompMakeup => self.comp.set_makeup(value),
+            P::CompMix => self.comp.set_mix(value),
+            P::CompScHpf => self.comp.set_sc_hpf(value),
+            P::Clip => self.master_peak.set_clip(value),
+            P::Limit => self.master_peak.set_threshold(value),
+            P::LimitCeiling => self.master_peak.set_ceiling(value),
+            P::LimitRelease => self.master_peak.set_release(value),
+            P::VoxLevel => self.vox.set_level(value),
+            P::VoxDry => self.vox.set_dry(value),
+            P::VoxClarity => self.vox.set_clarity(value),
+            P::VoxFormant => self.vox.set_formant(value),
+            P::VoxModeSel => self.vox.set_mode(crate::vocoder::VocoderMode::from_value(value)),
+            P::VoxBreath => self.vox.source.set_breath(value),
+            P::VoxVibrato => self.vox.source.set_vibrato(value),
+            P::VoxIntonation => self.vox.source.set_intonation(value),
+            _ => debug_assert!(false, "`{}` turns nothing", param.name()),
+        }
+    }
+
+    /// A knob of the panel's sound, on the cards that play it: its own and
+    /// those of a channel that has no patch of its own.
+    fn set_cards(&mut self, param: Param, value: f32) {
+        let (lo, hi) = param.accepts();
+        param.apply_to_params(&mut self.params, value.clamp(lo, hi));
+        let Some(value) = param.kept(&self.params) else { return };
+        match param {
+            Param::PitchShift => self.update_channel_pitch_shift(0, value),
+            Param::LfoRate => self.lfo.set_rate(value),
+            Param::LfoShape => self.lfo.set_shape(value),
+            _ => {
+                let own = &self.channel_params;
+                let plays_it = |channel: u16| channel == 0 || !own.contains_key(&channel);
+                for voice in self.voices.iter_mut().filter(|v| plays_it(v.channel())) {
+                    voice.turn(param, value);
+                }
+            }
+        }
+    }
+
     /// Update one parameter on a channel and re-assert it on that
     /// channel's sounding voices — per-track automation. Master effects
     /// and noise fall through to the global path; LFO routing is local.
@@ -1462,35 +1560,21 @@ impl VoiceManager {
         if self.macros_take(channel, param, value) {
             return;
         }
+        if channel == 0 {
+            // A song's voice knob with no track name. The tracks that play
+            // it have it on their own channels (song.rs), so here it turns
+            // the panel's cards and no other track's sounding notes.
+            return self.turn_for_all(param, value);
+        }
         match param.home() {
-            // the inserts: on the track's strip, or unscoped on the bus
             Home::Glitch => return self.set_glitch(channel, param, value),
             Home::Grains => return self.set_granular(channel, param, value),
             Home::Spectrum => return self.set_spectral(channel, param, value),
             Home::Place => return self.set_binaural(channel, param, value),
             Home::Body => return self.set_body(channel, param, value),
-            Home::Strip => return self.set_track_mix(channel, param, value),
-            // (scoped to a track, the bus compressor's knobs turn its strip's)
-            Home::Comp if channel != 0 => return self.set_track_mix(channel, param, value),
+            // (the bus compressor's knobs turn the one on this strip)
+            Home::Strip | Home::Comp => return self.set_track_mix(channel, param, value),
             _ => {}
-        }
-        if channel == 0 {
-            // A song's voice knob with no track name. The tracks that play
-            // it have it on their own channels (song.rs), so here it turns
-            // the panel's cards and no other track's sounding notes.
-            let mut p = self.params;
-            if !param.apply_to_params(&mut p, value) {
-                param.apply(self, value);
-                return;
-            }
-            self.params = p;
-            self.lfo.set_rate(p.lfo_rate);
-            self.lfo.set_shape(p.lfo_shape);
-            for voice in self.voices.iter_mut().filter(|v| v.channel() == 0 && v.is_active()) {
-                voice.apply_params(&p);
-            }
-            self.update_channel_pitch_shift(0, p.pitch_shift);
-            return;
         }
         // A sampler track's transport automation lands on its own slot
         if let Some(slot) = slot_for_channel(channel) {
@@ -1543,7 +1627,7 @@ impl VoiceManager {
                 self.update_channel_pitch_shift(channel, p.pitch_shift);
             }
         } else {
-            param.apply(self, value);
+            self.turn_for_all(param, value);
         }
     }
 
@@ -2148,11 +2232,6 @@ impl VoiceManager {
         self.song_bend_target = bend_ratio(semitones);
     }
 
-    pub fn set_pitch_shift(&mut self, semitones: f32) {
-        self.params.pitch_shift = Param::PitchShift.clamp(semitones);
-        self.update_channel_pitch_shift(0, self.params.pitch_shift);
-    }
-
     /// Where the pitch wheel has the sound now, in semitones.
     #[cfg(all(test, feature = "au", target_os = "macos"))]
     pub(crate) fn pitch_bend(&self) -> f32 {
@@ -2264,314 +2343,6 @@ impl VoiceManager {
         let hands = &self.hands;
         for voice in self.voices.iter_mut().filter(|v| by_hand(hands, v.channel()) == by_hands) {
             voice.lift_pedal();
-        }
-    }
-
-    pub fn set_volume(&mut self, volume: f32) {
-        // Applied as a smoothed master gain in render_next
-        self.params.volume = Param::Volume.clamp(volume);
-    }
-
-    pub fn set_output(&mut self, output: f32) {
-        self.params.output = Param::Output.clamp(output);
-    }
-
-    pub fn set_width(&mut self, width: f32) {
-        self.params.width = Param::Width.clamp(width);
-    }
-
-    pub fn set_waveform(&mut self, waveform: Waveform) {
-        // `waveform` is the MACRO that sets all three oscillators at once,
-        // exactly like the song/patch path (Param::apply_to_params). The
-        // per-oscillator setters override afterward. This must also write
-        // osc2/osc3 into `self.params`: a channel-0 note-on reconfigures its
-        // voice from `self.params` (apply_params), so if only `params.waveform`
-        // moved here, oscs 2 and 3 would snap back to their snapshot waveforms
-        // on the very next key press and the selector would appear inert.
-        self.params.waveform = waveform;
-        self.params.osc2_wave = waveform;
-        self.params.osc3_wave = waveform;
-        for voice in &mut self.voices {
-            voice.set_waveform(waveform);
-        }
-    }
-
-    pub fn set_detune(&mut self, cents: f32) {
-        // engine-safety limit, deliberately wider than the table's 0..30
-        self.params.detune = cents.clamp(0.0, 50.0);
-        for voice in &mut self.voices {
-            voice.set_detune(self.params.detune);
-        }
-    }
-
-    pub fn set_attack(&mut self, attack: f32) {
-        self.params.attack = attack;
-        for voice in &self.voices {
-            voice.envelope.set_attack(attack);
-        }
-    }
-
-    pub fn set_decay(&mut self, decay: f32) {
-        self.params.decay = decay;
-        for voice in &self.voices {
-            voice.envelope.set_decay(decay);
-        }
-    }
-
-    pub fn set_sustain(&mut self, sustain: f32) {
-        self.params.sustain = sustain;
-        for voice in &self.voices {
-            voice.envelope.set_sustain(sustain);
-        }
-    }
-
-    pub fn set_release(&mut self, release: f32) {
-        self.params.release = release;
-        for voice in &self.voices {
-            voice.envelope.set_release(release);
-        }
-    }
-
-    pub fn set_filter_env_amount(&mut self, octaves: f32) {
-        self.params.filter_env_amount = Param::FilterEnvAmount.clamp(octaves);
-        for voice in &mut self.voices {
-            voice.set_filter_env_amount(self.params.filter_env_amount);
-        }
-    }
-
-    pub fn set_filter_attack(&mut self, attack: f32) {
-        self.params.filter_attack = attack;
-        for voice in &self.voices {
-            voice.filter_env.set_attack(attack);
-        }
-    }
-
-    pub fn set_filter_decay(&mut self, decay: f32) {
-        self.params.filter_decay = decay;
-        for voice in &self.voices {
-            voice.filter_env.set_decay(decay);
-        }
-    }
-
-    pub fn set_filter_sustain(&mut self, sustain: f32) {
-        self.params.filter_sustain = sustain;
-        for voice in &self.voices {
-            voice.filter_env.set_sustain(sustain);
-        }
-    }
-
-    pub fn set_filter_release(&mut self, release: f32) {
-        self.params.filter_release = release;
-        for voice in &self.voices {
-            voice.filter_env.set_release(release);
-        }
-    }
-
-    pub fn set_vel_amp(&mut self, depth: f32) {
-        self.params.vel_amp = Param::VelAmp.clamp(depth);
-        for voice in self.voices.iter_mut().filter(|v| v.channel() == 0) {
-            voice.set_vel_amp(self.params.vel_amp);
-        }
-    }
-
-    pub fn set_vel_filter(&mut self, octaves: f32) {
-        self.params.vel_filter = Param::VelFilter.clamp(octaves);
-        for voice in self.voices.iter_mut().filter(|v| v.channel() == 0) {
-            voice.set_vel_filter(self.params.vel_filter);
-        }
-    }
-
-    pub fn set_vel_env(&mut self, octaves: f32) {
-        self.params.vel_env = Param::VelEnv.clamp(octaves);
-        for voice in self.voices.iter_mut().filter(|v| v.channel() == 0) {
-            voice.set_vel_env(self.params.vel_env);
-        }
-    }
-
-    pub fn set_filter_cutoff(&mut self, cutoff: f32) {
-        self.params.cutoff = cutoff;
-        for voice in &mut self.voices {
-            voice.set_filter_cutoff(cutoff);
-        }
-    }
-
-    pub fn set_filter_resonance(&mut self, resonance: f32) {
-        self.params.resonance = resonance;
-        for voice in &mut self.voices {
-            voice.set_filter_resonance(resonance);
-        }
-    }
-
-    pub fn set_filter_drive(&mut self, drive: f32) {
-        self.params.drive = drive;
-        for voice in &mut self.voices {
-            voice.filter.set_drive(drive);
-        }
-    }
-
-    pub fn set_filter_saturation(&mut self, saturation: f32) {
-        self.params.saturation = saturation;
-        for voice in &mut self.voices {
-            voice.filter.set_saturation(saturation);
-        }
-    }
-
-    pub fn set_hpf_cutoff(&mut self, cutoff: f32) {
-        self.params.hpf_cutoff = Param::HpfCutoff.clamp(cutoff);
-        for voice in &mut self.voices {
-            voice.hpf.set_cutoff(self.params.hpf_cutoff);
-        }
-    }
-
-    pub fn set_fuzz(&mut self, amount: f32) {
-        self.params.fuzz = Param::FuzzAmount.clamp(amount);
-        self.fuzz.set_amount(self.params.fuzz);
-    }
-
-    pub fn set_noise(&mut self, level: f32) {
-        self.params.noise = Param::NoiseLevel.clamp(level);
-    }
-
-    pub fn set_spring(&mut self, wet: f32) {
-        self.params.spring = Param::SpringWet.clamp(wet);
-        self.spring.set_wet(self.params.spring);
-    }
-
-    pub fn set_osc1_mix_component(&mut self, which: usize, level: f32) {
-        // the four converter levels share MixSaw's 0..1 table row
-        let level = Param::MixSaw.clamp(level);
-        match which {
-            0 => self.params.mix_saw = level,
-            1 => self.params.mix_pulse = level,
-            2 => self.params.mix_tri = level,
-            _ => self.params.mix_sine = level,
-        }
-        let mix = [
-            self.params.mix_saw,
-            self.params.mix_pulse,
-            self.params.mix_tri,
-            self.params.mix_sine,
-        ];
-        for voice in self.voices.iter_mut().filter(|v| v.channel() == 0) {
-            voice.set_osc1_mix(mix);
-        }
-    }
-
-    pub fn set_pulse_width(&mut self, width: f32) {
-        self.params.pulse_width = Param::PulseWidth.clamp(width);
-        for voice in self.voices.iter_mut().filter(|v| v.channel() == 0) {
-            voice.set_pulse_width(self.params.pulse_width);
-        }
-    }
-
-    pub fn set_sub(&mut self, level: f32) {
-        self.params.sub = Param::SubLevel.clamp(level);
-        for voice in &mut self.voices {
-            voice.set_sub_level(self.params.sub);
-        }
-    }
-
-    pub fn set_osc_wave(&mut self, which: usize, waveform: Waveform) {
-        match which {
-            1 => self.params.osc2_wave = waveform,
-            2 => self.params.osc3_wave = waveform,
-            _ => return,
-        }
-        for voice in &mut self.voices {
-            voice.set_osc_waveform(which, waveform);
-        }
-    }
-
-    pub fn set_osc_pitch(&mut self, which: usize, semitones: f32) {
-        // oscillators 2 and 3 share Osc2Pitch's table row
-        let semitones = Param::Osc2Pitch.clamp(semitones);
-        match which {
-            1 => self.params.osc2_pitch = semitones,
-            2 => self.params.osc3_pitch = semitones,
-            _ => return,
-        }
-        for voice in &mut self.voices {
-            voice.set_osc_pitch(which, semitones);
-        }
-    }
-
-    pub fn set_osc_level(&mut self, which: usize, level: f32) {
-        let level = Param::Osc2Level.clamp(level);
-        match which {
-            1 => self.params.osc2_level = level,
-            2 => self.params.osc3_level = level,
-            _ => return,
-        }
-        for voice in &mut self.voices {
-            voice.set_osc_level(which, level);
-        }
-    }
-
-    pub fn set_circuit(&mut self, model: CircuitModel) {
-        self.params.circuit = model;
-        for voice in &mut self.voices {
-            voice.set_circuit(model);
-        }
-    }
-
-    pub fn set_key_track(&mut self, amount: f32) {
-        self.params.key_track = Param::KeyTrack.clamp(amount);
-        for voice in &mut self.voices {
-            voice.set_key_track(self.params.key_track);
-        }
-    }
-
-    pub fn set_osc_fm(&mut self, amount: f32) {
-        self.params.osc_fm = Param::OscFm.clamp(amount);
-        for voice in &mut self.voices {
-            voice.set_fm_amount(self.params.osc_fm);
-        }
-    }
-
-    pub fn set_ui_octave(&mut self, oct: f32) {
-        self.params.ui_octave = Param::UiOctave.clamp(oct);
-    }
-
-    pub fn set_sync(&mut self, on: bool) {
-        self.params.sync = on;
-        for voice in &mut self.voices {
-            voice.set_sync(on);
-        }
-    }
-
-    pub fn set_ring(&mut self, amount: f32) {
-        self.params.ring = Param::RingAmount.clamp(amount);
-        for voice in &mut self.voices {
-            voice.set_ring(self.params.ring);
-        }
-    }
-
-    pub fn set_glide(&mut self, seconds: f32) {
-        // Seconds per OCTAVE of travel: the SH-101/303-style linear CV
-        // slew. A semitone snaps, a leap takes proportionally longer, and
-        // the pitch arrives exactly (no RC tail).
-        self.params.glide = seconds.clamp(0.0, 5.0);
-        let rate = if self.params.glide < 1e-3 {
-            1.0
-        } else {
-            1.0 / (self.params.glide * self.sample_rate)
-        };
-        for voice in &mut self.voices {
-            voice.set_glide_rate(rate);
-        }
-    }
-
-    /// The panel's kick-bass, wall and riser controls (pitch envelope, key
-    /// sync, drive stage, supersaw, noise oscillator, bend curve): one
-    /// path, since each is a plain snapshot value its cards read through
-    /// `Voice::apply_sources`.
-    pub fn set_source_param(&mut self, param: Param, value: f32) {
-        let mut p = self.params;
-        if param.apply_to_params(&mut p, param.clamp(value)) {
-            self.params = p;
-            for voice in self.voices.iter_mut().filter(|v| v.channel() == 0) {
-                voice.apply_sources(&p);
-            }
         }
     }
 
@@ -2746,39 +2517,6 @@ impl VoiceManager {
         self.params = stand;
     }
 
-    /// Mono voice mode for the panel. Nothing is cut when it flips: the
-    /// key stack is consulted only while the channel is mono, so notes
-    /// already sounding release by whichever rule holds at their key-up.
-    pub fn set_mono(&mut self, on: bool) {
-        self.params.mono = on;
-    }
-
-    pub fn set_lfo_rate(&mut self, rate: f32) {
-        self.params.lfo_rate = Param::LfoRate.clamp(rate);
-        self.lfo.set_rate(self.params.lfo_rate);
-    }
-
-    pub fn set_lfo_shape(&mut self, shape: f32) {
-        self.params.lfo_shape = Param::LfoShape.clamp(shape);
-        self.lfo.set_shape(self.params.lfo_shape);
-    }
-
-    pub fn set_lfo_pitch(&mut self, cents: f32) {
-        self.params.lfo_pitch = Param::LfoPitch.clamp(cents);
-    }
-
-    pub fn set_lfo_filter(&mut self, octaves: f32) {
-        self.params.lfo_filter = Param::LfoFilter.clamp(octaves);
-    }
-
-    pub fn set_lfo_pwm(&mut self, depth: f32) {
-        self.params.lfo_pwm = Param::LfoPwm.clamp(depth);
-    }
-
-    pub fn set_lfo_per_beat(&mut self, cycles: f32) {
-        self.params.lfo_per_beat = Param::LfoPerBeat.clamp(cycles);
-    }
-
     // --- The voice box --------------------------------------------------
 
     /// Speak a syllable ahead of its note (the vowel-on-the-beat lead):
@@ -2907,53 +2645,8 @@ impl VoiceManager {
         }
     }
 
-    pub fn set_vox_level(&mut self, v: f32) {
-        self.params.vox_level = Param::VoxLevel.clamp(v);
-        self.vox.set_level(self.params.vox_level);
-    }
-
-    pub fn set_vox_dry(&mut self, v: f32) {
-        self.params.vox_dry = Param::VoxDry.clamp(v);
-        self.vox.set_dry(self.params.vox_dry);
-    }
-
-    pub fn set_vox_clarity(&mut self, v: f32) {
-        self.params.vox_clarity = Param::VoxClarity.clamp(v);
-        self.vox.set_clarity(self.params.vox_clarity);
-    }
-
     pub fn set_vox_pitch(&mut self, samples: &[f32], source_rate: u32) {
         self.vox.set_pitch_curve(samples, source_rate);
-    }
-
-    pub fn set_vox_breath(&mut self, v: f32) {
-        self.params.vox_breath = Param::VoxBreath.clamp(v);
-        self.vox.source.set_breath(self.params.vox_breath);
-    }
-
-    pub fn set_vox_vibrato(&mut self, v: f32) {
-        self.params.vox_vibrato = Param::VoxVibrato.clamp(v);
-        self.vox.source.set_vibrato(self.params.vox_vibrato);
-    }
-
-    pub fn set_vox_mode(&mut self, v: f32) {
-        // 0 TalkBox / 1 studio vocoder / 2 Talker (LPC) / 3 spectral.
-        // (A hand-written clamp here once stopped at 1.0, silently
-        // rerouting circuits 2 and 3 — bounds now come from the table.)
-        self.params.vox_mode = Param::VoxModeSel.clamp(v);
-        self.vox.set_mode(crate::vocoder::VocoderMode::from_value(
-            self.params.vox_mode,
-        ));
-    }
-
-    /// The voice's throat, semitones (0 = as spoken or recorded).
-    pub fn set_vox_formant(&mut self, v: f32) {
-        self.vox.set_formant(Param::VoxFormant.clamp(v));
-    }
-
-    pub fn set_vox_intonation(&mut self, v: f32) {
-        self.params.vox_intonation = Param::VoxIntonation.clamp(v);
-        self.vox.source.set_intonation(self.params.vox_intonation);
     }
 
     /// One sample of the recordings alone, unheard: the tape deck's heads
@@ -3792,183 +3485,10 @@ impl VoiceManager {
         (left, right)
     }
 
-    pub fn set_reverb_decay(&mut self, decay: f32) {
-        self.params.reverb_decay = Param::ReverbDecay.clamp(decay);
-        self.reverb.set_decay(self.params.reverb_decay);
-    }
-
-    pub fn set_reverb_wet(&mut self, wet: f32) {
-        self.params.reverb_wet = Param::ReverbWet.clamp(wet);
-        self.reverb.set_wet(self.params.reverb_wet);
-        self.keep_aside();
-    }
-
-    pub fn set_reverb_tone(&mut self, cutoff: f32) {
-        self.params.reverb_tone = Param::ReverbTone.clamp(cutoff);
-        self.reverb.set_tone(self.params.reverb_tone);
-    }
-
-    pub fn set_reverb_pre(&mut self, seconds: f32) {
-        self.params.reverb_pre = Param::ReverbPre.clamp(seconds);
-        self.reverb.set_pre(self.params.reverb_pre);
-    }
-
-    pub fn set_reverb_lowcut(&mut self, hz: f32) {
-        self.params.reverb_lowcut = Param::ReverbLowcut.clamp(hz);
-        self.reverb.set_low_cut(self.params.reverb_lowcut);
-    }
-
-    pub fn set_echo(&mut self, wet: f32) {
-        self.params.echo = Param::EchoWet.clamp(wet);
-        self.echo.set_wet(self.params.echo);
-    }
-
-    pub fn set_echo_time(&mut self, seconds: f32) {
-        self.echo_time = Param::EchoTime.clamp(seconds);
-        self.params.echo_time = self.echo_time;
-        self.time_echo();
-    }
-
-    /// The echo's time in beats of the song's or the host's tempo (0: the
-    /// time in seconds counts).
-    pub fn set_echo_beats(&mut self, beats: f32) {
-        self.params.echo_beats = Param::EchoBeats.clamp(beats);
-        self.time_echo();
-    }
-
+    /// (Its time in beats is the song's or the host's; at 0 the seconds count.)
     fn time_echo(&mut self) {
         let (_, bpm) = self.song_clock();
         self.echo.set_time(crate::echo::delay_s(self.echo_time, self.params.echo_beats, bpm));
-    }
-
-    pub fn set_echo_feedback(&mut self, feedback: f32) {
-        self.params.echo_feedback = Param::EchoFeedback.clamp(feedback);
-        self.echo.set_feedback(self.params.echo_feedback);
-    }
-
-    pub fn set_echo_tone(&mut self, cutoff: f32) {
-        self.params.echo_tone = Param::EchoTone.clamp(cutoff);
-        self.echo.set_tone(self.params.echo_tone);
-    }
-
-    pub fn set_echo_pingpong(&mut self, amount: f32) {
-        self.params.echo_pingpong = Param::EchoPingPong.clamp(amount);
-        self.echo.set_pingpong(self.params.echo_pingpong);
-    }
-
-    pub fn set_unison(&mut self, v: f32) {
-        self.params.unison = Param::Unison.clamp(v);
-    }
-
-    pub fn set_unison_detune(&mut self, v: f32) {
-        self.params.unison_detune = Param::UnisonDetune.clamp(v);
-    }
-
-    pub fn set_spread(&mut self, v: f32) {
-        self.params.spread = Param::Spread.clamp(v);
-    }
-
-    pub fn set_spread_mode(&mut self, v: f32) {
-        self.params.spread_mode = Param::SpreadMode.clamp(v.round());
-    }
-
-    pub fn set_spread_card(&mut self, v: f32) {
-        self.params.spread_card = Param::SpreadCard.clamp(v.round());
-    }
-
-    pub fn set_chorus_mix(&mut self, mix: f32) {
-        self.chorus.set_mix(mix);
-    }
-
-    pub fn set_chorus_mode(&mut self, mode: ChorusMode) {
-        self.params.chorus_mode = mode;
-        self.chorus.set_mode(mode);
-    }
-
-    pub fn set_chorus_rate(&mut self, rate: f32) {
-        self.params.chorus_rate = Param::ChorusRate.clamp(rate);
-        self.chorus.set_rate(self.params.chorus_rate);
-    }
-
-    pub fn set_chorus_hiss(&mut self, hiss: f32) {
-        self.params.chorus_hiss = Param::ChorusHiss.clamp(hiss);
-        self.chorus.set_hiss(self.params.chorus_hiss);
-    }
-
-    pub fn set_chorus_depth(&mut self, depth: f32) {
-        self.params.chorus_depth = Param::ChorusDepth.clamp(depth);
-        self.chorus.set_depth(self.params.chorus_depth);
-    }
-
-    pub fn set_tape_wow(&mut self, wow: f32) {
-        self.params.tape_wow = Param::TapeWow.clamp(wow);
-        self.tape.set_wow(self.params.tape_wow);
-    }
-
-    pub fn set_tape_flutter(&mut self, flutter: f32) {
-        self.params.tape_flutter = Param::TapeFlutter.clamp(flutter);
-        self.tape.set_flutter(self.params.tape_flutter);
-    }
-
-    pub fn set_tape_drive(&mut self, drive: f32) {
-        self.params.tape_drive = Param::TapeDrive.clamp(drive);
-        self.tape.set_drive(self.params.tape_drive);
-    }
-
-    pub fn set_tape_age(&mut self, age: f32) {
-        self.params.tape_age = Param::TapeAge.clamp(age);
-        self.tape.set_age(self.params.tape_age);
-    }
-
-    pub fn set_tape_azimuth(&mut self, us: f32) {
-        self.params.tape_azimuth = Param::TapeAzimuth.clamp(us);
-        self.tape.set_azimuth(self.params.tape_azimuth);
-    }
-
-    // --- The mix-bus compressor --------------------------------------------
-
-    pub fn set_comp_in(&mut self, v: f32) {
-        self.params.comp_in = Param::CompIn.clamp(v.round());
-        self.comp.set_engaged(self.params.comp_in >= 1.0);
-    }
-
-    pub fn set_comp_threshold(&mut self, db: f32) {
-        self.params.comp_threshold = Param::CompThreshold.clamp(db);
-        self.comp.set_threshold(self.params.comp_threshold);
-    }
-
-    /// The bus compressor's ratio, N:1 (the panel switch sends 2, 4 or 10).
-    pub fn set_comp_ratio(&mut self, v: f32) {
-        if !v.is_finite() {
-            return;
-        }
-        self.params.comp_ratio = Param::CompRatio.clamp(v);
-        self.comp.set_ratio_value(self.params.comp_ratio);
-    }
-
-    pub fn set_comp_attack(&mut self, v: f32) {
-        self.params.comp_attack = Param::CompAttack.clamp(v.round());
-        self.comp.set_attack(self.params.comp_attack as usize);
-    }
-
-    pub fn set_comp_release(&mut self, v: f32) {
-        self.params.comp_release = Param::CompRelease.clamp(v.round());
-        self.comp.set_release(self.params.comp_release as usize);
-    }
-
-    pub fn set_comp_makeup(&mut self, db: f32) {
-        self.params.comp_makeup = Param::CompMakeup.clamp(db);
-        self.comp.set_makeup(self.params.comp_makeup);
-    }
-
-    pub fn set_comp_mix(&mut self, mix: f32) {
-        self.params.comp_mix = Param::CompMix.clamp(mix);
-        self.comp.set_mix(self.params.comp_mix);
-    }
-
-    pub fn set_comp_sc_hpf(&mut self, hz: f32) {
-        self.params.comp_sc_hpf = Param::CompScHpf.clamp(hz);
-        self.comp.set_sc_hpf(self.params.comp_sc_hpf);
     }
 
     /// The bus compressor's gain-reduction meter, dB (positive = reducing).
@@ -3978,13 +3498,7 @@ impl VoiceManager {
         self.comp.gain_reduction_db()
     }
 
-    // --- The rhythm section's panel ---------------------------------------
-
-    /// What the player's next keys play: the panel's sound, or from 0.5 up
-    /// the drums.
-    pub fn set_drum_keys(&mut self, v: f32) {
-        self.params.dr_keys = Param::DrumKeys.clamp(v).round();
-    }
+    // --- The rhythm section ------------------------------------------------
 
     /// A 909 knob, unaddressed: the live panel, a patch line, a MIDI CC,
     /// or unscoped song automation (`automate bd_tune`). It turns the

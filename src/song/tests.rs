@@ -1833,7 +1833,7 @@ fn a_kit_from_the_bank_on_a_track_names_its_kit() {
 fn a_909_track_is_a_909_whatever_the_panel_says() {
     let play = |panel: f32, song: &str| -> Vec<(u32, u32)> {
         let mut vm = VoiceManager::new(48000.0, 4);
-        Param::DrumKit.apply(&mut vm, panel);
+        vm.set(Param::DrumKit, panel);
         let mut player = Player::new(&mut vm, parse_song(song).unwrap());
         // a live song's lead-in, and then a second of it
         let frames = (0..((LEAD_IN_S + 1.0) * 48000.0) as usize).map(|_| {
@@ -2464,7 +2464,7 @@ fn kit_knobs_reach_the_panel_only_from_board_zero() {
     );
     vm.set_channel_param(crate::drums::DRUM_CHANNEL, Param::BdTune, 0.7);
     assert_eq!(vm.params.bd_tune, 0.7);
-    Param::BdTune.apply(&mut vm, 0.1);
+    vm.set(Param::BdTune, 0.1);
     assert_eq!(vm.params.bd_tune, 0.1);
     assert_eq!(vm.kit_boards(), 2);
 }
@@ -2864,7 +2864,7 @@ fn no_silently_clamped_params() {
     for def in PARAM_DEFS {
         let (lo, hi, _) = def.param.range();
         for target in [lo, hi] {
-            def.param.apply(&mut vm, target);
+            vm.set(def.param, target);
             if let Some(got) = def.param.read(&vm.params) {
                 assert!(
                     (got - target).abs() < 1e-4,
@@ -2878,16 +2878,16 @@ fn no_silently_clamped_params() {
     }
     // The enum-valued selectors, by hand: their range tops must
     // reach the last variant
-    Param::WaveformSel.apply(&mut vm, 3.0);
+    vm.set(Param::WaveformSel, 3.0);
     assert!(matches!(vm.params.waveform, Waveform::Triangle));
-    Param::ChorusModeSel.apply(&mut vm, 4.0);
+    vm.set(Param::ChorusModeSel, 4.0);
     assert!(matches!(vm.params.chorus_mode, ChorusMode::IV));
-    Param::CircuitSel.apply(&mut vm, 1.0);
+    vm.set(Param::CircuitSel, 1.0);
     assert!(matches!(
         vm.params.circuit,
         crate::oscillator::CircuitModel::Arp
     ));
-    Param::SyncSel.apply(&mut vm, 1.0);
+    vm.set(Param::SyncSel, 1.0);
     assert!(vm.params.sync);
     // ...and every table name must round-trip through the parser
     for def in PARAM_DEFS {
@@ -3761,7 +3761,7 @@ fn keys_over_a_song_keep_its_tempo() {
         (Param::LfoFilter, 4.0),
         (Param::LfoPerBeat, 1.0),
     ] {
-        param.apply(&mut vm, value);
+        vm.set(param, value);
     }
     // the silence before the downbeat, then a key with it
     for _ in 0..=(LEAD_IN_S * 48_000.0) as usize {

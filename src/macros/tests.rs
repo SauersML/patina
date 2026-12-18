@@ -34,7 +34,7 @@ fn a_saved_patch_keeps_its_macros() {
     assert!(text.contains("macro growl=0.25 cutoff=200..3200 shaper=0..24 gain=1..0.5\n"), "{text}");
     assert!(text.contains("macro air=0 reverb_wet=0.1..0.5@smooth resonance=0.4..0.1\n"), "{text}");
 
-    Param::Macro1.apply(&mut vm, 0.75);
+    vm.set(Param::Macro1, 0.75);
     let text = crate::patch::serialize(&vm.params);
     let again = engine(&text);
     near(again.params.cutoff, 1600.0);
@@ -49,21 +49,21 @@ fn a_saved_patch_keeps_its_macros() {
 fn a_macro_moves_a_knob_from_where_it_stands() {
     let mut vm = engine(PATCH);
     let cutoff = |vm: &VoiceManager| heard(&vm.params, Param::Cutoff).unwrap();
-    Param::Macro1.apply(&mut vm, 0.5);
+    vm.set(Param::Macro1, 0.5);
     near(cutoff(&vm), 800.0);
-    Param::Cutoff.apply(&mut vm, 1000.0);
+    vm.set(Param::Cutoff, 1000.0);
     near(vm.params.cutoff, 1000.0);
     near(cutoff(&vm), 2000.0);
-    Param::Macro1.apply(&mut vm, 0.25);
+    vm.set(Param::Macro1, 0.25);
     assert_eq!(cutoff(&vm), 1000.0);
     // (the pitch shift too, which no saved patch holds)
     let mut other = engine("macro up=0.5 pitch_shift=0..12\n");
-    Param::PitchShift.apply(&mut other, 3.0);
-    Param::Macro1.apply(&mut other, 1.0);
+    other.set(Param::PitchShift, 3.0);
+    other.set(Param::Macro1, 1.0);
     near(heard(&other.params, Param::PitchShift).unwrap(), 9.0);
     // and never further than the knob goes
-    Param::Cutoff.apply(&mut vm, 15000.0);
-    Param::Macro1.apply(&mut vm, 1.0);
+    vm.set(Param::Cutoff, 15000.0);
+    vm.set(Param::Macro1, 1.0);
     assert_eq!(cutoff(&vm), Param::Cutoff.accepts().1);
 }
 
@@ -73,7 +73,7 @@ fn a_macro_moves_a_knob_from_where_it_stands() {
 fn a_saved_patch_has_a_pitch_shift_only_with_a_macro() {
     let saved = |patch: &str| {
         let mut vm = engine(patch);
-        Param::PitchShift.apply(&mut vm, 3.0);
+        vm.set(Param::PitchShift, 3.0);
         crate::patch::serialize(&vm.params)
     };
     let line = |text: &str| text.lines().any(|l| l.starts_with("pitch_shift "));
@@ -82,7 +82,7 @@ fn a_saved_patch_has_a_pitch_shift_only_with_a_macro() {
     assert!(line(&text), "{text}");
     let mut again = engine(&text);
     near(heard(&again.params, Param::PitchShift).unwrap(), 3.0);
-    Param::Macro1.apply(&mut again, 1.0);
+    again.set(Param::Macro1, 1.0);
     near(heard(&again.params, Param::PitchShift).unwrap(), 9.0);
 }
 
@@ -105,7 +105,7 @@ fn a_patchs_macro_leaves_nothing_for_the_next() {
     assert!(moved > 0.1 * loud, "the macro makes {moved} of {loud}");
     for turned in [0.5, 1.0] {
         let mut vm = engine(seven);
-        Param::Macro1.apply(&mut vm, turned);
+        vm.set(Param::Macro1, turned);
         crate::patch::load(&mut vm, "").unwrap();
         let left = far(&sound(&mut vm), &alone);
         assert!(left < 1e-3 * loud, "from {turned}: {left} of {loud} is left");
@@ -119,7 +119,7 @@ fn the_order_of_turns_does_not_matter() {
     let sound = |order: [usize; 4]| {
         let mut vm = engine(PATCH);
         for i in order {
-            turns[i].0.apply(&mut vm, turns[i].1);
+            vm.set(turns[i].0, turns[i].1);
         }
         vm.note_on(40, 0.9);
         run(&mut vm, 4000)
@@ -143,7 +143,7 @@ fn a_macro_on_the_keys_is_its_knobs_turned() {
     let mut turned = engine(&format!("{still}macro growl cutoff=200..3200 gain=1..0.5\n"));
     turned.note_on(40, 0.8);
     let before = settled(&mut turned);
-    Param::Macro1.apply(&mut turned, 0.5);
+    turned.set(Param::Macro1, 0.5);
     let after = settled(&mut turned);
     let mut by_hand = engine(&format!("{still}cutoff 800\n"));
     by_hand.set_channel_param(0, Param::TrackGain, 0.75);
@@ -165,7 +165,7 @@ fn a_turn_makes_no_click() {
         vm.note_on(48, 0.8);
         run(&mut vm, 24000);
         if turn {
-            Param::Macro1.apply(&mut vm, 0.0);
+            vm.set(Param::Macro1, 0.0);
         }
         let x = run(&mut vm, 4800);
         x.windows(2).map(|w| (w[1].0 - w[0].0).abs()).fold(0.0, f32::max)
@@ -180,7 +180,7 @@ fn a_turn_makes_no_click() {
 fn the_wheel_turns_the_macro_that_asks_for_it() {
     let sound = |word: &str, wheel: f32, knob: f32| {
         let mut vm = engine(&format!("lfo_rate 5\nmacro open=0.5{word} cutoff=300..4800\n"));
-        Param::Macro1.apply(&mut vm, knob);
+        vm.set(Param::Macro1, knob);
         vm.set_mod_wheel(wheel);
         let text = crate::patch::serialize(&vm.params);
         assert!(text.contains(&format!("macro open={knob}{word} cutoff=300..4800\n")), "{text}");
@@ -440,7 +440,7 @@ fn a_lane_on_a_macro_and_one_on_its_knob_share_it() {
     assert_eq!(cutoff(&again), cutoff(&vm));
     assert_eq!(again.params.macros, vm.params.macros);
     for at in [0.25, 1.0] {
-        Param::Macro1.apply(&mut again, at);
+        again.set(Param::Macro1, at);
         near(cutoff(&again), 1000.0 * 16f32.powf(at - 0.25));
     }
 }
@@ -626,7 +626,7 @@ fn every_card_knob_turns() {
         let sound = |line: String, turn: bool| {
             let mut vm = engine(&format!("{rest}{line}\n"));
             if turn {
-                Param::Macro1.apply(&mut vm, 1.0);
+                vm.set(Param::Macro1, 1.0);
             }
             vm.note_on(50, 0.7);
             let mut x = run(&mut vm, 3000);

@@ -1,5 +1,6 @@
 use super::strip::{duck_decay_for, DuckEnv, DuckTimes};
 use super::*;
+use crate::oscillator::Waveform;
 
 /// What the panel shows before anybody turns a knob is the room that plays.
 #[test]
@@ -9,7 +10,7 @@ fn the_panel_starts_with_the_room_that_plays() {
         let mut vm = VoiceManager::new(48000.0, 8);
         if told {
             for p in [P::ReverbWet, P::ReverbDecay, P::ReverbTone, P::ReverbPre, P::ReverbLowcut] {
-                p.apply(&mut vm, p.read(&ParamValues::default()).unwrap());
+                vm.set(p, p.read(&ParamValues::default()).unwrap());
             }
         }
         vm.note_on(60, 1.0);
@@ -25,9 +26,9 @@ fn the_panel_starts_with_the_room_that_plays() {
 fn an_unused_voice_box_is_left_out_without_a_trace() {
     let render = |mode: f32, awake: bool| -> Vec<(u32, u32)> {
         let mut vm = VoiceManager::new(48000.0, 4);
-        vm.set_vox_mode(mode);
-        vm.set_vox_dry(1.0);
-        vm.set_vox_breath(1.0);
+        vm.set(Param::VoxModeSel, mode);
+        vm.set(Param::VoxDry, 1.0);
+        vm.set(Param::VoxBreath, 1.0);
         if awake {
             vm.wake_vox();
         }
@@ -92,7 +93,7 @@ fn the_pitch_wheel_slews_in_time_not_samples() {
 #[test]
 fn a_finished_note_leaves_silence_not_denormals() {
     let mut vm = VoiceManager::new(48000.0, 8);
-    vm.set_reverb_wet(0.0);
+    vm.set(Param::ReverbWet, 0.0);
     vm.note_on(45, 1.0);
     run(&mut vm, 0.2);
     vm.note_off(45);
@@ -167,8 +168,8 @@ fn there_is_room_for_the_panels_strip() {
 fn a_broken_card_leaves_its_neighbour_alone() {
     let mut vm = VoiceManager::new(48000.0, 8);
     // (dry: the room rings on for a while when both have fallen silent)
-    vm.set_reverb_wet(0.0);
-    vm.set_sustain(1.0);
+    vm.set(Param::ReverbWet, 0.0);
+    vm.set(Param::Sustain, 1.0);
     vm.note_on(45, 1.0);
     vm.note_on(57, 1.0);
     run(&mut vm, 0.2);
@@ -201,7 +202,7 @@ fn a_broken_recording_plays_on() {
     const TAPE: u16 = crate::sampler::SAMPLER_CHANNEL_BASE;
     let peak = |broken: bool| {
         let mut vm = VoiceManager::new(48000.0, 8);
-        vm.set_reverb_wet(0.0);
+        vm.set(Param::ReverbWet, 0.0);
         let right: Vec<f32> = (0..48000).map(|i| (i as f32 * 0.05).sin()).collect();
         let mut left = right.clone();
         if broken {
@@ -257,13 +258,13 @@ fn a_send_glides_under_a_note() {
             0 => crate::patch::load(&mut vm, "macro room=1 reverb_send=0..0.5\nmacro far echo_send=0..1\n").unwrap(),
             _ => vm.set_track_mix(channel, Param::ReverbSend, 0.5),
         }
-        vm.set_sustain(1.0);
+        vm.set(Param::Sustain, 1.0);
         vm.note_on_channel(57, 1.0, channel);
         let mut heard = 0;
         let mut last = 0.0f32;
         for (to, samples) in [(0.0, 4800), (1.0, 14400), (0.0, 48000)] {
             match channel {
-                0 => Param::Macro2.apply(&mut vm, to),
+                0 => vm.set(Param::Macro2, to),
                 _ => vm.set_track_mix(channel, Param::EchoSend, to),
             }
             let mut since = 0;
@@ -294,7 +295,7 @@ fn a_send_thrown_on_a_note_lands_with_it() {
     for on_a_bus in [false, true] {
         for late in [0usize, 1300] {
             let mut vm = VoiceManager::new(48000.0, 8);
-            vm.set_sustain(1.0);
+            vm.set(Param::Sustain, 1.0);
             let (strip, second) = match on_a_bus {
                 false => (TRACK, TRACK),
                 true => (BUS_CHANNEL_BASE, OTHER),
@@ -349,14 +350,14 @@ fn a_voice_outside_the_room_follows_its_knob() {
     let gets = |vm: &VoiceManager| vm.reverb.wet() + send(vm);
     vm.set_aside(&[VOICE]);
     assert!((gets(&vm) - crate::reverb::WET * VOICE_ROOM).abs() < 1e-6, "{}", gets(&vm));
-    vm.set_reverb_wet(1.0);
+    vm.set(Param::ReverbWet, 1.0);
     assert!((gets(&vm) - VOICE_ROOM).abs() < 1e-6, "{}", gets(&vm));
     vm.set_track_mix(VOICE, Param::ReverbSend, 0.3);
     assert!((gets(&vm) - VOICE_ROOM - 0.3).abs() < 1e-6, "{}", gets(&vm));
-    vm.set_reverb_wet(0.0);
+    vm.set(Param::ReverbWet, 0.0);
     assert_eq!(send(&vm), 0.3);
     // the next song has none: nothing is left on the strip
-    vm.set_reverb_wet(0.5);
+    vm.set(Param::ReverbWet, 0.5);
     vm.set_aside(&[]);
     assert_eq!(send(&vm), 0.3);
 }
@@ -373,7 +374,7 @@ fn a_broken_instrument_falls_silent() {
     vm.set_instrument(0, &InstrumentSpec { kind, excite: None });
     vm.set_track_mix(BODY, Param::EqLow, 6.0);
     vm.set_track_mix(BODY, Param::ReverbSend, 0.5);
-    vm.set_sustain(1.0);
+    vm.set(Param::Sustain, 1.0);
     vm.note_on(57, 1.0);
     vm.note_on_channel(60, 1.0, BODY);
     run(&mut vm, 0.1);
@@ -487,9 +488,9 @@ fn width_scales_the_side_and_keeps_the_mid() {
         let mut vm = VoiceManager::new(48000.0, 8);
         vm.warm_up();
         crate::patch::load(&mut vm, crate::patch::FACTORY[0].1).unwrap();
-        vm.set_spread(0.8);
-        vm.set_chorus_depth(0.6);
-        vm.set_width(width);
+        vm.set(Param::Spread, 0.8);
+        vm.set(Param::ChorusDepth, 0.6);
+        vm.set(Param::Width, width);
         for n in [48, 55, 60, 64, 67, 71] {
             vm.note_on(n, 0.8);
         }
@@ -530,7 +531,7 @@ fn spread_fans_a_chord_across_the_field() {
         let mut vm = VoiceManager::new(48000.0, 8);
         vm.warm_up();
         crate::patch::load(&mut vm, crate::patch::FACTORY[0].1).unwrap();
-        vm.set_spread(spread);
+        vm.set(Param::Spread, spread);
         for n in [48, 55, 60, 64, 67, 71] {
             vm.note_on(n, 0.8);
         }
@@ -671,13 +672,13 @@ fn pitch_shift_is_independent_and_lands_on_exact_semitones() {
 fn output_trim_closes_voice_and_effect_returns() {
     let sr = 48000.0;
     let mut vm = VoiceManager::new(sr, 8);
-    vm.set_reverb_wet(0.8);
-    vm.set_reverb_decay(0.98);
+    vm.set(Param::ReverbWet, 0.8);
+    vm.set(Param::ReverbDecay, 0.98);
     vm.note_on(57, 0.9);
     for _ in 0..(sr as usize / 2) {
         vm.render_next();
     }
-    vm.set_output(0.0);
+    vm.set(Param::Output, 0.0);
     let mut final_peak = 0.0f32;
     for i in 0..(sr as usize / 20) {
         let (l, r) = vm.render_next();
@@ -709,10 +710,10 @@ fn an_out_bus_compressor_leaves_the_mix_bit_identical() {
                 (Param::CompMix, 0.4),
                 (Param::CompScHpf, 250.0),
             ] {
-                p.apply(&mut vm, v);
+                vm.set(p, v);
             }
         }
-        vm.set_reverb_wet(0.5);
+        vm.set(Param::ReverbWet, 0.5);
         vm.note_on(57, 0.9);
         vm.note_on_channel(36, 0.9, crate::drums::DRUM_CHANNEL);
         (0..sr as usize)
@@ -728,8 +729,8 @@ fn an_out_bus_compressor_leaves_the_mix_bit_identical() {
     );
     // ...and switched IN it does compress the same program
     let mut vm = VoiceManager::new(sr, 8);
-    Param::CompIn.apply(&mut vm, 1.0);
-    Param::CompThreshold.apply(&mut vm, -40.0);
+    vm.set(Param::CompIn, 1.0);
+    vm.set(Param::CompThreshold, -40.0);
     vm.note_on(57, 0.9);
     for _ in 0..(sr as usize / 2) {
         vm.render_next();
@@ -985,7 +986,7 @@ fn the_whole_engine_is_stable_across_the_supported_rate_band() {
     ] {
         let mut vm = VoiceManager::new(sr, 8);
         // every effect on, so nothing hides behind a dry default
-        vm.set_chorus_mix(0.6);
+        vm.set(Param::ChorusMix, 0.6);
         for (p, v) in [
             (Param::ReverbWet, 0.6),
             (Param::SpringWet, 0.6),
@@ -1000,7 +1001,7 @@ fn the_whole_engine_is_stable_across_the_supported_rate_band() {
             (Param::CompAttack, 0.0),
             (Param::CompMakeup, 15.0),
         ] {
-            p.apply(&mut vm, v);
+            vm.set(p, v);
         }
         vm.note_on(57, 0.9);
         vm.note_on(64, 0.8);
@@ -1063,7 +1064,7 @@ fn a_note_bend_lands_on_its_target_and_holds() {
 fn renders_sound_and_decays() {
     let sr = 44100;
     let mut vm = VoiceManager::new(sr as f32, 8);
-    vm.set_filter_env_amount(2.0);
+    vm.set(Param::FilterEnvAmount, 2.0);
     vm.note_on(57, 0.9);
     vm.note_on(64, 0.8);
 
@@ -1116,14 +1117,14 @@ fn glide_swoops_from_previous_note() {
         count
     };
     let mut vm = VoiceManager::new(sr, 8);
-    vm.set_glide(0.3);
+    vm.set(Param::Glide, 0.3);
     // Sine, zero detune, no reverb: exactly one rising crossing per cycle
-    vm.set_waveform(Waveform::Sine);
-    vm.set_detune(0.0);
-    vm.set_attack(0.003);
-    vm.set_sustain(1.0);
-    vm.set_release(0.01);
-    vm.set_reverb_wet(0.0);
+    vm.set(Param::WaveformSel, Waveform::Sine as u8 as f32);
+    vm.set(Param::Detune, 0.0);
+    vm.set(Param::Attack, 0.003);
+    vm.set(Param::Sustain, 1.0);
+    vm.set(Param::Release, 0.01);
+    vm.set(Param::ReverbWet, 0.0);
 
     // Establish the "previous note", then let it fully die away so the
     // measurement hears only the gliding voice
@@ -1163,7 +1164,7 @@ fn glide_slews_linearly_and_chords_stay_in_tune() {
     let sr = 44100.0;
     let mut vm = VoiceManager::new(sr, 8);
     vm.warm_up();
-    vm.set_glide(0.2); // 0.2 s per octave
+    vm.set(Param::Glide, 0.2); // 0.2 s per octave
     vm.note_on(45, 0.8);
     for _ in 0..(0.1 * sr) as usize {
         vm.render_next();
@@ -1335,11 +1336,11 @@ fn channel_patches_isolate_voices() {
     let brightness_of = |use_channel: bool| -> f32 {
         let mut vm = VoiceManager::new(sr, 8);
         vm.warm_up();
-        vm.set_waveform(Waveform::Sawtooth);
-        vm.set_filter_cutoff(12000.0);
-        vm.set_reverb_wet(0.0);
-        vm.set_attack(0.005);
-        vm.set_sustain(1.0);
+        vm.set(Param::WaveformSel, Waveform::Sawtooth as u8 as f32);
+        vm.set(Param::Cutoff, 12000.0);
+        vm.set(Param::ReverbWet, 0.0);
+        vm.set(Param::Attack, 0.005);
+        vm.set(Param::Sustain, 1.0);
         let mut dark = vm.params;
         dark.cutoff = 300.0;
         vm.set_channel_params(1, dark);
@@ -1381,13 +1382,13 @@ fn ring_produces_sidebands_and_suppresses_carriers() {
     let sr = 44100.0;
     let mut vm = VoiceManager::new(sr, 8);
     vm.warm_up();
-    vm.set_waveform(Waveform::Sine);
-    vm.set_detune(0.0);
-    vm.set_ring(1.0);
-    vm.set_osc_pitch(1, 7.02); // ~perfect fifth: f2 = 1.5 f1
-    vm.set_attack(0.005);
-    vm.set_sustain(1.0);
-    vm.set_reverb_wet(0.0);
+    vm.set(Param::WaveformSel, Waveform::Sine as u8 as f32);
+    vm.set(Param::Detune, 0.0);
+    vm.set(Param::RingAmount, 1.0);
+    vm.set(Param::Osc2Pitch, 7.02); // ~perfect fifth: f2 = 1.5 f1
+    vm.set(Param::Attack, 0.005);
+    vm.set(Param::Sustain, 1.0);
+    vm.set(Param::ReverbWet, 0.0);
     vm.note_on(69, 0.9); // f1 = 440, f2 ~= 660
     let n = sr as usize;
     let mut out = Vec::with_capacity(n);
@@ -1421,12 +1422,12 @@ fn cutoff_modulation_brightens() {
     // the attack (envelope peak) vs later (envelope decayed).
     let sr = 44100.0;
     let mut vm = VoiceManager::new(sr, 8);
-    vm.set_attack(0.003);
-    vm.set_sustain(1.0);
-    vm.set_filter_cutoff(200.0);
-    vm.set_filter_env_amount(4.0);
-    vm.set_filter_decay(0.1);
-    vm.set_filter_sustain(0.0);
+    vm.set(Param::Attack, 0.003);
+    vm.set(Param::Sustain, 1.0);
+    vm.set(Param::Cutoff, 200.0);
+    vm.set(Param::FilterEnvAmount, 4.0);
+    vm.set(Param::FilterDecay, 0.1);
+    vm.set(Param::FilterSustain, 0.0);
     vm.note_on(45, 1.0);
 
     // crude one-pole highpass probe; compare HF share of total energy so
@@ -1566,7 +1567,7 @@ fn a_note_struck_under_a_turned_wheel_starts_bent() {
     // the cycles in a sine's first 25 ms
     let cycles = |key: u8, semitones: f32| {
         let mut vm = VoiceManager::new(48000.0, 4);
-        vm.set_reverb_wet(0.0);
+        vm.set(Param::ReverbWet, 0.0);
         let mut sine = ParamValues::neutral();
         (sine.waveform, sine.cutoff, sine.attack, sine.sustain) = (Waveform::Sine, 20_000.0, 0.002, 1.0);
         vm.set_channel_params(1, sine);
@@ -1682,8 +1683,8 @@ fn pitch_bend_shifts_frequency() {
     // is the fundamental rather than one of its multiples.
     let period_with_bend = |semitones: f32| {
         let mut vm = VoiceManager::new(sr, 8);
-        vm.set_reverb_wet(0.0);
-        vm.set_detune(0.0);
+        vm.set(Param::ReverbWet, 0.0);
+        vm.set(Param::Detune, 0.0);
         vm.set_pitch_bend(semitones);
         vm.note_on(69, 1.0);
         // Skip the bend slew and attack before measuring
@@ -1765,11 +1766,11 @@ fn mono_panel() -> VoiceManager {
     let mut vm = VoiceManager::new(48000.0, 8);
     vm.warm_up();
     crate::patch::load(&mut vm, crate::patch::FACTORY[0].1).unwrap();
-    vm.set_attack(0.02);
-    vm.set_decay(0.1);
-    vm.set_sustain(0.6);
-    vm.set_release(0.6);
-    vm.set_mono(true);
+    vm.set(Param::Attack, 0.02);
+    vm.set(Param::Decay, 0.1);
+    vm.set(Param::Sustain, 0.6);
+    vm.set(Param::Release, 0.6);
+    vm.set(Param::MonoSel, 1.0);
     vm
 }
 
@@ -1958,7 +1959,7 @@ fn mono_keeps_the_sustain_pedal() {
 #[test]
 fn poly_allocation_is_unchanged() {
     let mut vm = mono_panel();
-    vm.set_mono(false);
+    vm.set(Param::MonoSel, 0.0);
     vm.note_on(60, 0.8);
     run(&mut vm, 0.1);
     vm.note_on(64, 0.8);
@@ -2094,8 +2095,8 @@ fn an_echo_in_beats_keeps_time() {
     let mut beats = VoiceManager::new(48000.0, 1);
     let mut seconds = VoiceManager::new(48000.0, 1);
     for vm in [&mut beats, &mut seconds] {
-        vm.set_echo(0.5);
-        vm.set_echo_time(0.3);
+        vm.set(Param::EchoWet, 0.5);
+        vm.set(Param::EchoTime, 0.3);
         vm.note_on(69, 0.8);
     }
     let same_for_a_second = |beats: &mut VoiceManager, seconds: &mut VoiceManager, what: &str| {
@@ -2103,15 +2104,15 @@ fn an_echo_in_beats_keeps_time() {
             assert_eq!(beats.render_next(), seconds.render_next(), "{what}, sample {i}");
         }
     };
-    beats.set_echo_beats(0.625);
+    beats.set(Param::EchoBeats, 0.625);
     beats.set_tempo(50.0);
-    seconds.set_echo_time(0.75);
+    seconds.set(Param::EchoTime, 0.75);
     same_for_a_second(&mut beats, &mut seconds, "at 50");
     beats.set_tempo(100.0);
-    seconds.set_echo_time(0.375);
+    seconds.set(Param::EchoTime, 0.375);
     same_for_a_second(&mut beats, &mut seconds, "at 100");
-    beats.set_echo_beats(0.0);
-    seconds.set_echo_time(0.3);
+    beats.set(Param::EchoBeats, 0.0);
+    seconds.set(Param::EchoTime, 0.3);
     same_for_a_second(&mut beats, &mut seconds, "back in seconds");
 }
 
@@ -2121,8 +2122,8 @@ fn an_echo_in_beats_keeps_time() {
 fn a_new_tempo_leaves_a_macros_echo_alone() {
     let [mut moved, mut still] = [(); 2].map(|_| {
         let mut vm = VoiceManager::new(48000.0, 1);
-        vm.set_echo(0.5);
-        vm.set_echo_time(0.15);
+        vm.set(Param::EchoWet, 0.5);
+        vm.set(Param::EchoTime, 0.15);
         vm.set_macros(0, Wiring::of_patch("macro far echo_time=0.15..0.6").unwrap());
         vm.set_channel_param(0, Param::Macro1, 1.0);
         vm.note_on(69, 0.8);
@@ -2141,8 +2142,8 @@ fn a_new_tempo_leaves_a_macros_echo_alone() {
     };
     moved.set_tempo(50.0);
     same_for_a_second(&mut moved, "a new tempo");
-    moved.set_echo_beats(0.625);
-    moved.set_echo_beats(0.0);
+    moved.set(Param::EchoBeats, 0.625);
+    moved.set(Param::EchoBeats, 0.0);
     same_for_a_second(&mut moved, "in beats and back");
 }
 

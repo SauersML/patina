@@ -394,6 +394,13 @@ impl Oscillator {
         }
     }
 
+    /// One of the four levels, the others as they are.
+    pub fn set_mixed(&mut self, which: usize, level: f32) {
+        let mut mix = self.mix;
+        mix[which] = level;
+        self.set_mix(mix);
+    }
+
     /// Trim culture differs by maker: the 4027-1 converter boards carry a
     /// symmetry trimmer (R115) and a sine purity trimmer (R121), and the
     /// calibration procedure sets duty to "exactly 50%"; the 901B's

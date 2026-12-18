@@ -120,7 +120,7 @@ pub fn load(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
     apply(vm, FACTORY[0].1)?;
     let which = Param::Drum909;
     if text.starts_with(SAVED) && !text.lines().any(|line| line.split_whitespace().next() == Some(which.name())) {
-        which.apply(vm, crate::drums::SAVED_909);
+        vm.set(which, crate::drums::SAVED_909);
     }
     apply(vm, text)
 }
@@ -133,7 +133,7 @@ pub fn apply(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
     if !wiring.is_empty() {
         vm.set_macros(0, wiring);
     }
-    each(text, &wiring, &mut |param, value| param.apply(vm, value))
+    each(text, &wiring, &mut |param, value| vm.set(param, value))
 }
 
 /// Whether every line of a patch can be read; its macros.
@@ -465,10 +465,10 @@ mod tests {
         let set = vm.as_played();
         assert_eq!(set.reverb_wet, 0.4);
         assert_eq!(with_block(text, &knobs, &[2.0], &set, &set), text, "letter for letter");
-        Param::UiOctave.apply(&mut vm, 5.0);
+        vm.set(Param::UiOctave, 5.0);
         assert_eq!(with_block(text, &knobs, &[2.0], &set, &vm.as_played()), text, "another octave is no change");
-        Param::ReverbWet.apply(&mut vm, 0.25);
-        Param::EchoWet.apply(&mut vm, 0.5);
+        vm.set(Param::ReverbWet, 0.25);
+        vm.set(Param::EchoWet, 0.5);
         let is = with_block(text, &knobs, &[3.5], &set, &vm.as_played());
         let to = text.replace("reverb_wet 0.4   # a hall\n\n", "reverb_wet 0.25\n\necho 0.5\n").replace("= 2 0", "= 3.5 0");
         assert_eq!(is, to);

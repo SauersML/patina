@@ -7,14 +7,12 @@ use osc_wire::{message, Value};
 use patina::{
     additive::{AdditiveInstrument, PartialSet},
     body::{Body, BodyKind},
-    chorus::ChorusMode,
     drums::DRUM_CHANNEL,
     growl::{GrowlInstrument, GrowlSpec},
     guitar::{DampHow, FretMove, GtrEvent, GuitarInstrument, GuitarSpec},
     keys,
     macros::Wiring,
     osc,
-    oscillator::CircuitModel,
     piano::{PianoInstrument, PianoSpec, Preset},
     song::{params_from_patch, parse_song_text, Param, Player, PARAM_DEFS},
     stand::Block,
@@ -93,21 +91,11 @@ fn live_playback_never_allocates() {
             }
             vm.set_sustain_pedal(block % 96 < 72);
             vm.set_pitch_bend((block % 32) as f32 / 16.0 - 1.0);
-            vm.set_filter_cutoff(500.0 + (block % 40) as f32 * 100.0);
-            vm.set_filter_drive(0.1 + (block % 40) as f32 * 0.2);
-            vm.set_hpf_cutoff(16.0 + (block % 40) as f32 * 10.0);
-            vm.set_circuit(if block < 200 {
-                CircuitModel::Moog
-            } else {
-                CircuitModel::Arp
-            });
-            vm.set_chorus_mode(match block / 50 % 5 {
-                0 => ChorusMode::Off,
-                1 => ChorusMode::I,
-                2 => ChorusMode::II,
-                3 => ChorusMode::III,
-                _ => ChorusMode::IV,
-            });
+            vm.set(Param::Cutoff, 500.0 + (block % 40) as f32 * 100.0);
+            vm.set(Param::Drive, 0.1 + (block % 40) as f32 * 0.2);
+            vm.set(Param::HpfCutoff, 16.0 + (block % 40) as f32 * 10.0);
+            vm.set(Param::CircuitSel, (block / 200) as f32);
+            vm.set(Param::ChorusModeSel, (block / 50 % 5) as f32);
             for _ in 0..128 {
                 let (l, r) = black_box(vm.render_next());
                 assert!(l.is_finite() && r.is_finite());
@@ -143,20 +131,22 @@ fn live_playback_never_allocates() {
 #[test]
 fn a_broken_card_plays_its_next_note() {
     let mut vm = VoiceManager::new(48_000.0, 10);
-    vm.set_reverb_wet(0.0);
-    vm.set_release(0.01);
-    vm.set_osc_level(1, 0.5);
-    let before = ALLOCATIONS.get();
+    vm.set(Param::ReverbWet, 0.0);
+    vm.set(Param::Release, 0.01);
+    vm.set(Param::Osc2Level, 0.5);
+    // (what isn't a number gets no further than this, but on a track)
+    const TRACK: u16 = 3;
+    vm.set_channel_params(TRACK, vm.params);
     // the peak of a note's last 50 ms; the card is idle again after it
     let mut play = |key: u8, breaks: bool| {
-        vm.note_on(key, 0.9);
+        vm.note_on_channel(key, 0.9, TRACK);
         let mut peak = 0.0f32;
         for i in 0..9_600 {
             if breaks && i == 4_800 {
-                vm.set_osc_level(1, f32::NAN);
+                vm.set_channel_param(TRACK, Param::Osc2Level, f32::NAN);
             }
             if breaks && i == 4_801 {
-                vm.set_osc_level(1, 0.5);
+                vm.set_channel_param(TRACK, Param::Osc2Level, 0.5);
             }
             let (l, r) = black_box(vm.render_next());
             assert!(l.is_finite() && r.is_finite());
@@ -164,13 +154,15 @@ fn a_broken_card_plays_its_next_note() {
                 peak = peak.max(l.abs()).max(r.abs());
             }
         }
-        vm.note_off(key);
+        vm.note_off_channel(key, TRACK);
         for _ in 0..24_000 {
             black_box(vm.render_next());
         }
         peak
     };
-    let (whole, broken, next) = (play(45, false), play(45, true), play(45, false));
+    let whole = play(45, false); // (the track's strip is built)
+    let before = ALLOCATIONS.get();
+    let (broken, next) = (play(45, true), play(45, false));
     assert!(whole > 0.001 && broken < 0.1 * whole, "the card did not break: {whole}, {broken}");
     assert!(next > 0.5 * whole, "the note after it: {next}, before it {whole}");
     assert_eq!(ALLOCATIONS.get() - before, 0, "a note-on allocated");
@@ -287,7 +279,7 @@ fn a_saved_song_takes_over_without_allocating() {
         // (and turns two knobs, at the moment of the change too)
         let turn = (place / 480 % 100) as usize;
         vm.set_macros(0, picked[turn]);
-        vm.set_volume(0.3 + 0.001 * turn as f32);
+        vm.set(Param::Volume, 0.3 + 0.001 * turn as f32);
         vm.set_channel_param(0, Param::Macro1, 0.001 * turn as f32);
         for _ in 0..480 {
             player.step(&mut vm);

@@ -5,7 +5,6 @@ use super::strip_comment;
 use crate::chorus::ChorusMode;
 use crate::macros::{Wiring, MACROS};
 use crate::oscillator::{CircuitModel, Waveform};
-use crate::voice_manager::VoiceManager;
 
 /// How a parameter's range is traversed by a fader or knob.
 #[derive(Clone, Copy, PartialEq)]
@@ -129,8 +128,8 @@ macro_rules! param_table {
             }
         }
 
-        /// Canonical values of every automatable parameter, updated by the
-        /// voice manager's setters. The UI reads this each frame so sliders
+        /// Canonical values of every automatable parameter, updated by
+        /// `VoiceManager::set`. The UI reads this each frame so sliders
         /// follow song automation, and song automation and slider moves stay
         /// in sync. A song's tracks each have one for their cards.
         #[derive(Clone, Copy, Debug, PartialEq)]
@@ -793,7 +792,7 @@ param_table! {
 
 /// What a setting can be kept as. Songs, patches and knobs write a number for
 /// each of them: a switch's is its position.
-trait Kept: Copy {
+pub(crate) trait Kept: Copy {
     fn of(value: f32) -> Self;
     fn number(self) -> f32;
 }
@@ -884,11 +883,11 @@ impl Param {
             .map(|d| d.param)
     }
 
-    /// Clamp a value to this parameter's documented range. Setters use
-    /// this instead of hand-written bounds, so a setter clamp can never
-    /// drift from the table (the vox_mode disease). Engine-safety limits
-    /// that are DELIBERATELY wider than the musical range (detune,
-    /// glide, pitch bend) keep their own literals, with a comment.
+    /// Clamp a value to this parameter's documented range. Whatever sets one
+    /// uses this instead of hand-written bounds, so it can never drift from
+    /// the table (the vox_mode disease). Engine-safety limits that are
+    /// DELIBERATELY wider than the musical range (detune, glide, pitch bend)
+    /// are in `accepts`.
     pub fn clamp(self, v: f32) -> f32 {
         let (lo, hi, _) = self.range();
         v.clamp(lo, hi)
@@ -997,138 +996,6 @@ impl Param {
             .find(|d| d.param == self)
             .map(|d| d.name)
             .unwrap_or("?")
-    }
-
-    pub(crate) fn apply(self, vm: &mut VoiceManager, value: f32) {
-        if vm.macros_take(0, self, value) {
-            return;
-        }
-        match self {
-            Param::Volume => vm.set_volume(value),
-            Param::Output => vm.set_output(value),
-            Param::Width => vm.set_width(value),
-            Param::Clip => vm.set_master_clip(value),
-            Param::Limit => vm.set_limit(value),
-            Param::LimitCeiling => vm.set_limit_ceiling(value),
-            Param::LimitRelease => vm.set_limit_release(value),
-            Param::ChorusMix => vm.set_chorus_mix(value),
-            Param::WaveformSel => vm.set_waveform(Kept::of(value)),
-            Param::Detune => vm.set_detune(value),
-            Param::Cutoff => vm.set_filter_cutoff(value),
-            Param::Resonance => vm.set_filter_resonance(value),
-            Param::Drive => vm.set_filter_drive(value),
-            Param::Saturation => vm.set_filter_saturation(value),
-            Param::Attack => vm.set_attack(value),
-            Param::Decay => vm.set_decay(value),
-            Param::Sustain => vm.set_sustain(value),
-            Param::Release => vm.set_release(value),
-            Param::HpfCutoff => vm.set_hpf_cutoff(value),
-            Param::FuzzAmount => vm.set_fuzz(value),
-            Param::NoiseLevel => vm.set_noise(value),
-            Param::SpringWet => vm.set_spring(value),
-            Param::Glide => vm.set_glide(value),
-            Param::MonoSel => vm.set_mono(Kept::of(value)),
-            Param::PitchShift => vm.set_pitch_shift(value),
-            Param::SubLevel => vm.set_sub(value),
-            Param::Osc2Wave => vm.set_osc_wave(1, Kept::of(value)),
-            Param::Osc2Pitch => vm.set_osc_pitch(1, value),
-            Param::Osc2Level => vm.set_osc_level(1, value),
-            Param::Osc3Wave => vm.set_osc_wave(2, Kept::of(value)),
-            Param::Osc3Pitch => vm.set_osc_pitch(2, value),
-            Param::Osc3Level => vm.set_osc_level(2, value),
-            Param::CircuitSel => vm.set_circuit(Kept::of(value)),
-            Param::KeyTrack => vm.set_key_track(value),
-            Param::OscFm => vm.set_osc_fm(value),
-            Param::SyncSel => vm.set_sync(Kept::of(value)),
-            Param::RingAmount => vm.set_ring(value),
-            Param::UiOctave => vm.set_ui_octave(value),
-            Param::PitchBendSemis => vm.set_pitch_bend(value),
-            Param::ModWheel => vm.set_mod_wheel(value.clamp(0.0, 1.0)),
-            Param::SustainPedal => vm.set_sustain_pedal(value >= 0.5),
-            Param::PulseWidth => vm.set_pulse_width(value),
-            Param::MixSaw => vm.set_osc1_mix_component(0, value),
-            Param::MixPulse => vm.set_osc1_mix_component(1, value),
-            Param::MixTri => vm.set_osc1_mix_component(2, value),
-            Param::MixSine => vm.set_osc1_mix_component(3, value),
-            Param::LfoRate => vm.set_lfo_rate(value),
-            Param::LfoShape => vm.set_lfo_shape(value),
-            Param::LfoPitch => vm.set_lfo_pitch(value),
-            Param::LfoFilter => vm.set_lfo_filter(value),
-            Param::LfoPwm => vm.set_lfo_pwm(value),
-            Param::LfoPerBeat => vm.set_lfo_per_beat(value),
-            Param::FilterEnvAmount => vm.set_filter_env_amount(value),
-            Param::FilterAttack => vm.set_filter_attack(value),
-            Param::FilterDecay => vm.set_filter_decay(value),
-            Param::FilterSustain => vm.set_filter_sustain(value),
-            Param::FilterRelease => vm.set_filter_release(value),
-            Param::VelAmp => vm.set_vel_amp(value),
-            Param::VelFilter => vm.set_vel_filter(value),
-            Param::VelEnv => vm.set_vel_env(value),
-            Param::ReverbDecay => vm.set_reverb_decay(value),
-            Param::ReverbWet => vm.set_reverb_wet(value),
-            Param::ReverbTone => vm.set_reverb_tone(value),
-            Param::ReverbPre => vm.set_reverb_pre(value),
-            Param::ReverbLowcut => vm.set_reverb_lowcut(value),
-            Param::EchoWet => vm.set_echo(value),
-            Param::EchoTime => vm.set_echo_time(value),
-            Param::EchoBeats => vm.set_echo_beats(value),
-            Param::EchoFeedback => vm.set_echo_feedback(value),
-            Param::EchoTone => vm.set_echo_tone(value),
-            Param::EchoPingPong => vm.set_echo_pingpong(value),
-            Param::Unison => vm.set_unison(value),
-            Param::UnisonDetune => vm.set_unison_detune(value),
-            Param::Spread => vm.set_spread(value),
-            Param::SpreadMode => vm.set_spread_mode(value),
-            Param::SpreadCard => vm.set_spread_card(value),
-            Param::ChorusModeSel => vm.set_chorus_mode(Kept::of(value)),
-            Param::ChorusRate => vm.set_chorus_rate(value),
-            Param::ChorusDepth => vm.set_chorus_depth(value),
-            Param::ChorusHiss => vm.set_chorus_hiss(value),
-            Param::TapeWow => vm.set_tape_wow(value),
-            Param::TapeFlutter => vm.set_tape_flutter(value),
-            Param::TapeDrive => vm.set_tape_drive(value),
-            Param::TapeAge => vm.set_tape_age(value),
-            Param::TapeAzimuth => vm.set_tape_azimuth(value),
-            Param::CompIn => vm.set_comp_in(value),
-            Param::CompThreshold => vm.set_comp_threshold(value),
-            Param::CompRatio => vm.set_comp_ratio(value),
-            Param::CompAttack => vm.set_comp_attack(value),
-            Param::CompRelease => vm.set_comp_release(value),
-            Param::CompMakeup => vm.set_comp_makeup(value),
-            Param::CompMix => vm.set_comp_mix(value),
-            Param::CompScHpf => vm.set_comp_sc_hpf(value),
-            Param::DrumKeys => vm.set_drum_keys(value),
-            Param::VoxLevel => vm.set_vox_level(value),
-            Param::VoxDry => vm.set_vox_dry(value),
-            Param::VoxBreath => vm.set_vox_breath(value),
-            Param::VoxClarity => vm.set_vox_clarity(value),
-            Param::VoxVibrato => vm.set_vox_vibrato(value),
-            Param::VoxModeSel => vm.set_vox_mode(value),
-            Param::VoxIntonation => vm.set_vox_intonation(value),
-            Param::VoxFormant => vm.set_vox_formant(value),
-            _ => match self.home() {
-                Home::Voice => vm.set_source_param(self, value),
-                Home::Drum => vm.set_drum_knob(self, value),
-                Home::Strip => vm.set_track_mix(0, self, value),
-                // the inserts sit across the bus
-                Home::Glitch => vm.set_glitch(0, self, value),
-                Home::Grains => vm.set_granular(0, self, value),
-                Home::Spectrum => vm.set_spectral(0, self, value),
-                Home::Body => vm.set_body(0, self, value),
-                // every slot, and every instrument that has the knob (a
-                // track's name in front routes by channel before it gets here)
-                Home::Tape => vm.set_sampler_all(self, value),
-                Home::String | Home::Modal | Home::Plate | Home::Additive | Home::Growl | Home::Guitar
-                | Home::Violin | Home::Piano | Home::Excited => vm.set_instrument_all(self, value),
-                // One track's own: there is none for all of them. (The parser
-                // refuses a place without a track.)
-                Home::Place | Home::Synth => {}
-                Home::Macro => {} // (taken above)
-                Home::Mix | Home::Comp | Home::Hands | Home::Vox => {
-                    debug_assert!(false, "`{}` turns nothing", self.name())
-                }
-            },
-        }
     }
 
     /// Whether this knob is part of a voice's patch.
@@ -1266,14 +1133,15 @@ impl Param {
         }
     }
 
-    /// What a card's patch keeps of `value`: a number the engine accepts, and
-    /// for a switch one of its positions.
-    fn settled(self, value: f32) -> f32 {
+    /// What the engine keeps of `value`: a number it accepts, and for a switch
+    /// one of its positions.
+    pub(crate) fn settled(self, value: f32) -> f32 {
         use Param as P;
         let (lo, hi) = self.accepts();
         let held = value.clamp(lo, hi);
         match self {
             P::SpreadMode | P::SpreadCard | P::KeySync | P::ShaperModeSel | P::NoiseModeSel => held.round(),
+            P::CompIn | P::CompAttack | P::CompRelease | P::DrumKeys => held.round(),
             // (Whoever plays these holds them, and further than the knob goes:
             // a patch may ask for `lfo_rate 0.07`.)
             P::Cutoff | P::Drive | P::Unison | P::UnisonDetune | P::Spread => value,

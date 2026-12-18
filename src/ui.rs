@@ -266,12 +266,12 @@ impl ParamHost for Engine {
         let param = self.params[index];
         let mut vm = self.vm.lock();
         let before = vm.params;
-        param.apply(&mut vm, param.switch_value(value));
+        vm.set(param, param.switch_value(value));
         if param == Param::WaveformSel {
             // In a patch `waveform` sets all three oscillators. On the panel
             // it is the first one's, and the others stay as they are.
-            Param::Osc2Wave.apply(&mut vm, before.osc2_wave as u8 as f32);
-            Param::Osc3Wave.apply(&mut vm, before.osc3_wave as u8 as f32);
+            vm.set(Param::Osc2Wave, before.osc2_wave as u8 as f32);
+            vm.set(Param::Osc3Wave, before.osc3_wave as u8 as f32);
         }
         *self.shown.lock() = vm.as_played();
     }
@@ -1855,9 +1855,7 @@ impl SynthUI {
             self.stop_note(note);
         }
         self.current_octave = new_octave;
-        self.voice_manager
-            .lock()
-            .set_ui_octave(self.current_octave as f32);
+        self.voice_manager.lock().set(Param::UiOctave, self.current_octave as f32);
     }
 
     fn handle_mouse_input(&mut self, ui: &egui::Ui, rect: Rect, response: &egui::Response) {
@@ -2307,7 +2305,7 @@ mod tests {
         hand.click_on("Effects");
         let (name, text) = crate::patch::FACTORY[2];
         hand.ui.select_patch(name, text);
-        Param::Cutoff.apply(&mut hand.ui.voice_manager.lock(), 432.0);
+        hand.ui.voice_manager.lock().set(Param::Cutoff, 432.0);
         hand.frame(vec![]);
         assert_eq!(sounding(&hand), 2);
         tap(&mut hand, Key::Space);
@@ -2384,7 +2382,7 @@ mod tests {
         bell.ring(&vm, &mut seen, false);
         assert_eq!(bell.rung(), (false, false), "nothing moved");
 
-        Param::Cutoff.apply(&mut vm, 432.0); // as a song would
+        vm.set(Param::Cutoff, 432.0); // as a song would
         bell.ring(&vm, &mut seen, false);
         assert_eq!(bell.rung(), (true, false));
         vm.note_on(60, 0.8); // as a MIDI keyboard would
@@ -2456,7 +2454,7 @@ mod tests {
         let mut hand = Hand::new();
         hand.frame(vec![]);
         assert_eq!(hand.ui.put_away(&dir), Ok(None));
-        Param::Cutoff.apply(&mut hand.ui.voice_manager.lock(), 432.0);
+        hand.ui.voice_manager.lock().set(Param::Cutoff, 432.0);
         hand.frame(vec![]);
         // (a file is where the folder would be)
         let taken = dir.join("taken");
@@ -2528,7 +2526,7 @@ mod tests {
         let (name, text) = crate::patch::FACTORY[1];
         let (next, next_text) = crate::patch::FACTORY[2];
         ui.select_patch(name, text);
-        Param::Cutoff.apply(&mut vm.lock(), 432.0);
+        vm.lock().set(Param::Cutoff, 432.0);
         ui.display.capture(&vm.lock());
         ui.select_patch(next, next_text);
 
@@ -2653,7 +2651,7 @@ mod tests {
             ui.is_chosen(name, text) && ui.patch_untouched()
         };
 
-        Param::Cutoff.apply(&mut vm.lock(), 432.0);
+        vm.lock().set(Param::Cutoff, 432.0);
         look(&mut ui);
         program(2);
         look(&mut ui);
@@ -2686,7 +2684,7 @@ mod tests {
         ui.display.capture(&vm.lock());
         assert!(lit(&ui, name, text), "another octave is the same sound");
 
-        Param::Cutoff.apply(&mut vm.lock(), 432.0); // as a song would
+        vm.lock().set(Param::Cutoff, 432.0); // as a song would
         ui.display.capture(&vm.lock());
         assert!(!lit(&ui, name, text), "it is not that patch any more");
 
@@ -2702,7 +2700,7 @@ mod tests {
     #[test]
     fn a_window_over_a_song_moves_nothing_and_shows_what_is_there() {
         let mut vm = VoiceManager::new(48000.0, 10);
-        Param::Cutoff.apply(&mut vm, 432.0); // as `--keys` would
+        vm.set(Param::Cutoff, 432.0); // as `--keys` would
         let before = vm.params;
         let vm = Arc::new(Mutex::new(vm));
         let ui = SynthUI::over_a_song(Arc::clone(&vm));

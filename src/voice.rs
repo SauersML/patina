@@ -5,6 +5,7 @@ use crate::oscillator::{CircuitModel, Oscillator, Sub, Waveform, PROGRAM_V};
 use crate::shaper::{Shaper, ShaperMode};
 use crate::sources::{NoiseMode, NoiseOsc, SuperSaw};
 use crate::substrate::SubstrateState;
+use crate::song::Kept;
 
 /// How much velocity opens the filter, in octaves at full velocity swing —
 /// the default of a patch's `vel_filter`.
@@ -464,6 +465,13 @@ impl Voice {
         self.vel_env = octaves;
     }
 
+    /// Seconds per OCTAVE of travel: the SH-101/303-style linear CV slew. A
+    /// semitone snaps, a leap takes proportionally longer, and the pitch
+    /// arrives exactly (no RC tail).
+    fn set_glide(&mut self, seconds: f32) {
+        self.set_glide_rate(if seconds < 1e-3 { 1.0 } else { 1.0 / (seconds * self.sample_rate) });
+    }
+
     pub fn set_glide_rate(&mut self, rate: f32) {
         self.glide_rate = rate.clamp(1e-7, 1.0);
     }
@@ -617,13 +625,7 @@ impl Voice {
         self.filter.set_drive(p.drive);
         self.filter.set_saturation(p.saturation);
         self.hpf.set_cutoff(p.hpf_cutoff);
-        let rate = if p.glide < 1e-3 {
-            1.0
-        } else {
-            // `glide` is seconds per OCTAVE of travel (linear slew)
-            1.0 / (p.glide * self.sample_rate)
-        };
-        self.set_glide_rate(rate);
+        self.set_glide(p.glide);
         self.apply_sources(p);
     }
 
@@ -645,7 +647,8 @@ impl Voice {
         self.bend_power = curve_power(p.bend_curve);
     }
 
-    /// Turn one of the knobs a macro can move (`macros::on_card`).
+    /// Turn one of the card's knobs. (The macros move those that
+    /// `macros::on_card` names.)
     pub fn turn(&mut self, param: crate::song::Param, value: f32) {
         use crate::song::Param as P;
         match param {
@@ -690,6 +693,24 @@ impl Voice {
             P::NoiseOsc => self.noise_osc.set_level(value),
             P::NoiseCutoff => self.noise_osc.set_cutoff(value),
             P::NoiseRes => self.noise_osc.set_res(value),
+            // (`waveform` turns all three; a patch says the other two after it)
+            P::WaveformSel => self.set_waveform(Kept::of(value)),
+            P::Osc2Wave => self.set_osc_waveform(1, Kept::of(value)),
+            P::Osc3Wave => self.set_osc_waveform(2, Kept::of(value)),
+            P::CircuitSel => self.set_circuit(Kept::of(value)),
+            P::SyncSel => self.set_sync(Kept::of(value)),
+            P::MixSaw => self.oscs[0].set_mixed(0, value),
+            P::MixPulse => self.oscs[0].set_mixed(1, value),
+            P::MixTri => self.oscs[0].set_mixed(2, value),
+            P::MixSine => self.oscs[0].set_mixed(3, value),
+            P::Glide => self.set_glide(value),
+            P::PitchEnvCurve => self.pitch_env_power = curve_power(value),
+            P::KeySync => self.key_sync = value >= 0.5,
+            P::ShaperModeSel => self.shaper.set_mode(ShaperMode::from_value(value)),
+            P::NoiseModeSel => self.noise_osc.set_mode(NoiseMode::from_value(value)),
+            P::BendCurve => self.bend_power = curve_power(value),
+            // (the LFO's, and how many cards a note takes and where they sit:
+            // the voice manager's)
             _ => {}
         }
     }

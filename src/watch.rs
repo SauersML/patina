@@ -178,13 +178,13 @@ impl Take {
                 vm.set_macros(0, hands.knobs.wiring);
             }
             if vm.params.pitch_shift != shift {
-                Param::PitchShift.apply(vm, shift);
+                vm.set(Param::PitchShift, shift);
             }
             // (`waveform` turns osc2_wave and osc3_wave too, and comes before them)
             for knob in free.iter() {
                 let to = knob.read(&hands.knobs);
                 if let Some(to) = to.filter(|_| to != knob.read(&vm.params)) {
-                    knob.apply(vm, to);
+                    vm.set(knob, to);
                 }
             }
             told.knobs = hands.knobs;
@@ -1441,11 +1441,11 @@ mod tests {
         use crate::oscillator::Waveform::{Sawtooth, Sine, Square};
         let turned: [(f64, fn(&mut VoiceManager)); 2] = [
             (1.0, |vm| {
-                vm.set_volume(0.3);
-                vm.set_waveform(Square);
-                vm.set_osc_wave(1, Sawtooth);
+                vm.set(Param::Volume, 0.3);
+                vm.set(Param::WaveformSel, Square as u8 as f32);
+                vm.set(Param::Osc2Wave, Sawtooth as u8 as f32);
             }),
-            (5.05, |vm| vm.set_width(0.6)),
+            (5.05, |vm| vm.set(Param::Width, 0.6)),
         ];
         let after = |new: &str| {
             let p = perform(SONG, "", Some(new), 5.5, &turned);
@@ -1507,7 +1507,7 @@ mod tests {
     fn the_macros_of_a_text_are_its_own() {
         let text = format!("{SONG}macro air=0.5 cutoff=400..800\nautomate air\n0.3\n");
         let new = text.replace("\n0.3\n", "\n0.6\n");
-        let turned: [(f64, fn(&mut VoiceManager)); 1] = [(1.0, |vm| vm.set_volume(0.3))];
+        let turned: [(f64, fn(&mut VoiceManager)); 1] = [(1.0, |vm| vm.set(Param::Volume, 0.3))];
         let p = perform(&text, "", Some(&new), 5.5, &turned);
         let is = macros_of(&p.vm);
         assert!((is.0, is.1) == (song(&new).mix.macros[0].1, 0.6) && is.2.is_some(), "{is:?}");
@@ -1520,7 +1520,7 @@ mod tests {
     fn a_drum_knob_of_the_text_is_not_the_players() {
         const DRUMS: &str = "bpm 120\ntail 1\ntrack beat kit=break\n(BD:4)x4\nautomate beat.bd_tune\n0.2\n";
         let new = DRUMS.replace("kit=break", "kit=909").replace("0.2", "0.8");
-        let turned: [(f64, fn(&mut VoiceManager)); 1] = [(5.05, |vm| vm.set_volume(0.3))];
+        let turned: [(f64, fn(&mut VoiceManager)); 1] = [(5.05, |vm| vm.set(Param::Volume, 0.3))];
         let p = perform(DRUMS, "", Some(&new), 5.5, &turned);
         assert!(p.relay.handover.to_thread.lock().is_some(), "it never changed over");
         let is = p.vm.params;
@@ -1737,7 +1737,7 @@ mod tests {
     fn the_later_wish_counts() {
         let mut live = Live::new(SONG, "", None);
         live.hear(2.0);
-        live.vm.set_volume(0.3);
+        live.vm.set(Param::Volume, 0.3);
         live.line.play(song(SONG), Some(6.0));
         live.line.play(song(SONG), Some(3.0));
         assert_eq!(live.hear_until(Line::answer), Ok(()));

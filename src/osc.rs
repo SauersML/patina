@@ -359,7 +359,7 @@ impl Player {
             }
             Action::Drum { note, velocity } => vm.note_on_channel(note, velocity, DRUM_CHANNEL),
             Action::Param { param, value } => {
-                param.apply(vm, value);
+                vm.set(param, value);
                 // A sounding voice follows the panel, as its own keys do
                 if param.is_voice() {
                     for i in 0..OSC_VOICES {
