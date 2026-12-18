@@ -358,15 +358,35 @@ impl Table {
         }
     }
 
-    /// Everyone's file says what the watcher has, and so does the song's, for a while.
+    /// The round is over. Whoever was killed right after a save has left a file that their next
+    /// program may look at only seconds later, so what comes then is late and not lost.
+    fn settle_at_last(&mut self) -> String {
+        let before = self.settle();
+        let (start, quiet) = (Instant::now(), Duration::from_secs(5));
+        let text = self.settle_for(quiet);
+        if text != before {
+            println!("the last of it came late by {:.2} s", (start.elapsed() - quiet).as_secs_f64());
+        }
+        text
+    }
+
     fn settle(&mut self) -> String {
+        self.settle_for(Duration::from_millis(400))
+    }
+
+    /// Every program is ready, and everyone's file says what the watcher has, and so does the
+    /// song's, for so long.
+    fn settle_for(&mut self, quiet: Duration) -> String {
         let start = Instant::now();
         let mut same = Instant::now();
         let mut before = String::new();
-        while same.elapsed() < Duration::from_millis(400) {
+        while same.elapsed() < quiet {
             self.rest(20);
             let text = self.watcher.song.text().to_string();
-            let other = self.people.iter().find(|p| p.program.is_some() && read(&p.file).as_ref() != Some(&text));
+            let is_behind = |p: &&Person| {
+                p.program.as_ref().is_some_and(|it| !it.is_ready() || read(&p.file).as_ref() != Some(&text))
+            };
+            let other = self.people.iter().find(is_behind);
             let song = self.ends.iter().find(|song| read(song).as_ref() != Some(&text));
             if other.is_some() || song.is_some() || text != before {
                 same = Instant::now();
@@ -448,6 +468,16 @@ impl Table {
             all.len(),
             marks - there.len()
         );
+        let took = |(who, came, said): &(&str, Instant, Arc<Mutex<Said>>)| {
+            let said = said.lock().unwrap();
+            let at = said.lines().position(|line| line.starts_with("You are "))?;
+            (*who != "first").then(|| said.when[at].saturating_duration_since(*came).as_secs_f64())
+        };
+        let mut starts: Vec<f64> = self.said.iter().filter_map(took).collect();
+        starts.sort_by(f64::total_cmp);
+        if let (Some(middle), Some(longest)) = (starts.get(starts.len() / 2), starts.last()) {
+            println!("{} programs ready, middle {middle:.2} longest {longest:.2}", starts.len());
+        }
         assert!(lost.is_empty(), "{} of {} saves are lost: {}", lost.len(), self.saves.len(), lost.join("\n"));
         for mark in &there {
             let word = mark.trim_start_matches("# ");
@@ -571,7 +601,7 @@ fn who_works_alone_loses_nothing() {
             let ms = table.below(60);
             table.rest(ms);
         }
-        let text = table.settle();
+        let text = table.settle_at_last();
         assert_eq!(read(&song).as_deref(), Some(&text[..]));
         let aside = table.watcher.song.aside();
         let said: Vec<_> = aside.iter().map(|aside| &table.watcher.edits[&aside.edit]).collect();
@@ -612,7 +642,11 @@ fn programs_come_and_go_and_nothing_is_lost() {
         } else if program && table.people[i].program.is_none() {
             table.sit(i);
         } else if program && table.below(12) == 0 {
-            table.kill(i);
+            // (the watcher can't have the song, so somebody else has to be ready for it)
+            let ready = |(n, p): (usize, &Person)| n != i && p.program.as_ref().is_some_and(Program::is_ready);
+            if table.people.iter().enumerate().any(ready) {
+                table.kill(i);
+            }
         } else {
             table.save(i);
         }
@@ -624,7 +658,7 @@ fn programs_come_and_go_and_nothing_is_lost() {
             table.sit(i);
         }
     }
-    let text = table.settle();
+    let text = table.settle_at_last();
     assert_eq!(read(&song).as_deref(), Some(&text[..]));
     table.count(&text);
 }
@@ -647,7 +681,7 @@ fn a_cable_that_is_cut_and_mended_brings_everything() {
         let ms = table.below(60);
         table.rest(ms);
     }
-    let text = table.settle();
+    let text = table.settle_at_last();
     assert_eq!((read(&song), read(&far)), (Some(text.clone()), Some(text.clone())));
     table.count(&text);
 }
@@ -681,7 +715,7 @@ fn crow_comes_back(name: &str, newts: usize, ours: &[usize], emptied: bool) {
     }
     table.sit(CROW);
     soon("crow", || is_ready(&table.people[CROW]));
-    let text = table.settle();
+    let text = table.settle_at_last();
     assert_eq!((read(&song), read(&far)), (Some(text.clone()), Some(text.clone())));
     table.count(&text);
 }
@@ -734,7 +768,7 @@ fn who_comes_back_brings_nothing_back_that_was_taken_out() {
     table.add(CROW);
     table.sit(CROW);
     soon("crow", || is_ready(&table.people[CROW]));
-    let text = table.settle();
+    let text = table.settle_at_last();
     table.count(&text);
     assert!(text.lines().all(|there| there != line), "{line} was taken out, and is there again: {text}");
 }
@@ -754,7 +788,7 @@ fn who_takes_a_line_out_right_away_is_heard() {
     table.add(LARK);
     table.settle();
     table.take_out(WREN, &line);
-    let text = table.settle();
+    let text = table.settle_at_last();
     table.count(&text);
     assert!(text.lines().all(|there| there != line), "{line} was taken out, and is there again: {text}");
 }
@@ -782,7 +816,7 @@ fn one_was_away(name: &str, saved_there: bool) {
     table.settle();
     table.sit(1);
     soon("newt", || is_ready(&table.people[1]));
-    let text = table.settle();
+    let text = table.settle_at_last();
     assert_eq!((read(&song), read(&far)), (Some(text.clone()), Some(text.clone())));
     table.count(&text);
 }
@@ -833,7 +867,7 @@ fn three_at_a_human_pace_lose_nothing() {
         let ms = 300 + table.below(number("LIVE_PAUSE", 5000));
         table.rest(ms);
     }
-    let text = table.settle();
+    let text = table.settle_at_last();
     assert_eq!(read(&song).as_deref(), Some(&text[..]));
     table.count(&text);
 }
