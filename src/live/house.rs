@@ -141,7 +141,7 @@ struct Room {
     left: Option<(Vec<String>, Instant)>,
     /// What the last ones who were here have changed, and what an old copy has undone of it
     /// since they left, and when we heard of that (since.rs).
-    note: String,
+    note: Option<since::Left>,
     undone: Option<(String, Instant)>,
     /// The way to the one that has the file.
     home: Option<usize>,
@@ -161,8 +161,9 @@ impl Room {
     /// Does the song say again what it said before the last ones changed it, and didn't `before`?
     /// It's said once.
     fn has_come_back(&mut self, song: &Path, before: &str) {
-        if let Some(what) = since::undone(song, &self.note, before, self.song.text()) {
-            (self.note, self.undone) = (String::new(), Some((what, Instant::now())));
+        let undone = |left: &since::Left| left.undone(song, before, self.song.text());
+        if let Some(what) = self.note.as_ref().and_then(undone) {
+            (self.note, self.undone) = (None, Some((what, Instant::now())));
         }
     }
 }
@@ -334,7 +335,7 @@ impl House {
             broken: None,
             trouble: None,
             left: None,
-            note: String::new(),
+            note: None,
             undone: None,
             home: None,
             far: false,
@@ -971,7 +972,7 @@ impl Host {
                 };
                 room.song.start(&text).map_err(|why| format!("{}: {why}", self.song.display()))?;
                 room.song.began_with(noted::find(&self.song));
-                room.note = since::come(&self.song).unwrap_or_default();
+                room.note = since::come(&self.song);
                 room.has_come_back(&self.song, "");
                 sheet
             }
@@ -1124,7 +1125,8 @@ impl Host {
         }
         let mut room = self.inner.room.lock();
         if matches!(self.paper, Paper::Open(_)) && !room.own && is_last(&room) {
-            since::leave(&self.song, room.song.began(), room.song.text(), &room.song.written());
+            let before = room.note.take();
+            since::leave(&self.song, &room.song, before);
         }
         room.song.goodbye();
         self.inner.send(&mut room);
