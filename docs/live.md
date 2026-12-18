@@ -58,7 +58,15 @@ what the other has saved since. Everyone in the song sees that change. As long a
 the song open in Patina, what comes from the window or from somebody's own file stays, even if an
 editor saves x.song without having seen it. Once everyone has left, x.song is a file like any
 other: an editor that still shows an older text writes over what is new. So read it again there first.
-vim, nano and Emacs ask before they do that; VS Code only if the length has changed.
+Not every editor asks before it does that:
+
+| editor | shows a new text by itself, if you have typed nothing | asks before it saves over a newer text |
+|---|---|---|
+| vim 9.1, nano 7.2, Emacs 29.3 (Linux) | no | yes |
+| VS Code 1.151 (Linux, macOS 15, Windows) | yes | only if the length has changed |
+| Notepad (Windows Server 2025) | no | no |
+
+Tried by their keys, with Patina running, gone, and started again. Not tried: TextEdit, Notepad on Windows 11, and all others.
 
 - A wish is a line in the song: `#? 17-18 less busy`. The bars come first, counted from 1. The line right under it says whose it is, and comments in between don't count: a track's line means that track alone, a `section` line that part, and an empty line or one like `bpm 120` the whole song, notes by others included. Whoever does it does all of it and takes the line out in the same save. Change single lines and not your whole track at once, because a wish may have come in between them since you read it. If several hear it, it belongs to all of them: whoever saves first has done it, and what the others wrote for it is set aside. If it leaves something open, choose. If whoever wished then writes the notes, theirs are the ones that were meant. Whoever wished needn't wait, and goes on playing.
 - To ask something, write it the same way, with a question mark: `#? 7 is the D5 meant to be here?` The answer goes behind it, in the same line, and whoever asked takes the line out.
