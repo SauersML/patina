@@ -1,0 +1,1 @@
+track pno piano=brief pno_mic=0.40 pno_tone=0.6 pno_lid=1 pno_noise=0.8 pno_width=0.3 reverb_send=0.30 eq_low=-1.5 eq_low_freq=110 eq_mid=-4 eq_mid_freq=175 eq_mid_q=1.0 eq_high=5 eq_high_freq=5000

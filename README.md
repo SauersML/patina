@@ -1,0 +1,100 @@
+# 🎹 Patina: An Analog Synth Simulator 🎛️
+
+Patina is a synthesizer in Rust, modelled on analog circuits: a Moog-style ladder
+filter, a Juno-style chorus, a TR-909, tape. Play it on the keys, open it as a
+plug-in in Logic or another host, or write a song in a text file and render it.
+
+## 🚀 Start
+
+[Download](https://github.com/SauersML/patina/releases/latest) `Patina-app-macos.zip`,
+`Patina-app-windows.zip` or `Patina-app-linux.tar.gz`, unpack it and open Patina. Click a
+sound at the top and play on Z to M and Q to ]. A Mac refuses the first start:
+[what to click](docs/install.md). For Logic or another DAW there are
+[plug-ins](docs/install.md#the-audio-unit-from-a-release).
+
+## 📜 A song is a text file
+
+Save this next to the app as `first.song` (plain text, without `.txt` at the end):
+
+```song
+bpm 122
+set reverb_wet=0.15      # the room; a song that doesn't say has 0.3
+
+phrase riff len=0.5
+A1 A1 A2 A1 | R A1 G1 E1
+
+track drums kit=909 vel=0.8
+(BD=x... SD=....x... HH=..x.)x8
+
+track bass patch=sunbass duck=0.5
+riff riff riff+3 riff-2
+
+track pad patch=aurora gain=0.5 reverb_send=0.4
+[A3 C4 E4]:8 [C4 E4 G4]:4 [G3 B3 D4]:4
+
+automate bass.cutoff
+400 2400:16@exp
+```
+
+A drum row has a letter for each sixteenth. The bass plays its riff four times, in the
+end moved to the pad's new chords, and dips under every kick (`duck=`). The number
+after a chord is its length in beats. The last two lines open the bass's filter over
+16 beats.
+
+To hear it, open a terminal in that folder and type the line for your system:
+
+| | |
+|---|---|
+| Mac | `Patina.app/Contents/MacOS/Patina first.song` |
+| Windows | `.\patina first.song` |
+| Linux | `./patina first.song` |
+
+There is more. Here and in the manual, `patina` stands for what comes before
+`first.song` in your line:
+
+```
+patina first.song --keys bass           # play along on its bass
+patina first.song --watch               # hear every change you save
+patina first.song --render first.wav    # into a file
+patina listen first.song                # what a mixing engineer would notice
+patina --params                         # every knob a song can turn
+patina --help                           # every command
+```
+
+More songs are in [`songs/`](songs), each with notes at the top. Their sounds are in the
+app; some need a recording that isn't here, and Patina says which.
+
+## 📚 The manual
+
+| page | |
+|---|---|
+| [Song files](docs/songs.md) | notes, phrases, drum grids, bars, automation, lanes that follow a formula, tunings |
+| [The mixer](docs/mixer.md) | a worn tape, EQ, drive, `ott=`, ducking, stereo, compressor, buses, one track driving another, the master |
+| [The synth voice](docs/synth.md) | patches, macros, oscillators, accents, an LFO in beats, kick-bass, supersaw |
+| [Instruments](docs/instruments.md) | piano, guitar, bowed strings, bells, metal plate, additive voice, a growling throat: all modelled, no samples |
+| [Make your own synth](docs/own-synth.md) | an instrument in a few lines of the song: oscillators, FM, noise, strings, filters, your own formulas |
+| [Effects](docs/effects.md) | beat repeat and tape stop, grains, spectral freeze and morph, 3D for headphones, rooms and bodies |
+| [Recordings and voices](docs/recordings.md) | a tape-deck sampler, a voice box that sings, vocal tuning, chord tuning |
+| [Rendering and checking](docs/rendering.md) | WAVs, stems, loudness, part of a song, `patina listen`, `patina feel` |
+| [Playing live](docs/playing.md) | the window, a song's sound on your keys, MIDI, OSC |
+| [One song, several hands](docs/live.md) | people and agents in one song at once |
+| [Installing](docs/install.md) | the app, and the plug-ins: Audio Unit, CLAP, VST3 |
+| [How it works inside](docs/inside.md) | the circuits and what they are modelled on |
+
+For builders: [performance](docs/performance.md), the [909's circuits](docs/tr909-circuit-reference.md),
+the [guitar's model](docs/guitar-model.md), the [vocal tuner](docs/vocal-tuning.md),
+the [chord tuner](docs/chord-tuning.md).
+And [None of Them Knows](films): five films whose music is patina and whose pictures
+are x86-64 assembly.
+
+## With Rust
+
+The newest Patina, built on your own computer with [Rust](https://rustup.rs). It gets no
+warning on a Mac:
+
+```
+git clone https://github.com/SauersML/patina.git
+cd patina
+cargo run --release                             # the synth
+cargo run --release -- songs/generative.song    # a song: `cargo run --release --` stands for `patina`
+```
