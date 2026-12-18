@@ -810,6 +810,9 @@ fn until_told_to_stop() {
 fn until_told_to_stop() {}
 
 #[cfg(test)]
+mod trial;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::hand::Splice;
