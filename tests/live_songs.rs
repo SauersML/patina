@@ -1240,7 +1240,7 @@ fn what_was_heard_before_a_kill_and_not_written_down_stays() {
 
 fn newt_is_killed(is_older: bool) {
     let (mut told, mut whole, mut bad) = (0, 0, Vec::new());
-    for n in 0..300 {
+    for n in 0..3000 {
         let names = ["file.1", "newt.1", "wren.1", "lark.1"];
         let mut room = Room::new(names.map(|name| open(name, BASS)).into(), n);
         room.meet();
