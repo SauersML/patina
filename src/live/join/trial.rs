@@ -73,11 +73,13 @@ struct Person {
     name: &'static str,
     house: Option<(House, Told<'static>)>,
     said: Vec<String>,
+    /// How much had been said when the song last had this line.
+    seen: BTreeMap<String, usize>,
 }
 
 impl Person {
     fn new(name: &'static str) -> Self {
-        Self { name, house: None, said: Vec::new() }
+        Self { name, house: None, said: Vec::new(), seen: BTreeMap::new() }
     }
 
     fn comes(&mut self, song: &Path) -> Result<(), String> {
@@ -94,13 +96,20 @@ impl Person {
     fn hears(&mut self) {
         if let Some((house, told)) = &mut self.house {
             let news = house.news(told.version);
+            let text = news.text.clone();
             self.said.extend(told.tell(news));
+            self.seen.extend(text.lines().map(|line| (line.to_string(), self.said.len())));
         }
     }
 
-    /// As if the program had been stopped, or it leaves: what it knew goes with it.
+    /// The program leaves.
     fn goes(&mut self) {
         self.hears();
+        self.house = None;
+    }
+
+    /// The program was stopped, so nobody reads any more what it would have said.
+    fn is_stopped(&mut self) {
         self.house = None;
     }
 
@@ -115,12 +124,13 @@ impl Person {
         house.edit(news.version, &[Splice { at, old: String::new(), new: new.to_string() }]).unwrap().unwrap();
     }
 
-    /// Has it been said that this line is in the song no more, or not yet, and what it was?
+    /// Has it been said, since the song last had it, that this line is there no more, or not yet?
     fn knows(&self, line: &str) -> bool {
-        let went = ["was `", "set aside", " wrote "];
+        let went = ["was `", "was: ", "set aside", " wrote "];
+        let since = self.seen.get(line).copied().unwrap_or(0);
         let says =
             |it: &&String| !it.starts_with(YOURS) && it.contains(line) && went.iter().any(|word| it.contains(word));
-        self.said.iter().any(|it| says(&it))
+        self.said[since..].iter().any(|it| says(&it))
     }
 
     fn knows_of_both(&self) -> bool {
@@ -139,9 +149,22 @@ fn save(path: &Path, text: &str) {
     std::fs::rename(&new, path).unwrap();
 }
 
-/// Is this line whole in any file of the folder?
-fn is_on_the_disk(dir: &Path, line: &str) -> bool {
-    std::fs::read_dir(dir).unwrap().flatten().any(|file| text(&file.path()).lines().any(|there| there == line))
+/// Is this line whole in any file of the folder, or written down?
+fn is_on_the_disk(path: &Path, line: &str) -> bool {
+    let mut files = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten();
+    noted::find(path).contains(line) || files.any(|file| text(&file.path()).lines().any(|there| there == line))
+}
+
+/// What had made way and lies there under a name that everybody sees.
+fn moved_aside(dir: &Path) -> Vec<String> {
+    let names = std::fs::read_dir(dir).unwrap().flatten().map(|file| file.file_name().to_string_lossy().into_owned());
+    names.filter(|name| name.starts_with("x.was-") && name.ends_with(".song")).collect()
+}
+
+/// And what nobody sees. It goes when it has been read for the last time.
+fn hidden(dir: &Path) -> Vec<String> {
+    let names = std::fs::read_dir(dir).unwrap().flatten().map(|file| file.file_name().to_string_lossy().into_owned());
+    names.filter(|name| name.starts_with(".x.")).collect()
 }
 
 /// What is there of the song at the moment of the stop.
@@ -204,7 +227,7 @@ fn plays(story: Story, cannot: &'static [u32], last: Option<(usize, usize)>) -> 
         has_ended(path)
     };
     let look = |there: &mut Vec<There>| {
-        let was = || dir.join("x.was.song").exists();
+        let was = || !moved_aside(&dir).is_empty();
         there.push(if song.exists() {
             There::Song
         } else if was() {
@@ -220,8 +243,9 @@ fn plays(story: Story, cannot: &'static [u32], last: Option<(usize, usize)>) -> 
         return None;
     }
     look(&mut end.there);
-    // (what is typed is on no disk for an instant)
-    if last.is_some() && story.does == Does::Types && !is_on_the_disk(&dir, "# ada") {
+    // (what is typed is on no disk for an instant, and if that program is stopped it's nowhere)
+    let is_typed = story.does == Does::Types && story.stops == Stops::Songs;
+    if last.is_some() && is_typed && !is_on_the_disk(&song, "# ada") {
         lines.clear();
     }
     let (has, new) = (Some(text(&song)).filter(|text| !text.is_empty()), story.then);
@@ -248,15 +272,18 @@ fn plays(story: Story, cannot: &'static [u32], last: Option<(usize, usize)>) -> 
             return None;
         }
         look(&mut end.there);
-        lark.goes();
-        ada.goes();
+        lark.is_stopped();
+        ada.is_stopped();
         stopped = true;
     }
     if stopped {
         restart(story, &song, &mut ada, &mut lark);
     } else if story.lark == Lark::Away {
         lark.goes();
-        let _ = lark.comes(&song);
+        let _ = comes_later(&song, &mut lark);
+    }
+    if end.there.contains(&There::Nothing) {
+        end.bad.push("for an instant nothing is there of the song".to_string());
     }
     if ada.house.is_none() || story.lark != Lark::Never && lark.house.is_none() {
         end.bad.push("somebody can't come back".to_string());
@@ -271,13 +298,15 @@ fn plays(story: Story, cannot: &'static [u32], last: Option<(usize, usize)>) -> 
         [&mut ada, &mut lark].into_iter().for_each(Person::hears);
         end.text = text(&song);
         let bad = faults(&end.text, &lines, &[&ada, &lark]);
-        if !bad.is_empty() {
+        let waits = hidden(&dir);
+        if !bad.is_empty() || !waits.is_empty() {
             good_since = None;
         } else if good_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(400) {
             break;
         }
-        if since.elapsed() > Duration::from_secs(8) {
+        if since.elapsed() > Duration::from_secs(12) {
             end.bad = bad;
+            end.bad.extend((!waits.is_empty()).then(|| format!("these still lie there: {waits:?}")));
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -294,6 +323,10 @@ fn plays(story: Story, cannot: &'static [u32], last: Option<(usize, usize)>) -> 
             end.bad.push(format!("the next one finds {now:?}, and it was {:?}", end.text));
         }
         robin.goes();
+        let left = [moved_aside(&dir), hidden(&dir)].concat();
+        if !left.is_empty() {
+            end.bad.push(format!("these still lie there: {left:?}"));
+        }
     }
     if !end.bad.is_empty() {
         let said = [&ada, &lark].map(|who| format!("{} was told {:?}", who.name, who.said));
@@ -303,19 +336,34 @@ fn plays(story: Story, cannot: &'static [u32], last: Option<(usize, usize)>) -> 
     Some(end)
 }
 
-/// Whoever was stopped goes and comes back, and so does lark if lark was away.
+/// Whoever was stopped comes back, and lark too if lark was away.
 fn restart(story: Story, song: &Path, ada: &mut Person, lark: &mut Person) {
-    if story.lark == Lark::Away || story.stops == Stops::Larks {
-        lark.goes();
-    }
-    if story.stops == Stops::Songs {
-        ada.goes();
-    }
-    for person in [ada, lark] {
-        if person.house.is_none() && (person.name != "lark" || story.lark != Lark::Never) {
-            let _ = person.comes(song);
+    if story.stops == Stops::Larks {
+        lark.is_stopped();
+    } else {
+        if story.lark == Lark::Away {
+            lark.goes();
         }
+        ada.is_stopped();
     }
+    if ada.house.is_none() {
+        let _ = ada.comes(song);
+    }
+    if story.lark == Lark::Away {
+        let _ = comes_later(song, lark);
+    } else if story.lark == Lark::Here && lark.house.is_none() {
+        let _ = lark.comes(song);
+    }
+}
+
+/// lark comes back once the others have read everything that lay there.
+fn comes_later(song: &Path, lark: &mut Person) -> Result<(), String> {
+    let since = Instant::now();
+    std::thread::sleep(Duration::from_millis(300));
+    while !hidden(song.parent().unwrap()).is_empty() && since.elapsed() < LONG {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    lark.comes(song)
 }
 
 /// What isn't as it should be.
@@ -323,10 +371,11 @@ fn faults(text: &str, lines: &[(&str, &str)], people: &[&Person]) -> Vec<String>
     let mut bad = Vec::new();
     let count = |line: &str| text.lines().filter(|there| *there == line).count();
     for (line, who) in lines {
-        let of_them = |person: &&&Person| *who == "the editor" || person.name == *who;
+        // (who saves in the song's own file has no name, so everybody is told)
+        let of_them = |person: &&&Person| person.name == *who || *who == "the editor" && person.house.is_some();
         match count(line) {
             1 => {}
-            0 if people.iter().filter(of_them).any(|person| person.knows(line)) => {}
+            0 if people.iter().filter(of_them).all(|person| person.knows(line)) => {}
             0 => bad.push(format!("{line} went, and {who} wasn't told")),
             n => bad.push(format!("{line} is there {n} times")),
         }
@@ -414,7 +463,17 @@ fn try_all(stories: Vec<Story>) {
     });
     let (mut bad, tried) = (bad.into_inner().unwrap(), tried.into_inner());
     bad.sort();
-    let kinds = [" went, and ", " times", " tempi", "can't", "the next one finds", "another text", "nobody wrote"];
+    let kinds = [
+        " went, and ",
+        " times",
+        " tempi",
+        "can't",
+        "the next one finds",
+        "another text",
+        "nobody wrote",
+        "still lie there",
+        "for an instant",
+    ];
     let kinds = kinds.map(|kind| format!("{} {:?}", bad.iter().filter(|it| it.contains(kind)).count(), kind.trim()));
     println!("{tried} ends in {rows} rows, {} of them bad: {}", bad.len(), kinds.join(", "));
     println!("  what ends in the folder at a stop: {:?}", there.into_inner().unwrap());
