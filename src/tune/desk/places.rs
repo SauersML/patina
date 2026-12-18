@@ -53,17 +53,31 @@ pub(crate) fn rename(_: &Path, _: &Path, _: u32) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-/// These two change places. Where a disk can't do that in one step (Windows never can), the
-/// one at `path` is called `old` too first, and then the new one takes its first name, which
-/// is never free. What somebody writes in the file that stands there comes along, and only a
-/// new file that they put there between these two calls is lost. After `Unsupported` nothing
-/// has happened, and a file has only one name on this disk.
+/// Until this is dropped nobody else can open the file to write in it, and most can't put
+/// another one in its place: they are told that it is in use. We can, and all can read it.
+/// The error is the same if somebody has it open to write right now.
+#[cfg(windows)]
+pub(crate) fn hold(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    /// `FILE_SHARE_READ` and `FILE_SHARE_DELETE`.
+    const READ_AND_REPLACE: u32 = 1 | 4;
+    std::fs::File::options().read(true).share_mode(READ_AND_REPLACE).open(path)
+}
+
+/// These two change places. Where a disk can't do that in one step, the one at `path` is
+/// called `old` too first, and then the new one takes its first name, which is never free.
+/// What somebody writes in the file that stands there comes along, and only a new file that
+/// they put there between these two calls is lost. After `Unsupported` nothing has happened:
+/// a file has only one name on this disk, or this is Windows, where `hold` loses less.
 pub(crate) fn exchange(new: &Path, path: &Path, old: &Path) -> io::Result<()> {
     #[cfg(test)]
     let rename = super::tests::swap_or_not;
     match rename(new, path, SWAP) {
         Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
         done => return done,
+    }
+    if cfg!(windows) {
+        return Err(io::ErrorKind::Unsupported.into());
     }
     std::fs::hard_link(path, old).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists => e,

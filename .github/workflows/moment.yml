@@ -1,0 +1,26 @@
+name: the same moment
+# Lab only, never for main. An editor saves a song at a random moment of our own save. How many of its saves are lost?
+on:
+  push:
+    branches: [lab/moment]
+permissions:
+  contents: read
+jobs:
+  storm:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["windows-latest", "ubuntu-24.04", "macos-latest"]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - run: 'cargo test --features editor --lib -- tune:: patch:: surface:: sing:: song:: --skip storm'
+      - if: ${{ !cancelled() }}
+        run: 'cargo test --features editor --lib -- --exact tune::desk::storm::storm --nocapture'
