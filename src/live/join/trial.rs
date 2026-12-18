@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 const BASS: &str = "bpm 120\ntrack bass\nC4:1 D4\n";
 const SOON: Duration = Duration::from_secs(5);
+const WENT: &str = " went, and ";
+const NOWHERE: &str = ", and it's nowhere";
 /// The old files go after two seconds, and those are steps too.
 const LONG: Duration = Duration::from_millis(3500);
 
@@ -321,6 +323,12 @@ fn plays(story: Story, cannot: &'static [u32], last: Option<(usize, usize)>) -> 
         }
         if since.elapsed() > Duration::from_secs(12) {
             end.bad = bad;
+            for it in &mut end.bad {
+                let Some((line, _)) = it.split_once(WENT) else { continue };
+                if !is_on_the_disk(&song, line) && ![&song, &own].iter().any(|file| journal::has_had(file, line)) {
+                    *it += NOWHERE;
+                }
+            }
             end.bad.extend((!waits.is_empty()).then(|| format!("these still lie there: {waits:?}")));
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -391,7 +399,7 @@ fn faults(text: &str, lines: &[(&str, &str)], people: &[&Person]) -> Vec<String>
         match count(line) {
             1 => {}
             0 if people.iter().filter(of_them).all(|person| person.knows(line)) => {}
-            0 => bad.push(format!("{line} went, and {who} wasn't told")),
+            0 => bad.push(format!("{line}{WENT}{who} wasn't told")),
             n => bad.push(format!("{line} is there {n} times")),
         }
     }
@@ -407,6 +415,16 @@ fn faults(text: &str, lines: &[(&str, &str)], people: &[&Person]) -> Vec<String>
     let elsewhere = people.iter().filter(|person| person.text().is_some_and(|theirs| theirs != text));
     bad.extend(elsewhere.map(|person| format!("{} has another text", person.name)));
     bad
+}
+
+/// What docs/live.md says in two sentences, and which one didn't hold here: what somebody saved lies
+/// in its file or is written down, and if it goes later whoever wrote it is told.
+fn broken(bad: &str) -> &'static str {
+    match (bad.contains(NOWHERE), bad.contains(WENT)) {
+        (true, _) => "the first",
+        (_, true) => "the second",
+        _ => "neither",
+    }
 }
 
 fn wait(what: &str, is_so: impl Fn() -> bool) {
@@ -479,7 +497,7 @@ fn try_all(stories: Vec<Story>) {
     let (mut bad, tried) = (bad.into_inner().unwrap(), tried.into_inner());
     bad.sort();
     let kinds = [
-        " went, and ",
+        WENT,
         " times",
         " tempi",
         "can't",
@@ -491,6 +509,9 @@ fn try_all(stories: Vec<Story>) {
     ];
     let kinds = kinds.map(|kind| format!("{} {:?}", bad.iter().filter(|it| it.contains(kind)).count(), kind.trim()));
     println!("{tried} ends in {rows} rows, {} of them bad: {}", bad.len(), kinds.join(", "));
+    let count = |which| bad.iter().filter(|it| broken(it) == which).count();
+    println!("  which sentence broke: {:?}", ["the first", "the second", "neither"].map(|it| (it, count(it))));
+    bad.iter().for_each(|it| println!("  {}: {}", broken(it), it.chars().take(240).collect::<String>()));
     println!("  what ends in the folder at a stop: {:?}", there.into_inner().unwrap());
     println!("  {} ends in another text than without a stop", other.into_inner());
     assert!(tried > 4 * rows, "only {tried} ends in {rows} rows");

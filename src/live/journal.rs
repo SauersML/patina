@@ -463,6 +463,16 @@ fn lines(all: &[u8]) -> Vec<Line> {
     all.split(|byte| *byte == b'\n').filter_map(fits).collect()
 }
 
+/// Is this line in this file's journal, in any text that the song ever had or that somebody saved?
+#[cfg(test)]
+pub(super) fn has_had(file: &Path, line: &str) -> bool {
+    let has = |text: &str| text.lines().any(|there| there == line);
+    let says = of(file).and_then(|path| fs::read(path).ok()).map_or(Vec::new(), |says| lines(&says));
+    let is_saved = says.iter().any(|it| matches!(it, Line::Read(Read { text: Some(text), .. }) if has(text)));
+    let song = Song::recalled("robin", says).map(|(song, _)| song);
+    is_saved || song.is_some_and(|song| (1..=song.edits.len()).any(|version| has(&song.text_in(version))))
+}
+
 /// Only this user can read it.
 fn options() -> fs::OpenOptions {
     let mut options = File::options();
@@ -521,7 +531,6 @@ impl Journal {
         flush_names(&self.path);
         Ok(Self { file, late: String::new(), ..self })
     }
-
 }
 
 #[cfg(test)]
