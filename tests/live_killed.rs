@@ -2,7 +2,7 @@
 //! file. Nobody's work is taken back by that, and what was saved there comes in.
 
 use patina::hand::Splice;
-use patina::live::{called, hash, Song};
+use patina::live::{called, hash, Adopted, Song};
 
 const SONG: &str = "bpm 120\ntrack bass\nC4:1 D4\n# one\n# two\n# three\n";
 
@@ -576,7 +576,43 @@ fn two_changes_of_a_line_meet_though_one_was_never_heard() {
         assert!(finds(&mut next, &note, &left));
         all_there(&next, &["# before\n", "# more\n", &format!("# {first}\n")]);
         assert!(!next.text().contains(&format!("# {second}\n")), "{}", next.text());
-        assert_eq!(next.aside().iter().map(|aside| called(&aside.by)).collect::<Vec<_>>(), [second]);
+        let aside: Vec<_> = next.aside().into_iter().map(|aside| [aside.who, aside.by]).collect();
+        assert_eq!(aside.iter().map(|[who, by]| [called(who), called(by)]).collect::<Vec<_>>(), [[second, first]]);
+    }
+}
+
+/// Whoever has the song's file is killed when it has heard lark's line, or written one itself, and
+/// nobody else has. An editor saves in that file. crow has it next: it can tell what is new there,
+/// and brings both. lark is gone too, or tells it later. It's there once.
+#[test]
+fn whoever_has_the_songs_file_next_brings_what_nobody_else_had_heard() {
+    for (is_larks, comes_back) in [(false, false), (true, false), (true, true)] {
+        let mut three = Three::new(SONG);
+        three.file.save();
+        says(&mut three.songs[WREN], "# one\n", "# before\n");
+        three.meet(&EVERYBODY);
+        three.file.save();
+        says(if is_larks { &mut three.songs[LARK] } else { &mut three.file }, "# two\n", "# late\n");
+        if is_larks {
+            three.meet(&[LARK]);
+        }
+        let left = with(three.file.save().unwrap(), "# three\n", "# saved\n");
+        let note = three.file.note(None);
+        let (crow, others) = three.songs.split_first_mut().unwrap();
+        assert!(!crow.text().contains("# late\n"));
+        crow.leave(three.ends[CROW][1]);
+        let stood = crow.recall(&note)[0];
+        assert!(matches!(crow.adopt(&left, stood), Adopted::New), "{is_larks}");
+        crow.outside(&left).unwrap().unwrap();
+        all_there(crow, &["# before\n", "# late\n", "# saved\n"]);
+        let who = usize::from(!comes_back);
+        others[who].leave(three.ends[who + 1][1]);
+        let ends = [crow.connect(), others[who].connect()];
+        talk(crow, &mut others[who], ends);
+        let all = SONG.replace("# two\n", "# before\n# two\n# late\n") + "# saved\n";
+        for song in [&*crow, &others[who]] {
+            assert_eq!((song.text(), song.aside().len()), (all.as_str(), 0), "{is_larks} {comes_back}");
+        }
     }
 }
 

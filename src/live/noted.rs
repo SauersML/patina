@@ -4,9 +4,9 @@
 // same one. So there is a note for each file, with the last texts that stood in it, and of each
 // its hash and how many edits of every maker it held. A new text lies there whole, under a name
 // of its own, before the note tells of it, and only then it gets its place (sheet.rs). And what
-// somebody has saved is in the note before the others hear of it, and so is what they will hear:
-// the last edits of whoever has the file, line by line as they are sent. So wherever a program is
-// killed, the next one goes on as that one would have, and says what it had yet to say.
+// somebody has saved is in the note before the others hear of it, and so are the song's last edits,
+// line by line as they are sent, whoever made them: perhaps nobody else has heard them. So wherever
+// a program is killed, the next one goes on as that one would have, and says what it had yet to say.
 //
 // The note changes in one step, and lies where Patina keeps such things (shelf.rs). If it's
 // gone, or tells only of what others did and nobody knows, nobody can tell what had been read.
@@ -66,7 +66,7 @@ impl Song {
     /// line for each text, and in it the makers of whom it held more or fewer edits than the
     /// one before: `HASH lark.k3x9a/12`. A `+` is a single edit, without one that its maker did
     /// before, and a `!` the one that somebody made by saving this there. Behind an empty line
-    /// another song begins. The last lines are edits of mine.
+    /// another song begins. The last lines are the song's last edits.
     pub fn note(&self, next: Option<(usize, &str)>) -> String {
         let next = next.map(|(version, text)| Noted::new((version, Vec::new()), text, None));
         let mut had: BTreeMap<&str, usize> = BTreeMap::new();
@@ -95,13 +95,13 @@ impl Song {
         own.len() - own.iter().rev().take_while(|i| self.edits[**i].count == LATER).count()
     }
 
-    /// The last edits I have made and sent, for nobody says whether they have come. (What hasn't
-    /// got its count yet nobody can have heard. It's in the text, and that is enough)
+    /// The song's last edits, for nobody says whether the others have them. (What hasn't got its
+    /// count yet nobody can have heard. It's in the text, and that is enough)
     fn may_be_unheard(&self) -> String {
-        let own = self.makers.get(&self.me).map_or(&[][..], Vec::as_slice).iter().rev();
+        let all = self.order.iter().rev().map(|i| &self.edits[*i]);
+        let sent = all.filter(|edit| edit.count < LATER && !edit.who.is_empty());
+        let mut lines: Vec<String> = sent.take(LATELY).map(|edit| self.line(edit) + "\n").collect();
         let mut bytes = 0;
-        let lines = own.map(|i| &self.edits[*i]).skip_while(|edit| edit.count == LATER).take(LATELY);
-        let mut lines: Vec<String> = lines.map(|edit| self.line(edit) + "\n").collect();
         lines.retain(|line| {
             bytes += line.len();
             bytes <= MOST

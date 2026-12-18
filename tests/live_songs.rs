@@ -1303,12 +1303,12 @@ fn newt_is_killed(is_older: bool) {
         let all_of = |aside: Aside| aside.puts.into_iter().map(|put| put.new).chain(aside.lost).chain([aside.wanted]);
         let aside: String = newt.aside().into_iter().flat_map(all_of).collect();
         whole += usize::from(aside.contains("# newt"));
-        // (what was changed once more by Newt is in the file no more)
+        // (two may have changed the same line, and the second one is told. And what Newt has changed
+        // once more is there no more)
         let is_aside = |line: &String| aside.contains(line.trim_start_matches("# ").trim_end());
-        let wrote = || unheard.iter().map(|[_, new]| new).filter(|new| !new.is_empty());
-        let new = wrote().filter(|new| file.contains(*new) && !is_aside(new));
-        // (two may have changed the same line, and the second one is told)
         let is_taken = |line: &String| unheard.iter().any(|[old, _]| old == line) || is_aside(line);
+        let wrote = || unheard.iter().map(|[_, new]| new).filter(|new| !new.is_empty());
+        let new = wrote().filter(|new| !is_taken(new));
         let old = lines(&now).into_iter().filter(|line| !is_taken(line));
         let there = lines(newt.text());
         let lost: Vec<String> = old.chain(new.cloned()).filter(|line| !there.contains(line)).collect();

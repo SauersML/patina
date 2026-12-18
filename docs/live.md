@@ -46,8 +46,8 @@ An agent that can't keep a command open while it works asks with
 under the same name.
 If the program is killed, start it again under the same name. What had been saved in `x.lark.song`
 and heard by nobody comes in then. For each of these files Patina writes down, in the folder where
-it keeps recorded tracks, what had come there from the others, and the last changes made there. If
-two had changed the same line, the first stands as always, and the other one is told. If that note is gone, or
+it keeps recorded tracks, what had come there from the others, and the song's last changes. If two
+had changed the same line, the first stands as always, and the other one is told. If that note is gone, or
 `x.lark.song` is from another computer, it can't tell what a save was meant to change. Then the file
 is put beside the song as `x.lark.before.song`, and the command says so, at every start until that
 file is gone. If it only says what the song has said before, nothing changes, and the command lists
