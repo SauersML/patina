@@ -140,3 +140,42 @@ fn another_song_is_not_an_old_file() {
     let (mut next, _) = went_on(200, 3);
     assert_eq!(adopt(&mut next, "bpm 77\nkey F minor\ntrack lead\nA5:4 B5:4 | R:8\n"), Adopted::Another);
 }
+
+/// Three have 128 edits each in a song of 200 kB, or it has 3000 in all. (It fails so that the
+/// trial shows what it says.)
+#[test]
+fn how_long_an_old_file_takes() {
+    let long: String = (0..6000).map(|n| format!("C4:1 D4 E4 F4 G4 A4 # {n} la la\n")).collect();
+    let long = SONG.to_string() + &long;
+    let mut all = String::new();
+    for many in [384, 3000] {
+        let mut song = Song::open("file.aaaaa", &long).unwrap();
+        let mut others = ["lark.aaaaa", "wren.aaaaa"].map(Song::join);
+        let ends = [0, 1].map(|i| [song.connect(), others[i].connect()]);
+        (0..2).for_each(|i| talk(&mut song, &mut others[i], ends[i]));
+        for n in 0..many {
+            let line = format!("# new {n}\n");
+            says(if n % 3 == 2 { &mut song } else { &mut others[n % 3] }, &format!(" # {} la la\n", n * 2), &line);
+            (0..2).for_each(|i| talk(&mut song, &mut others[i], ends[i]));
+        }
+        let mut n = 0;
+        let mut is_there = |line: &&str| {
+            n += usize::from(line.starts_with("# new"));
+            !line.starts_with("# new") || n % 2 == 0
+        };
+        let half: String = song.text().split_inclusive('\n').filter(|line| is_there(line)).collect();
+        for (what, file) in [("as it was", long.clone()), ("a line more", format!("{long}# there\n")), ("half", half)] {
+            let mut next = Song::join("file.bbbbb");
+            let ends = [song.connect(), next.connect()];
+            talk(&mut song, &mut next, ends);
+            let since = std::time::Instant::now();
+            let known = next.has_said(&file);
+            let first = since.elapsed();
+            let since = std::time::Instant::now();
+            let is = adopt(&mut next, &file);
+            let second = since.elapsed();
+            all += &format!("{} kB, {many}, {what}: has_said {first:?} {known}, adopt {second:?} {is:?}; ", long.len() / 1000);
+        }
+    }
+    panic!("{all}");
+}
