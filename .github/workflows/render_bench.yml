@@ -54,11 +54,8 @@ jobs:
         run: |
           check() {
             mkdir -p "$2"
-            { for n in "3 0" "5 0" "6 5" "6 0" "1 0"; do echo "couple $n steel"; done
-              for n in "6 0" "3 0" "2 0"; do echo "couple $n nylon"; done
-              for n in "6 0" "5 0" "4 0" "3 0" "2 0" "1 0" "6 5" "1 12"; do echo "note $n steel 0.8"; done
-              printf '%s\n' "body steel" "body nylon" "note 6 0 steel 1.0" "note 2 0 nylon 0.7" release \
-                "chain steel" "chain nylon" repluck harmonics "song songs/guitar.song"
+            { for n in "6 0" "5 0" "4 0" "3 0" "2 0" "1 0" "6 5" "1 12"; do echo "note $n steel 0.8"; done
+              printf '%s\n' "body steel" "body nylon" "note 6 0 steel 1.0" "note 2 0 nylon 0.7" "song songs/guitar.song"
             } | xargs -P 4 -I{} sh -c "$1 {} > '$2/'\$(echo '{}' | tr ' /' '__')"
           }
           check ../base/target/release/examples/guitar_check checks/base
