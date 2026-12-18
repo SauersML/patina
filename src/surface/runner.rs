@@ -26,6 +26,9 @@ const TICK: Duration = Duration::from_millis(2500);
 /// How often the file is looked at.
 const LOOK_EVERY: Duration = Duration::from_millis(200);
 
+/// Somebody has saved between our look at the file and our change.
+const FASTER: &str = "somebody else has saved the song at this very moment, so this isn't in it: do it once more";
+
 /// What somebody else has changed in a text: from which byte on, how many there
 /// were, and how many there are.
 #[derive(Clone, Copy)]
@@ -396,7 +399,9 @@ impl Runner {
 
     /// Into the file with it. These splices have made it of what stands there.
     fn save(&mut self, hand: Hand, splices: &[Splice]) -> Result<(), String> {
-        desk::write(&self.path, &hand.text)?;
+        if !desk::write(&self.path, &self.now.hand.text, &hand.text)? {
+            return Err(FASTER.into());
+        }
         self.has_seen(stamp(&self.path.to_string_lossy()));
         self.undo.push(back(splices));
         if self.owed {
@@ -422,7 +427,9 @@ impl Runner {
             return Err("that place has changed since, so it stays as it is".into());
         };
         let hand = self.now.hand.again(&text)?;
-        desk::write(&self.path, &text)?;
+        if !desk::write(&self.path, &self.now.hand.text, &text)? {
+            return Err(FASTER.into());
+        }
         // (it is off the pile once it is in the file)
         to.extend(from.pop().map(|splices| back(&splices)));
         self.owed &= !self.redo.is_empty();

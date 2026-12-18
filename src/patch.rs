@@ -324,9 +324,14 @@ pub fn save_user_patch(dir: &Path, p: &ParamValues) -> std::io::Result<String> {
 /// The same for a sound that is written down already.
 pub fn save_user_text(dir: &Path, text: &str) -> std::io::Result<String> {
     std::fs::create_dir_all(dir)?;
-    let file = |n: &u32| dir.join(format!("user-{n}.patch"));
-    let n = (1..).find(|n| !file(n).exists()).unwrap();
-    std::fs::write(file(&n), text)?;
+    let mut n = 1;
+    // (another window may be saving at this moment, so the name is only ours once the file is)
+    while let Err(e) = crate::tune::desk::fill(&dir.join(format!("user-{n}.patch")), text.as_bytes()) {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(e);
+        }
+        n += 1;
+    }
     Ok(format!("user-{n}"))
 }
 
@@ -539,6 +544,29 @@ mod tests {
             let param = Param::from_name(name).unwrap();
             assert_eq!(param.read(&power_on), Some(value), "`{name}`");
         }
+    }
+
+    /// Several windows save a sound at the same moment. Each gets a name of its own, and
+    /// none takes another one's place.
+    #[test]
+    fn sounds_that_are_saved_at_once_all_stay() {
+        let dir = std::env::temp_dir().join(format!("patina-at-once-{}", std::process::id()));
+        let window = |i: usize| {
+            let save = |k: usize| {
+                let text = format!("cutoff {}\n", 100 + 25 * i + k);
+                (save_user_text(&dir, &text).unwrap(), text)
+            };
+            (0..25).map(save).collect::<Vec<_>>()
+        };
+        let all: Vec<_> = std::thread::scope(|scope| {
+            let window = &window;
+            let windows: Vec<_> = (0..8).map(|i| scope.spawn(move || window(i))).collect();
+            windows.into_iter().flat_map(|window| window.join().unwrap()).collect()
+        });
+        let says = |name: &str| std::fs::read_to_string(dir.join(format!("{name}.patch"))).unwrap();
+        let gone = all.iter().filter(|(name, text)| says(name) != *text).count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(gone, 0, "of {} sounds that were saved, so many are gone", all.len());
     }
 
     #[test]

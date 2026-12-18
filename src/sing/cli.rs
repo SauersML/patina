@@ -77,10 +77,10 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     if print {
         return Ok(());
     }
-    if desk::read(path)? != text {
+    if !desk::write(path, &text, &line.hand.text)? {
         return Err(format!("{song} has been changed meanwhile: once more, please"));
     }
-    desk::write(path, &line.hand.text)
+    Ok(())
 }
 
 #[cfg(test)]
