@@ -488,11 +488,12 @@ impl Sheet {
         for (what, ours) in beside(&path, ".tmp") {
             let (Some((_, meant)), Ok(text)) = (meant(&what), std::fs::read(&ours)) else { continue };
             let new = hash(&text);
-            // (the song has all of it. It may also be its file, under a second name, or one that
-            // has made way since. But if a whole one is only how the song begins, somebody has
-            // deleted the end)
+            // (the song has all of it. But if a whole one is only how the song begins, somebody has
+            // deleted the end. And it may be a second name of a file that has made way since: what
+            // somebody has written there is found under the other one)
             let has_it = if new == meant { song == text } else { song.starts_with(&text) };
-            if has_it || all.iter().any(|(.., was)| std::fs::read(was).is_ok_and(|there| there == text)) {
+            let is_found = |was: &Path| std::fs::read(was).is_ok_and(|there| there == text);
+            if has_it || all.iter().any(|(_, stood, _, was)| *stood != new && is_found(was)) {
                 let _ = did(&ours, std::fs::remove_file(&ours));
                 continue;
             }
@@ -720,6 +721,10 @@ impl Sheet {
     /// Put this text there, and this `note` of what it holds. False: somebody else has just
     /// written, or the file isn't there for an instant, so look first.
     pub fn write(&mut self, text: &str, note: String) -> Result<bool, String> {
+        // (or what it says is news that nobody has read yet)
+        if self.says.is_none() && !self.odd && !self.sure {
+            return Ok(false);
+        }
         match self.put(text, (self.stood(), hash(text.as_bytes())), note) {
             Ok(done) => {
                 self.stuck = None;
@@ -1099,6 +1104,7 @@ pub(super) mod tests {
         cannot: Vec<u32>,
         done: usize,
         last: usize,
+        is_over: bool,
         /// After so many of them somebody does this.
         between: Option<(usize, Box<dyn FnOnce() + Send>)>,
     }
@@ -1125,11 +1131,11 @@ pub(super) mod tests {
         let (file, cannot) = (file.to_path_buf(), cannot.to_vec());
         let mut all = ENDS.lock().unwrap();
         all.retain(|ends| ends.file != file);
-        all.push(Ends { file, note, cannot, done: 0, last, between });
+        all.push(Ends { file, note, cannot, done: 0, last, is_over: false, between });
     }
 
     pub fn has_ended(file: &Path) -> bool {
-        ENDS.lock().unwrap().iter().any(|ends| ends.file == file && ends.done >= ends.last)
+        ENDS.lock().unwrap().iter().any(|ends| ends.file == file && ends.is_over)
     }
 
     pub fn has_done(path: &Path) {
@@ -1143,6 +1149,9 @@ pub(super) mod tests {
             between();
         }
         if done == last {
+            let mut all = ENDS.lock().unwrap();
+            all.iter_mut().filter(|ends| is_about(ends, path)).for_each(|ends| ends.is_over = true);
+            drop(all);
             panic!("stopped, as it should be, after {done} steps");
         }
     }

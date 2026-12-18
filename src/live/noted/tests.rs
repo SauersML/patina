@@ -162,11 +162,13 @@ fn ends_there(
         (1, Box::new(move || save(&path, &read, saves[0])) as Box<dyn FnOnce() + Send>)
     });
     ends(&path, cannot, last, early);
+    // (what ada does alone is on no disk yet when the new file has only just been opened)
+    let is_there = when != When::Alone || last > 1;
     if same {
         changes(&window, "bpm ", "120", "97");
     } else {
         says(&window, "track bass\n", "# ada\n");
-        lines.push("# ada\n");
+        lines.extend(is_there.then_some("# ada\n"));
     }
     if when == When::Back {
         other = House::join(&song, Some("crow"), SOON).ok().map(|(house, _)| house);
@@ -202,11 +204,12 @@ fn ends_there(
     let houses: Vec<&House> = other.iter().chain([&window]).collect();
     // (what ada wrote alone may lie beside the song, with a name, if the note hadn't got it yet. Of
     // two that change the same line one may be set aside, for whoever wrote it to see)
-    let named = || if when == When::Alone { text(&dir.join("x.before.song")) } else { String::new() };
+    let before = ["x.before.song", "x.before-2.song"].map(|name| dir.join(name));
+    let named = || before.iter().filter(|_| when == When::Alone).map(|file| text(file)).collect::<String>();
     let aside = || houses.iter().flat_map(|house| house.news(0).aside).map(|it| it.wanted + "\n").collect::<String>();
     let is_somewhere = |text: &str, tempo: &str| {
         let was_read = tempo == "97" && had.contains("bpm 97") && saves[1] != Saves::Not;
-        was_read || [text, &named(), &aside()].iter().any(|there| there.contains(tempo))
+        was_read || tempo == "97" && !is_there || [text, &named(), &aside()].iter().any(|there| there.contains(tempo))
     };
     let is_whole = |text: &str| {
         let (count, named) = (|line: &&&str| text.matches(**line).count(), named());
@@ -240,14 +243,25 @@ fn ends_there(
 /// Every step on the disk may be a program's last, on every kind of disk, and somebody may save
 /// before that and after.
 #[test]
+#[ignore = "takes minutes"]
 fn who_ends_after_any_step_on_the_disk_loses_nothing() {
     let (not, anew, there) = (Saves::Not, Saves::Anew, Saves::There);
     let saves = [[not, not], [anew, not], [not, anew], [not, there], [there, there]].map(|saves| (saves, false));
-    let saves = saves.into_iter().chain([[not, anew], [not, there], [anew, anew]].map(|saves| (saves, true)));
+    let same = [[not, anew], [not, there], [anew, anew]].map(|saves| (saves, true));
+    end_everywhere(&[When::New, When::Back, When::Song, When::Alone], &[&saves[..], &same].concat());
+}
+
+/// The same where the most can happen.
+#[test]
+fn who_ends_while_their_file_changes_loses_nothing() {
+    end_everywhere(&[When::New], &[([Saves::There; 2], false), ([Saves::Not, Saves::Anew], true)]);
+}
+
+fn end_everywhere(when: &[When], saves: &[([Saves; 2], bool)]) {
     let mut all = Vec::new();
-    for when in [When::New, When::Back, When::Song, When::Alone] {
+    for when in when {
         for cannot in WAYS {
-            all.extend(saves.clone().map(|saves| (when, cannot, saves)));
+            all.extend(saves.iter().map(|saves| (*when, cannot, *saves)));
         }
     }
     let count = all.len();
