@@ -44,6 +44,8 @@ mod effect;
 pub(crate) mod fence;
 pub mod house;
 pub mod join;
+#[cfg(test)]
+mod hands;
 mod lines;
 mod page;
 mod past;
@@ -530,6 +532,13 @@ impl Song {
         let (version, text) = self.unsaved()?;
         self.came(version, text, when);
         Some(&self.text)
+    }
+
+    /// The same for a new file. There may have been one before, and whoever has that open can
+    /// have read whatever the song has said lately.
+    pub fn save_anew(&mut self, when: SystemTime) {
+        self.past = self.recalled();
+        self.save_at(when);
     }
 
     /// The file, as it was found on disk, and not half written. What an editor,

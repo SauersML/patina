@@ -986,7 +986,7 @@ impl Host {
             }
             Paper::Its(_) => {
                 let sheet = Sheet::new(&self.song, room.song.text())?;
-                room.song.save_at(sheet.came());
+                room.song.save_anew(sheet.came());
                 sheet
             }
             Paper::Own(path) => {
@@ -997,7 +997,7 @@ impl Host {
                         .map_err(|e| format!("{}: {e}", path.display()))?;
                 }
                 let sheet = Sheet::new(path, room.song.text())?;
-                room.song.save_at(sheet.came());
+                room.song.save_anew(sheet.came());
                 sheet
             }
         };

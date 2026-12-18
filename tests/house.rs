@@ -230,6 +230,25 @@ fn an_editor_takes_out_nothing_that_it_has_not_seen() {
     }
 }
 
+/// The editor's copy has stood in the song's file, but the song itself never said that:
+/// there was a line more in it. Whoever has the file next has to know it all the same.
+#[test]
+fn whoever_has_the_file_next_knows_the_editors_copy() {
+    let file = File::new("next-copy", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    let (lark, _) = House::join(&file.path(), Some("lark"), SOON).unwrap();
+    change(&window, "D4\n", "D4\nE4 F4\n");
+    wait("the line in the file", || file.text().ends_with("E4 F4\n"));
+    let copy = BASS.replace("120", "90");
+    file.save(&copy);
+    let both = copy.replace("D4\n", "D4\nE4 F4\n");
+    wait("both", || file.text() == both && lark.news(0).text == both);
+    drop(window);
+    file.save(&copy.replace("C4", "A3"));
+    wait("what the editor saved", || lark.news(0).text.contains("A3"));
+    assert_eq!(lark.news(0).text, both.replace("C4", "A3"));
+}
+
 /// Whoever has no file of their own but the song's is `file`, and two of them are one:
 /// whoever saves last takes out what the other has saved since. Everyone hears that.
 #[test]
