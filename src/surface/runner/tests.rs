@@ -257,7 +257,7 @@ fn a_song_is_left_beside_the_next_one() {
     ui.set_surface(page);
     let next = next.page();
     let since = Instant::now();
-    ui.turn_to_a_song(Some(next), None);
+    ui.turn_to_a_song(Some(next), None, None);
     assert!(since.elapsed() < Duration::from_millis(500), "it took {:?}", since.elapsed());
     file.write(&format!("{mine}# late\n"));
     ui.leave();

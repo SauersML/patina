@@ -33,7 +33,7 @@ track bass patch=heartbass vel=0.75 len=0.5
   (F1 . F1 . C2 . F1 . | G1 . G1 . D2 . G1 .)x1
   A1:8
 
-track beat kit=909 len=0.5
+track beat kit=909-first-kick len=0.5
   (BD CH CH:0.25 CH:0.25 SD@0.5 CH BD CH | BD CH BD:0.25 CH:0.25 SD@0.6 CH OH@0.4 CH)x4
   BD:1 . CP@0.8
 

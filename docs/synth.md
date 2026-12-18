@@ -12,8 +12,10 @@ Tears · Fathom · Warehouse · Bocuma · Kaini**, four drum kits, **909 Kit · 
 Kit · Break Kit · Dusty Break Kit** ([their keys](playing.md#drums-on-the-keys)), and
 **Growler**, which has [a macro](#macros). A click turns every knob at once, under held
 notes too, and nothing is left of the sound before it. Init to Warehouse were set to the
-same loudness, −20 LUFS, each in its own range of the keyboard. Init is one dry sawtooth
-with every effect out; without a song it is also where a double-click takes a knob.
+same loudness, −20 LUFS, each in its own range of the keyboard. Patina comes on in Ember.
+Init is one dry sawtooth with every effect out, the place to begin a sound of your own:
+without a song a double-click takes a knob back to it, and a program that plays Patina
+over [`--osc`](playing.md#osc) finds it.
 
 The Audio Unit gives its host the same list, as presets. The CLAP and VST3 have no list
 of sounds yet.
@@ -28,7 +30,25 @@ Finder: to `patches` in a `Patina` folder in your Music folder). A patch is plai
 text, a knob and its value on each line, with the names that songs use. In a song,
 `track bass patch=sunbass` plays `sunbass.patch` from `patches` next to the song or
 from right beside it, else from `patches` where you started Patina, else the one
-built in: everything in [`patches/`](../patches) is.
+built in ([all the names](patches.md#more-names)). On a Mac a name that is in none of
+these is looked for in the Music folder too, so a song from a terminal finds what you
+saved in the app.
+
+Behind them begins a library: eleven patches so far, in families (basses, a lead, a
+pluck, a bell, a pad, strings, keys, brass, a drum). Each says what it is for and
+which keys it was made for, and has a short phrase that shows it, at −24 LUFS.
+[All of them, with pictures](patches.md). From a terminal:
+
+```
+patina patches                          # by family, and all the other names
+patina patches bass mono                # those that match both words
+patina patches tin-bell                 # one of them: what it's for, its phrase
+patina patches tin-bell --render b.wav  # hear the phrase
+patina patches tin-bell --song          # the phrase as a song, to go on from
+```
+
+A patch introduces itself in its opening comment (`# for:`, `# tags:`, `# keys:`,
+`# wheel:`, `# play:`). With those lines, yours reads the same way.
 
 Every knob below can stand in a patch, be set for a track (`set bass.cutoff=900`)
 or move in a lane (`automate bass.cutoff`).

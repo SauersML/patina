@@ -607,7 +607,9 @@ fn vox_tracks_sing() {
                 syl,
                 note,
                 velocity,
-            } => Some((e.time, &syl.phones, *note, *velocity)),
+                next,
+                ..
+            } => Some((e.time, &syl.phones, *note, *velocity, *next)),
             _ => None,
         })
         .collect();
@@ -617,6 +619,8 @@ fn vox_tracks_sing() {
         "the onset approaches the chord's lowest note (A2)"
     );
     assert!((lyrics[0].3 - 0.9).abs() < 1e-6);
+    assert!((lyrics[0].4 as f64 - (lyrics[1].0 - lyrics[0].0)).abs() < 1e-6, "when the second word is due");
+    assert_eq!(lyrics[1].4, f32::INFINITY);
     assert_eq!(lyrics[0].1[0].ph, Phoneme::HH);
     assert_eq!(lyrics[0].1[1].ph, Phoneme::EH);
     // per-phoneme overrides survive the trip
@@ -657,6 +661,26 @@ fn vox_tracks_sing() {
         parse_song("bpm 120\ntrack a vox\nC4=QX\n").is_err(),
         "unknown phoneme"
     );
+}
+
+/// `words=wait` keeps a word back until the glide before it is over; without
+/// it the word is there with its note.
+#[test]
+fn words_wait_only_when_asked() {
+    let hiss = |option: &str| -> f32 {
+        let text = format!("bpm 60\ntrack v vox {option}\nA2:1=OW R:0.13 A2:1=S-AA\nautomate vox_level\n0\nautomate vox_dry\n1\n");
+        let y: Vec<f32> = render_offline(&parse_song(&text).unwrap(), 48000.0).map(|f| f.0).collect();
+        // the S speaks 105 ms before its note, so from 1.025 s on: how much
+        // of 1.045 to 1.075 s is hiss
+        let part = &y[50160..51600];
+        let steps: f32 = part.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+        (steps / part.iter().map(|v| v * v).sum::<f32>()).sqrt()
+    };
+    let (now, waits) = (hiss(""), hiss("words=wait"));
+    assert!(now > 2.0 * waits, "the S is on time: {now}, and waits when asked: {waits}");
+    for bad in ["track v vox words=late\nA2=OW\n", "track v words=wait\nA2\n"] {
+        assert!(parse_song(bad).err().unwrap().contains("words="), "{bad:?}");
+    }
 }
 
 /// The full render path: a vox chord singing a vowel must be audible
@@ -1705,6 +1729,22 @@ fn typos_do_not_vanish() {
     assert!(e.starts_with("line 2:") && e.contains("no note here"), "{e}");
 }
 
+/// One wrong byte in a long song, and one can still find it.
+#[test]
+fn a_byte_that_is_no_text_is_found_by_its_line() {
+    let path = std::env::temp_dir().join(format!("patina-byte-{}.song", std::process::id()));
+    let says = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).unwrap();
+        load_song(path.to_str().unwrap()).err().unwrap()
+    };
+    let after = says(b"bpm 120\ntrack a\nC4 D4 # caf\xe9\nE4\n");
+    assert!(after.contains(": line 3: what follows `C4 D4 # caf` is no text"), "{after}");
+    let first = says(b"bpm 120\n\xfftrack a\nC4\n");
+    assert!(first.contains(": line 2: its beginning is no text"), "{first}");
+    std::fs::remove_file(&path).unwrap();
+    assert!(load_song(path.to_str().unwrap()).is_err());
+}
+
 #[test]
 fn parse_errors() {
     assert!(parse_song("track a\nnot_a_note\n").is_err());
@@ -1733,7 +1773,12 @@ fn drum_tracks_trigger_the_rhythm_section() {
     });
     assert!(all_drum, "kit= tracks must route every note to the board");
     // Drum names outside a kit= track stay errors
-    assert!(parse_song("bpm 120\ntrack a\nBD\n").is_err());
+    // (a grid is for a kit, and whoever writes one for a synth hears what to write)
+    let synth = "synth s\n  out = sine(pitch)\ntrack a synth=s";
+    for (track, row) in [("track a", "BD"), ("track a", "BD=x...x..."), (synth, "HH=x.x.")] {
+        let why = parse_song(&format!("bpm 120\n{track}\n{row}\n")).err().unwrap();
+        assert!(why.contains("this track has no kit") && why.contains("(C2:0.25 R:0.75)x4"), "{row}: {why}");
+    }
     // Another kit name is refused, not ignored
     assert!(parse_song("bpm 120\ntrack beat kit=808\nBD\n").is_err());
 
@@ -1820,6 +1865,33 @@ fn the_first_909_plays_where_a_track_asks_for_it() {
     let (old, new) = (text("909-first", "909-first"), text("909", "909"));
     assert!(play(&[old.clone()]) != play(&[new.clone()]));
     assert!(play(&[old, new.clone()]) == play(&[new]), "the first 909 stayed for the next song");
+}
+
+/// `kit=909-first-kick` is today's 909 but for the kick, which is the first
+/// 909's to the bit, and the engine's next song is rid of it.
+#[test]
+fn the_first_kick_plays_alone_where_a_track_asks_for_it() {
+    let stem = |kit: &str, hits: &str| {
+        let song = parse_song(&format!("bpm 120\ntail 0.5\ntrack a kit={kit}\n{hits}\n")).unwrap();
+        stem_bits(&song, channel_of(&song, "a"))
+    };
+    let kicks = "BD BD@0.4 BD";
+    assert!(stem("909-first-kick", kicks) == stem("909-first", kicks));
+    assert!(stem("909-first-kick", kicks) != stem("909", kicks));
+    let rest = "SD CP CH OH PH RS LT CR RD";
+    assert!(stem("909-first-kick", rest) == stem("909", rest));
+
+    let song = |kit: &str| parse_song(&format!("track a kit={kit}\nBD BD\n")).unwrap();
+    let mut vm = VoiceManager::new(48000.0, 4);
+    drop(Player::new(&mut vm, song("909-first-kick")));
+    let mut used = Player::new(&mut vm, song("909"));
+    let mut fresh_vm = VoiceManager::new(48000.0, 4);
+    let mut fresh = Player::new(&mut fresh_vm, song("909"));
+    for _ in 0..48000 {
+        used.step(&mut vm);
+        fresh.step(&mut fresh_vm);
+        assert!(vm.render_next() == fresh_vm.render_next(), "the first kick stayed for the next song");
+    }
 }
 
 /// The bank's kits put the drums on the keys. A track with one as its patch
@@ -4972,6 +5044,23 @@ fn a_synth_track_says_what_it_cannot_do() {
     assert!(song.events.iter().any(|e| sent(&e.kind)), "the lane sends nothing");
     let song = parse_song(&format!("{GROAN}track a synth=groan push=99\nC2\n")).unwrap();
     assert!(song.warnings[0].contains("push goes from 0 to 16"), "{:?}", song.warnings);
+}
+
+/// `bend_curve` shapes a glide on a `synth` block too: the earlier it is up, the more often
+/// the sine turns on the way.
+#[test]
+fn a_synth_blocks_glide_has_its_curve() {
+    let turns = |curve: &str| {
+        let song = format!(
+            "bpm 60\nsynth glider\nout = sine(pitch)\ntrack a synth=glider\nR:1 C4:2>C5\nautomate a.bend_curve\n{curve}\n"
+        );
+        let song = parse_song(&song).unwrap();
+        let frames = render_offline_threads(&song, 48000.0, None, 1).skip(48000).take(2 * 48000);
+        let left: Vec<f32> = frames.map(|(l, _)| l).collect();
+        left.windows(2).filter(|x| x[0] < 0.0 && x[1] >= 0.0).count()
+    };
+    let [late, straight, early] = ["-0.8", "0", "0.8"].map(turns);
+    assert!(late + 30 < straight && straight + 30 < early, "{late} {straight} {early}");
 }
 
 /// Rendered ahead on a thread of its own or at the desk, a synth that reads

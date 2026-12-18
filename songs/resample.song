@@ -19,7 +19,7 @@ section STRETCH 16..24
 automate reverb_wet
 0.1
 
-track kick kit=909
+track kick kit=909-first-kick
 (BD R:0.5 BD:0.5 SD R BD:0.5 BD:0.5 SD)x2
 automate kick.sd_level
 0.67

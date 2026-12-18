@@ -4,7 +4,6 @@ use eframe::egui::{
     Sense, Shape, Stroke, Vec2,
 };
 use parking_lot::Mutex;
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -30,7 +29,9 @@ use crate::panel::{
     TOUCH_INK, TOUCH_TXT, TXT, TXT_MID, WELL_TXT,
 };
 
+mod block;
 mod sounds;
+pub mod space;
 
 /// The size the window opens with, and the smallest it can be made.
 pub const WINDOW: [f32; 2] = [1380.0, 900.0];
@@ -57,8 +58,13 @@ const KEY_HINT: Color32 = Color32::from_rgb(0x4f, 0x47, 0x37);
 /// How long the white keys are. In a window lower than 700 points they get
 /// shorter first, so that the page above them keeps its size.
 fn key_height(window: f32) -> f32 {
-    (94.0 - (700.0 - window).max(0.0)).max(62.0)
+    (84.0 - (700.0 - window).max(0.0)).max(52.0)
 }
+
+/// The pedal lies under the keys, as the space bar does under the letters: how
+/// high it is, and how far below them.
+const PEDAL: f32 = 13.0;
+const PEDAL_GAP: f32 = 4.0;
 
 const OCTAVES: usize = 3;
 const WHITE_KEY_INDICES: [usize; 7] = [0, 2, 4, 5, 7, 9, 11];
@@ -107,6 +113,8 @@ struct DisplaySnapshot {
     comp_gr: f32,
     /// The channel whose sound the next key plays.
     keys: u16,
+    /// The player's sustain pedal is down.
+    pedal: bool,
 }
 
 impl DisplaySnapshot {
@@ -120,6 +128,7 @@ impl DisplaySnapshot {
             drums: [0.0; crate::drums::DrumVoice::COUNT],
             comp_gr: 0.0,
             keys: 0,
+            pedal: false,
         }
     }
 
@@ -130,6 +139,7 @@ impl DisplaySnapshot {
         self.drums = vm.drum_activity();
         self.comp_gr = vm.comp_gain_reduction_db();
         self.keys = vm.keys_channel();
+        self.pedal = vm.wheels().pedal;
         let (a, b) = vm.scope.as_slices();
         self.scope[..a.len()].copy_from_slice(a);
         self.scope[a.len()..a.len() + b.len()].copy_from_slice(b);
@@ -205,6 +215,8 @@ struct Chosen {
     text: String,
     /// The controls as the patch has them.
     set: ParamValues,
+    /// It is a synth block, with knobs of its own.
+    face: Option<block::Face>,
 }
 
 impl Chosen {
@@ -215,7 +227,15 @@ impl Chosen {
             ui_octave: 0.0,
             ..p
         };
-        level(self.set) == level(knobs)
+        level(self.set) == level(knobs) && self.face.as_ref().map_or(true, |face| face.is_set())
+    }
+
+    /// Its text, with the controls where they stand now.
+    fn written(&self, now: &ParamValues) -> String {
+        match &self.face {
+            Some(face) => crate::patch::with_block(&self.text, &face.knobs, &face.hand, &self.set, now),
+            None => crate::patch::serialize(now),
+        }
     }
 }
 
@@ -278,6 +298,8 @@ pub struct SynthUI {
     /// the knobs.
     tuner: Option<roll::Page>,
     tuner_open: bool,
+    /// Space for a song that was opened here and has neither of the two pages.
+    space: Option<space::Space>,
     /// The song as one surface, in place of everything else (`--surface`), and the
     /// key that a hand holds down on it.
     surface: Option<surface::Page>,
@@ -290,6 +312,10 @@ pub struct SynthUI {
     active_mouse_note: Option<u8>,
     /// The patch last chosen or saved.
     patch: Option<Chosen>,
+    /// A synth block that was chosen and is being read, and what was wrong with
+    /// the last one.
+    coming: Option<block::Coming>,
+    block_error: Option<String>,
     /// What the patch menu found in patches/ when it was opened.
     saved: Vec<(String, String)>,
     /// What somebody changed and left without saving it, until the window
@@ -299,6 +325,8 @@ pub struct SynthUI {
     /// Why a song that somebody wanted to open here isn't open, or what was saved before
     /// it came, until a click.
     said: Option<String>,
+    /// The song that is being read, and takes the window then.
+    opening: Option<String>,
     /// A sound output, and the system's MIDI service.
     no_sound: Missing,
     /// It isn't there because macOS waits for an answer.
@@ -404,10 +432,21 @@ fn tuner_tab(ui: &egui::Ui, corner: Pos2, width: f32, notes: &roll::Page, open: 
 impl SynthUI {
     /// The window of a synth without a song. Hardware powers on IN a state —
     /// the Polymoog test sheet notes "Preset 8 always comes on first". Patina
-    /// comes on in Init.
+    /// comes on in Ember: the first key somebody strikes sounds like something.
     pub fn new(voice_manager: Arc<Mutex<VoiceManager>>) -> Self {
+        Self::comes_on_in("Ember", voice_manager)
+    }
+
+    /// The window of a synth that another program plays (`--osc`). It counts on
+    /// every knob being where Init has it.
+    pub fn for_a_program(voice_manager: Arc<Mutex<VoiceManager>>) -> Self {
+        Self::comes_on_in("Init", voice_manager)
+    }
+
+    fn comes_on_in(sound: &str, voice_manager: Arc<Mutex<VoiceManager>>) -> Self {
         let mut ui = Self::over_a_song(voice_manager);
-        let (name, text) = crate::patch::FACTORY[0];
+        let mut factory = crate::patch::FACTORY.iter();
+        let (name, text) = factory.find(|(name, _)| *name == sound).expect("a sound of the factory's");
         ui.select_patch(name, text);
         ui
     }
@@ -435,6 +474,7 @@ impl SynthUI {
             song_sets: None,
             tuner: None,
             tuner_open: false,
+            space: None,
             surface: None,
             finger: None,
             leaving: Vec::new(),
@@ -443,10 +483,13 @@ impl SynthUI {
             current_octave: 4,
             active_mouse_note: None,
             patch: None,
+            coming: None,
+            block_error: None,
             saved: Vec::new(),
             kept: Vec::new(),
             save_error: None,
             said: None,
+            opening: None,
             no_sound: Missing::default(),
             asked: false,
             no_midi: Missing::default(),
@@ -472,6 +515,16 @@ impl SynthUI {
     }
 
     fn select_patch(&mut self, name: &str, text: &str) {
+        self.block_error = None;
+        if self.coming.as_ref().is_some_and(|c| c.name == name && c.text == text) {
+            return;
+        }
+        // (of two choices the later counts, also when it is read sooner)
+        self.coming = None;
+        if crate::synth::is_block(text) {
+            self.coming = Some(block::Coming::read(name, text, self.display.sample_rate));
+            return;
+        }
         self.keep_changes(self.display.params);
         let mut vm = self.voice_manager.lock();
         if crate::patch::load(&mut vm, text).is_ok() {
@@ -480,21 +533,58 @@ impl SynthUI {
                 name: name.to_string(),
                 text: text.to_string(),
                 set: vm.as_played(),
+                face: None,
             });
             self.display.params = vm.as_played();
             *self.engine.shown.lock() = vm.as_played();
         }
     }
 
+    /// A block that has been read goes under the keys. If something is wrong with
+    /// it, the window says so and everything stays as it was.
+    fn arrive(&mut self, ctx: &egui::Context) {
+        let Some(coming) = &self.coming else { return };
+        let Some(read) = coming.look() else {
+            return ctx.request_repaint_after(Duration::from_millis(30));
+        };
+        let Some(block::Coming { name, text, .. }) = self.coming.take() else { return };
+        let (block, warnings) = match read {
+            Ok(read) => read,
+            Err(e) => {
+                self.block_error = Some(format!("{name}: {e}"));
+                return;
+            }
+        };
+        self.keep_changes(self.display.params);
+        let face = Some(block::Face::of(&block, &text, warnings));
+        let mut vm = self.voice_manager.lock();
+        // (its lines were checked when it was read)
+        if let Err(e) = crate::patch::load(&mut vm, crate::patch::before_the_block(&text)) {
+            self.block_error = Some(format!("{name}: {e}"));
+            return;
+        }
+        let old = vm.play_block(block);
+        vm.program = None;
+        let set = vm.as_played();
+        // (freed with the engine unlocked: the audio may be waiting for it)
+        drop(vm);
+        drop(old);
+        self.patch = Some(Chosen { name, text, set, face });
+        self.display.params = set;
+        *self.engine.shown.lock() = set;
+    }
+
     /// A MIDI program change has loaded the factory's patch at `place`, which
     /// put the knobs as `set` says. They stood as in `before`.
     fn follow_program(&mut self, place: usize, set: ParamValues, before: ParamValues) {
+        self.coming = None;
         self.keep_changes(before);
         let (name, text) = crate::patch::FACTORY[place];
         self.patch = Some(Chosen {
             name: name.to_string(),
             text: text.to_string(),
             set,
+            face: None,
         });
     }
 
@@ -508,7 +598,7 @@ impl SynthUI {
             return;
         }
         let began = shelf::began(&patch.name).to_string();
-        let text = crate::patch::serialize(&knobs);
+        let text = patch.written(&knobs);
         self.kept.retain(|(other, _)| *other != began);
         self.kept.push((began, text));
     }
@@ -567,13 +657,18 @@ impl SynthUI {
 
     /// The engine has a song now, and the window begins anew over it, with these pages.
     /// What this computer has and what the player likes stays. (`put_away` was before.)
-    pub fn turn_to_a_song(&mut self, surface: Option<surface::Page>, tuner: Option<roll::Page>) {
+    pub fn turn_to_a_song(
+        &mut self,
+        surface: Option<surface::Page>,
+        tuner: Option<roll::Page>,
+        space: Option<space::Space>,
+    ) {
         let new = Self::over_a_song(Arc::clone(&self.voice_manager));
         let old = std::mem::replace(self, new);
         (self.no_sound, self.asked, self.no_midi) = (old.no_sound, old.asked, old.no_midi);
         (self.sky, self.can_draw_sky, self.settings) = (old.sky, old.can_draw_sky, old.settings);
         (self.theme_applied, self.plate) = (old.theme_applied, old.plate);
-        (self.surface, self.tuner) = (surface, tuner);
+        (self.surface, self.tuner, self.space) = (surface, tuner, space);
         // (what somebody is saving there right now still counts, and that can take two
         // seconds. The new song doesn't wait for it, but the window does before it closes)
         self.leaving = old.leaving;
@@ -581,6 +676,17 @@ impl SynthUI {
         if let Some(page) = old.surface {
             self.leaving.push(std::thread::spawn(move || drop(page)));
         }
+    }
+
+    /// Space plays the song that was opened here, and stops it.
+    pub fn set_space(&mut self, space: space::Space) {
+        self.space = Some(space);
+    }
+
+    /// This song is being read, and what is open goes on until then.
+    pub fn set_opening(&mut self, path: Option<&str>) {
+        let name = |path: &str| Path::new(path).file_name().map(|name| name.to_string_lossy().into_owned());
+        self.opening = path.and_then(name).map(|name| format!("Opening {name} ..."));
     }
 
     /// Say this in the window, until a click.
@@ -598,6 +704,9 @@ impl SynthUI {
     pub fn move_notes_to(&mut self, booth: std::sync::Arc<crate::tune::booth::Booth>) {
         if let Some(page) = &mut self.surface {
             page.move_to(Arc::clone(&booth));
+        }
+        if let Some(song) = &mut self.space {
+            song.move_to(Arc::clone(&booth));
         }
         if let Some(page) = &mut self.tuner {
             page.move_to(booth);
@@ -689,7 +798,8 @@ impl SynthUI {
         let why = self.why_no_sound();
         let Some(page) = &mut self.surface else { return };
         page.keep_up();
-        let said = self.said.as_deref().or(self.no_sound.said.then_some(why));
+        let said = self.opening.as_deref().or(self.said.as_deref());
+        let said = said.or(self.no_sound.said.then_some(why));
         let bare = egui::CentralPanel::default().frame(egui::Frame::NONE);
         let clicked = bare.show(ctx, |ui| {
             page.show(ui, plate);
@@ -697,7 +807,7 @@ impl SynthUI {
             said.is_some_and(|words| note(ui, corner, words))
         });
         let finger = page.finger();
-        if clicked.inner && self.said.take().is_none() {
+        if clicked.inner && self.opening.is_none() && self.said.take().is_none() {
             self.no_sound.said = false;
         }
         self.press(finger);
@@ -723,6 +833,7 @@ impl SynthUI {
             }
             self.theme_applied = true;
         }
+        self.arrive(ctx);
         // A minimized window needs no textures, shader passes or panel layout.
         // Input on restore causes a new frame immediately.
         if ctx.input(|i| i.viewport().minimized == Some(true)) {
@@ -738,8 +849,12 @@ impl SynthUI {
         // A display refresh never waits for an audio buffer. Retain the
         // previous snapshot when audio owns the engine; controls and notes
         // still use their normal write path when the player interacts.
-        let mut program = None;
+        let (mut program, mut spare) = (None, None);
         if let Some(mut vm) = self.voice_manager.try_lock() {
+            if let (Some(face), Some(block)) = (self.patch.as_mut().and_then(|p| p.face.as_mut()), vm.block()) {
+                face.look(block);
+            }
+            spare = vm.spare_block();
             let before = self.display.params;
             program = vm.program.take().map(|(place, set)| (place, set, before));
             self.display.capture(&vm);
@@ -754,6 +869,7 @@ impl SynthUI {
             }
             *self.engine.shown.lock() = vm.as_played();
         }
+        drop(spare); // (a block that has died away, with the engine unlocked)
         if let Some((place, set, before)) = program {
             self.follow_program(place, set, before);
         }
@@ -833,6 +949,14 @@ impl SynthUI {
         }
 
         self.handle_keyboard_input(ctx);
+        if let Some(song) = &mut self.space {
+            if let Err(e) = song.hear() {
+                self.said = Some(format!("Space: {e}."));
+            }
+            if song.is_asked() {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        }
 
         egui::TopBottomPanel::top("header")
             .exact_height(58.0)
@@ -847,12 +971,12 @@ impl SynthUI {
         };
         let long = key_height(ctx.screen_rect().height());
         egui::TopBottomPanel::bottom("keyboard")
-            .exact_height(keys + long + 19.0) // with the margins below
+            .exact_height(keys + long + PEDAL_GAP + PEDAL + 17.0) // with the margins below
             .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                 left: 20,
                 right: 20,
                 top: 9,
-                bottom: 10,
+                bottom: 8,
             }))
             .show(ctx, |ui| {
                 // Graphite shelf under the keys, painted after layout with
@@ -896,6 +1020,13 @@ impl SynthUI {
                     notes.show(&mut ui.new_child(egui::UiBuilder::new().max_rect(page)));
                     return;
                 }
+                let face = self.patch.as_mut().and_then(|p| p.face.as_mut());
+                if let Some(face) = face.filter(|_| self.panel.shows("Synth")) {
+                    if let Some((i, v)) = face.show(ui, page) {
+                        self.voice_manager.lock().turn_block(i, v);
+                    }
+                    return;
+                }
                 let sound = Sound {
                     scope: &self.display.scope[..self.display.scope_len],
                     sample_rate: self.display.sample_rate,
@@ -931,6 +1062,9 @@ impl SynthUI {
         if let Some(notes) = &mut self.tuner {
             notes.keep_up(); // the tab shows its notes while it is closed
             self.tuner_open |= tuner_tab(ui, corner, width, notes, self.tuner_open);
+            if !self.tuner_open {
+                notes.send(); // (Space plays its song on the other tabs too)
+            }
             corner.x += width;
         }
         let tabs = corner.x;
@@ -982,9 +1116,15 @@ impl SynthUI {
         }
         // A failed save is in sight until the next one works, or a click on it
         let at = pos2(save.rect.right(), rail.bottom() + 8.0);
-        if let Some(error) = &self.save_error {
+        if let Some(words) = &self.opening {
+            note(ui, at, words);
+        } else if let Some(error) = &self.save_error {
             if note(ui, at, error) {
                 self.save_error = None;
+            }
+        } else if let Some(error) = &self.block_error {
+            if note(ui, at, error) {
+                self.block_error = None;
             }
         } else if let Some(words) = &self.said {
             if note(ui, at, words) {
@@ -992,6 +1132,11 @@ impl SynthUI {
             }
         } else if self.no_sound.said {
             self.no_sound.said = !note(ui, at, self.why_no_sound());
+        } else if let Some(song) = self.space.as_mut().filter(|song| song.waits()) {
+            // (as on a song's picture)
+            if note(ui, at, "Space to play") {
+                song.strike();
+            }
         } else if self.no_midi.said {
             self.no_midi.said = !note(ui, at, NO_MIDI);
         }
@@ -1007,54 +1152,60 @@ impl SynthUI {
         let params = self.voice_manager.lock().as_played();
         self.save_error = None;
         let dir = crate::patch::dir();
-        match crate::patch::save_user_patch(&dir, &params) {
+        let text = self.patch.as_ref().map_or_else(|| crate::patch::serialize(&params), |p| p.written(&params));
+        match crate::patch::save_user_text(&dir, &text) {
             Ok(name) => {
-                self.patch = Some(Chosen {
-                    name,
-                    text: crate::patch::serialize(&params),
-                    set: params,
-                })
+                let mut face = self.patch.take().and_then(|p| p.face);
+                if let Some(face) = &mut face {
+                    face.is_now_set();
+                }
+                self.patch = Some(Chosen { name, text, set: params, face })
             }
             Err(e) => self.save_error = Some(format!("Not saved in {}: {e}", dir.display())),
         }
     }
 
-    /// Every patch for the shelf: its name, its text and its family. The
-    /// factory's, the player's own, and what somebody changed and left.
-    fn patches(&self) -> Vec<(Cow<'_, str>, &str, &'static str)> {
-        let factory = crate::patch::FACTORY.iter();
-        let factory = factory.map(|&(name, text)| (Cow::Borrowed(name), text, "sounds"));
+    /// Every sound for the shelf, with its text. The built-in ones, the
+    /// player's own, and what somebody changed and left.
+    fn patches(&self) -> Vec<(shelf::Sound<'_>, &str)> {
+        let sound = |name, family, about| shelf::Sound {
+            name,
+            family,
+            about,
+        };
+        let built_in = crate::patches::menu().iter();
+        let built_in = built_in.map(|entry| {
+            let sound = sound((&entry.name).into(), entry.family, &entry.says);
+            (sound, entry.text)
+        });
         let saved = self.saved.iter();
-        let saved = saved.map(|(name, text)| (Cow::Borrowed(&name[..]), &text[..], "yours"));
-        let mut all: Vec<(Cow<str>, &str, &'static str)> = factory.chain(saved).collect();
+        let saved = saved.map(|(name, text)| (sound(name.into(), "yours", ""), &text[..]));
+        let mut all: Vec<_> = built_in.chain(saved).collect();
         for (began, text) in &self.kept {
-            let at = all.iter().rposition(|(name, ..)| name == began);
-            let family = at.map_or("yours", |at| all[at].2);
+            let at = all.iter().rposition(|(sound, _)| sound.name == *began);
+            let family = at.map_or("yours", |at| all[at].0.family);
             let place = at.map_or(all.len(), |at| at + 1);
-            all.insert(place, (shelf::yours(began).into(), &text[..], family));
+            let left = sound(shelf::yours(began).into(), family, "As you left it.");
+            all.insert(place, (left, &text[..]));
         }
         all
     }
 
     fn draw_patches(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let all = self.patches();
-        let about = "";
-        let sounds: Vec<shelf::Sound> = all
+        let (sounds, texts): (Vec<_>, Vec<_>) = self.patches().into_iter().unzip();
+        let chosen = sounds
             .iter()
-            .map(|(name, _, family)| shelf::Sound {
-                name,
-                family,
-                about,
-            })
-            .collect();
-        let chosen = all
-            .iter()
-            .position(|(name, text, _)| self.is_chosen(name, text));
-        let name = self.patch.as_ref().map(|patch| &patch.name[..]);
-        let changed = name.is_some() && !self.patch_untouched();
+            .zip(&texts)
+            .position(|(sound, text)| match &self.coming {
+                Some(c) => c.name == sound.name && c.text == *text,
+                None => self.is_chosen(&sound.name, text),
+            });
+        let coming = self.coming.as_ref().map(|c| &c.name[..]);
+        let name = coming.or(self.patch.as_ref().map(|patch| &patch.name[..]));
+        let changed = coming.is_none() && name.is_some() && !self.patch_untouched();
         let touched = shelf::row(ui, rect, &sounds, chosen, name, changed);
-        let pick = touched.picked.map(|i| &all[i]);
-        let pick = pick.map(|(name, text, _)| (name.to_string(), text.to_string()));
+        let pick = touched.picked;
+        let pick = pick.map(|i| (sounds[i].name.to_string(), texts[i].to_string()));
         if touched.used {
             self.saved = crate::patch::saved_patches(&crate::patch::dir());
         }
@@ -1111,7 +1262,7 @@ impl SynthUI {
         let black_key_height = white_key_height * 0.6;
 
         let (full_rect, response) = ui.allocate_exact_size(
-            Vec2::new(available_width, white_key_height),
+            Vec2::new(available_width, white_key_height + PEDAL_GAP + PEDAL),
             egui::Sense::click_and_drag(),
         );
         // The piano is pointer-only: surrendering focus kills egui's focus
@@ -1120,6 +1271,10 @@ impl SynthUI {
         let rect = Rect::from_min_size(full_rect.min, Vec2::new(piano_width, white_key_height));
         let pads_rect =
             Rect::from_min_max(pos2(rect.right() + gap, full_rect.top()), full_rect.max);
+        let pedal_rect = Rect::from_min_max(
+            pos2(rect.left(), full_rect.bottom() - PEDAL),
+            pos2(rect.right(), full_rect.bottom()),
+        );
         self.handle_mouse_input(ui, rect, &response);
         self.draw_drum_pads(ui, pads_rect, &response);
 
@@ -1139,8 +1294,10 @@ impl SynthUI {
             ui.output_mut(|o| o.cursor_icon = CursorIcon::PointingHand);
         }
 
+        let bed = rect.union(pedal_rect).expand(3.0);
+        ui.painter().rect_filled(bed, CornerRadius::same(6), INSET);
+        self.draw_pedal(ui, pedal_rect);
         let painter = ui.painter();
-        painter.rect_filled(rect.expand(3.0), CornerRadius::same(6), INSET);
 
         // White keys
         for visual_octave in 0..OCTAVES {
@@ -1288,6 +1445,50 @@ impl SynthUI {
                 }
             }
         }
+    }
+
+    /// The player's sustain pedal, the same that a MIDI keyboard moves. Here it stays down
+    /// until it is struck again: one hand is enough to strike a note and turn the knobs
+    /// while it sounds.
+    fn draw_pedal(&mut self, ui: &egui::Ui, rect: Rect) {
+        let hand = ui.interact(rect, ui.id().with("pedal"), Sense::click_and_drag());
+        hand.surrender_focus();
+        // (as it goes down, like a key: a slow hand is no click)
+        let struck = hand.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
+        // Where there is a song, Space plays it. (With the Tuner open its page hears that.)
+        let tuner = self.tuner.as_mut().filter(|page| page.has_a_line());
+        let space = !self.tuner_open && tuner.is_none() && self.space.is_none();
+        let key = !self.tuner_open && roll::space_struck(ui, egui::Modifiers::NONE);
+        match (tuner, &mut self.space) {
+            (Some(page), _) if key => {
+                page.strike();
+                page.send();
+            }
+            (None, Some(song)) if key => song.strike(),
+            _ => {}
+        }
+        if struck || space && key {
+            let mut vm = self.voice_manager.lock();
+            let down = !vm.wheels().pedal;
+            vm.set_sustain_pedal(down);
+            self.display.pedal = down;
+        }
+        let down = self.display.pedal;
+        let color = match (down, hand.hovered()) {
+            (true, _) => TOUCH,
+            (false, true) => TOUCH_DEEP.gamma_multiply(0.5),
+            (false, false) => EBONY,
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(3), color);
+        let words = match (space, down) {
+            (true, false) => "Space holds",
+            (true, true) => "Space lets go",
+            (false, false) => "Hold",
+            (false, true) => "Let go",
+        };
+        let ink = if down { TOUCH_INK } else { WELL_TXT };
+        let font = FontId::proportional(11.0);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, words, font, ink);
     }
 
     /// The 909 pad grid beside the piano: seven strike pads mirroring the
@@ -1442,8 +1643,9 @@ impl SynthUI {
     }
 
     fn get_note_from_pointer(&self, pos: egui::Pos2, rect: Rect) -> Option<u8> {
-        // The pointer may be over the pad grid to the right of the piano
-        if pos.x >= rect.right() || pos.y < rect.top() {
+        // The pointer may be over the pad grid to the right of the piano, or
+        // over the pedal under it
+        if pos.x >= rect.right() || !(rect.top()..=rect.bottom()).contains(&pos.y) {
             return None;
         }
         let rel_pos = pos - rect.min;
@@ -2088,10 +2290,103 @@ mod tests {
         };
         hand.frame(vec![down(egui::Key::Space)]);
         assert!(hand.ui.pressed_keys.is_empty(), "Space plays a note");
+        assert!(!hand.ui.voice_manager.lock().wheels().pedal, "Space holds the notes too");
         // (a page without a line to the song says why it stays as it is)
         assert!(hand.find("Space can't play the song together with --osc.").is_some());
         hand.frame(vec![down(egui::Key::Q)]);
         assert!(hand.ui.pressed_keys.contains_key(&egui::Key::Q), "Q plays none");
+    }
+
+    /// With one hand: strike a key, turn a knob while it sounds, and let it go.
+    #[test]
+    fn space_holds_what_is_struck_until_space_again() {
+        let mut hand = Hand::new();
+        let tap = |hand: &mut Hand, key| {
+            for pressed in [true, false] {
+                let modifiers = egui::Modifiers::NONE;
+                hand.frame(vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+            }
+        };
+        let sounding = |hand: &Hand| {
+            let notes = hand.ui.voice_manager.lock().held_note_states();
+            notes.iter().filter(|on| **on).count()
+        };
+        tap(&mut hand, Key::Q);
+        assert_eq!(sounding(&hand), 0, "a key let go goes on");
+        tap(&mut hand, Key::Space);
+        tap(&mut hand, Key::Q);
+        tap(&mut hand, Key::E);
+        assert_eq!(sounding(&hand), 2);
+        // Another page, another sound and a turned knob change nothing about that
+        hand.click_on("Effects");
+        let (name, text) = crate::patch::FACTORY[2];
+        hand.ui.select_patch(name, text);
+        Param::Cutoff.apply(&mut hand.ui.voice_manager.lock(), 432.0);
+        hand.frame(vec![]);
+        assert_eq!(sounding(&hand), 2);
+        tap(&mut hand, Key::Space);
+        assert_eq!(sounding(&hand), 0);
+
+        // The same with the mouse alone
+        hand.click_on("Space holds");
+        assert_eq!(sounding(&hand), 0, "the pedal strikes a key");
+        hand.click_on("C3");
+        assert_eq!(sounding(&hand), 1);
+        hand.click_on("Space lets go");
+        assert_eq!(sounding(&hand), 0);
+        assert!(hand.find("Space holds").is_some());
+
+        // Space while the mouse is still on a key: it stays as well
+        let pos = hand.find("C3").unwrap();
+        let button = |pressed| {
+            let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+            egui::Event::PointerButton { pos, button, pressed, modifiers }
+        };
+        hand.frame(vec![egui::Event::PointerMoved(pos)]);
+        hand.frame(vec![button(true)]);
+        tap(&mut hand, Key::Space);
+        hand.frame(vec![button(false)]);
+        assert_eq!(sounding(&hand), 1);
+
+        // A MIDI keyboard has the same pedal
+        hand.ui.voice_manager.lock().set_sustain_pedal(false);
+        assert!(hand.find("Space holds").is_some());
+        assert_eq!(sounding(&hand), 0);
+    }
+
+    /// Where a song was opened, Space plays it, whichever tab is open. The bar still holds.
+    #[test]
+    fn space_plays_the_song_that_is_on_the_panel() {
+        use crate::{tune::booth, watch::Line};
+        let space = |hand: &mut Hand| {
+            for pressed in [true, false] {
+                let (key, modifiers) = (Key::Space, egui::Modifiers::NONE);
+                hand.frame(vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+            }
+        };
+        let pedal = |hand: &Hand| hand.ui.voice_manager.lock().wheels().pedal;
+        let mut hand = Hand::new();
+        let song = crate::song::parse_song_text("bpm 120\ntrack a\nC4:4\n").unwrap();
+        let (booth, _speaker) = booth::open(48000.0, Arc::default());
+        hand.ui.set_space(space::Space::new(Line::idle(false), Arc::clone(&booth), song, true));
+        assert!(hand.find("Space to play").is_some() && hand.find("Space holds").is_none());
+        space(&mut hand);
+        assert!(hand.find("Space to play").is_none() && !pedal(&hand));
+        assert!(hand.ui.space.as_ref().unwrap().is_asked(), "nothing plays");
+        hand.click_on("Hold");
+        assert!(pedal(&hand));
+        hand.click_on("Let go");
+        assert!(!pedal(&hand));
+
+        // A song with a vocal, whose notes are on a tab that is closed
+        let song = roll::tests::Song::new("space");
+        let mut hand = Hand::new();
+        hand.ui.set_tuner(song.page_of(booth, Some(Line::idle(false))), false);
+        assert!(hand.find("Hold").is_some());
+        space(&mut hand);
+        assert!(!pedal(&hand));
+        hand.click_on("Tuner");
+        assert!(hand.find("Going to beat 0.").is_some(), "Space did nothing");
     }
 
     #[test]
@@ -2201,6 +2496,19 @@ mod tests {
         assert_eq!(hand.find(WHY), None);
     }
 
+    /// While a song is read the window says so, whatever else there is to say.
+    #[test]
+    fn a_song_that_is_being_read_is_said() {
+        let mut hand = Hand::new();
+        hand.ui.say("this stays".to_string());
+        hand.ui.set_opening(Some("/somewhere/long.song"));
+        assert!(hand.find("Opening long.song ...").is_some() && hand.find("this stays").is_none());
+        hand.click_on("Opening long.song ...");
+        assert!(hand.find("Opening long.song ...").is_some());
+        hand.ui.set_opening(None);
+        assert!(hand.find("Opening").is_none() && hand.find("this stays").is_some());
+    }
+
     /// What is missing is said, the sound first, until a click or until it is
     /// there.
     #[test]
@@ -2239,15 +2547,101 @@ mod tests {
         ui.select_patch(next, next_text);
 
         let all = ui.patches();
-        let at = all.iter().position(|(name, ..)| *name == next).unwrap();
-        let (before, its_text) = (all[at - 1].0.to_string(), all[at - 1].1.to_string());
+        let at = all.iter().position(|(sound, _)| sound.name == next);
+        let (before, its_text) = &all[at.unwrap() - 1];
+        let (before, its_text) = (before.name.to_string(), its_text.to_string());
         assert_eq!(before, format!("your {name}"));
         ui.select_patch(&before, &its_text);
         assert_eq!(vm.lock().params.cutoff, 432.0);
 
         // Left as it is, it stays, and there is only one of it
         ui.select_patch(next, next_text);
-        assert_eq!(ui.patches().len(), crate::patch::FACTORY.len() + 1);
+        assert_eq!(ui.patches().len(), crate::patch::FACTORY.len() + crate::patch::blocks().count() + 1);
+    }
+
+    /// The sheet in the smallest window: the built-in sounds by family, all in
+    /// view, and the sentence about each has room. With many sounds of one's own
+    /// it scrolls, and the sentence stays in view.
+    #[test]
+    fn the_shelf_says_what_a_sound_is() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), WINDOW_MIN.into());
+        // Where the sheet has these words, on how many lines, and whether they
+        // can be seen. The sheet is painted over the rest of the window: the
+        // last one is its own.
+        let on_sheet = |shapes: &[egui::epaint::ClippedShape], words: &str| {
+            shapes.iter().rev().find_map(|s| match &s.shape {
+                Shape::Text(text) if text.galley.text() == words => {
+                    let at = s.shape.visual_bounding_rect();
+                    let seen = s.clip_rect.intersect(screen).contains_rect(at);
+                    Some((at.center(), text.galley.rows.len(), seen))
+                }
+                _ => None,
+            })
+        };
+        let point = |hand: &mut Hand, sound: &crate::patches::Entry| {
+            let (name, says) = (&sound.name, &sound.says);
+            let sheet = hand.frame(vec![]).shapes;
+            let place = on_sheet(&sheet, name);
+            let (at, _, seen) = place.unwrap_or_else(|| panic!("`{name}` is not on the sheet"));
+            assert!(seen, "`{name}` is out of sight, at {at:?}");
+            hand.frame(vec![egui::Event::PointerMoved(at)]);
+            let shapes = hand.frame(vec![]).shapes;
+            let said = on_sheet(&shapes, says);
+            let (at, lines, seen) = said.unwrap_or_else(|| {
+                panic!("`{name}` can be seen at {at:?}, but the pointer doesn't reach it there")
+            });
+            assert!(seen, "{name}: `{says}` is out of sight, at {at:?}");
+            assert!(lines <= 2, "{name}: `{says}` has {lines} lines");
+        };
+
+        let mut hand = Hand::new();
+        let playing = hand.ui.patch.as_ref().map(|patch| patch.name.clone());
+        hand.click_on(&playing.expect("a sound that plays"));
+        // The click has read the folder the test runs in: leave that out. And
+        // nothing is chosen, so that a sentence can only come from the pointer.
+        hand.ui.saved.clear();
+        hand.ui.patch = None;
+        hand.frame(vec![]);
+        hand.frame(vec![]);
+        let sheet = hand.frame(vec![]).shapes;
+        for family in ["Bass", "Lead", "Pad", "Drum", "Morph"] {
+            let place = on_sheet(&sheet, family);
+            assert!(matches!(place, Some((_, _, true))), "`{family}`: {place:?}");
+        }
+        for sound in crate::patches::menu() {
+            let alone = sound.family.is_empty();
+            assert_eq!(alone, sound.name == "Init", "{}", sound.name);
+            point(&mut hand, sound);
+        }
+
+        let mine = (0..90).map(|i| (format!("Mine {i}"), String::new()));
+        hand.ui.saved = mine.collect();
+        hand.frame(vec![]);
+        hand.frame(vec![]);
+        point(&mut hand, &crate::patches::menu()[0]);
+        let sheet = hand.frame(vec![]).shapes;
+        let mut all = crate::patches::menu().iter();
+        let below = all.find(|sound| matches!(on_sheet(&sheet, &sound.name), Some((_, _, false))));
+        let below = below.expect("a sheet that is longer than the window");
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -20.0),
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut turns = 0;
+        loop {
+            let sheet = hand.frame(vec![wheel.clone()]).shapes;
+            if matches!(on_sheet(&sheet, &below.name), Some((_, _, true))) {
+                break;
+            }
+            turns += 1;
+            assert!(turns < 60, "`{}` doesn't come into view", below.name);
+        }
+        // (the wheel glides on for a while)
+        for _ in 0..40 {
+            hand.frame(vec![]);
+        }
+        point(&mut hand, below);
     }
 
     #[test]
@@ -2279,7 +2673,7 @@ mod tests {
         look(&mut ui);
         assert!(playing(&ui, 2));
         let (began, text) = &ui.kept[0];
-        assert_eq!(began, crate::patch::FACTORY[0].0);
+        assert_eq!(began, "Ember");
         assert!(text.contains("cutoff 432"), "what was changed is kept");
 
         // A click after it counts, not the program
@@ -2294,13 +2688,13 @@ mod tests {
     fn the_strip_lights_a_patch_only_while_it_is_what_you_hear() {
         let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
         let mut ui = SynthUI::new(Arc::clone(&vm));
-        let (name, text) = crate::patch::FACTORY[1];
-        let (init, init_text) = crate::patch::FACTORY[0];
+        let (first, first_text) = crate::patch::FACTORY[1];
+        let (name, text) = crate::patch::FACTORY[2];
         let lit =
             |ui: &SynthUI, name: &str, text: &str| ui.is_chosen(name, text) && ui.patch_untouched();
-        assert!(lit(&ui, init, init_text), "the synth powers on in Init");
+        assert!(lit(&ui, first, first_text), "the synth powers on in Ember");
         ui.select_patch(name, text);
-        assert!(lit(&ui, name, text) && !lit(&ui, init, init_text));
+        assert!(lit(&ui, name, text) && !lit(&ui, first, first_text));
 
         ui.shift_octave(1);
         ui.display.capture(&vm.lock());

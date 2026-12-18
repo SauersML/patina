@@ -1,0 +1,49 @@
+name: try
+
+# Compile a commit that isn't on main yet and run the tests it names. It needs no branch, it only has to be on GitHub
+# (git push origin HEAD:refs/keep/NAME). One run takes several, one after the other:
+#   gh workflow run try.yml -f pieces="COMMIT --lib -- live:: hand::; COMMIT --test live_songs"
+# What follows the full number of the commit goes to cargo test.
+on:
+  workflow_dispatch:
+    inputs:
+      pieces:
+        description: "COMMIT and what cargo test gets; the next one after a semicolon"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Named like the job in build.yml, because the cache goes by that name
+  test-linux:
+    name: Try
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: ALSA headers (cpal)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: false
+      - name: One after the other
+        env:
+          PIECES: ${{ inputs.pieces }}
+        run: |
+          set -f
+          failed=0
+          IFS=';' read -ra pieces <<< "$PIECES"
+          for piece in "${pieces[@]}"; do
+            read -r commit tests <<< "$piece"
+            echo "::group::$commit $tests"
+            if git fetch -q --depth 1 origin "$commit" && git checkout -q "$commit" &&
+               timeout 25m cargo test --features editor $tests; then said=green; else said=red failed=1; fi
+            echo "::endgroup::"
+            echo "- $said: ${commit:0:8} $(git log -1 --format=%s "$commit" 2> /dev/null || true) (\`$tests\`)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          exit $failed

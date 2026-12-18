@@ -219,30 +219,13 @@ fn a_broken_recording_plays_on() {
     assert!(whole > 0.01 && (broken / whole - 1.0).abs() < 0.1, "{broken}, and without it {whole}");
 }
 
-/// One sample that isn't a number is silence for that sample. The song goes on
-/// to the same bits, through the strip's filter, the room and the master.
+/// What isn't a number, or is far too large, is silence. Everything else
+/// passes as it is, to the bit.
 #[test]
-fn a_broken_sample_stops_at_the_desk() {
-    use crate::song::Param;
-    const BODY: u16 = crate::physical::INSTRUMENT_CHANNEL_BASE;
-    let take = |broken: (f32, f32)| {
-        let mut vm = VoiceManager::new(48000.0, 8);
-        vm.set_ahead(0);
-        vm.set_track_mix(BODY, Param::EqLow, 6.0);
-        vm.set_track_mix(BODY, Param::ReverbSend, 0.5);
-        vm.note_on(57, 1.0);
-        let play = |i| {
-            vm.feed_ahead(0, Some(if i == 4800 { broken } else { (0.5, -0.4) }));
-            vm.render_next()
-        };
-        (0..9600).map(play).collect::<Vec<_>>()
-    };
-    let silent = take((0.0, 0.0));
-    assert!(silent[4801..].iter().any(|s| s.0.abs() > 0.01));
+fn a_broken_sample_is_silence() {
     for broken in [(f32::NAN, 0.1), (0.1, f32::INFINITY), (f32::INFINITY, f32::NEG_INFINITY), (-1e38, 0.0)] {
-        assert!(take(broken) == silent, "{broken:?} gets through");
+        assert_eq!(sound(broken), (0.0, 0.0), "{broken:?} gets through");
     }
-    // everything else passes as it is, to the bit
     for x in [0.0f32, -0.0, 1e-42, -30.0, 9e5] {
         let (l, r) = sound((x, -0.5));
         assert_eq!((l.to_bits(), r), (x.to_bits(), -0.5));
@@ -377,6 +360,36 @@ fn a_voice_outside_the_room_follows_its_knob() {
     assert_eq!(send(&vm), 0.3);
 }
 
+/// An instrument that breaks falls silent, and a note beside it plays on,
+/// behind the instrument's own filter, in the room and in the master.
+#[test]
+fn a_broken_instrument_falls_silent() {
+    use crate::physical::{InstrumentKind, InstrumentSpec, ModeSet, INSTRUMENT_CHANNEL_BASE};
+    use crate::song::Param;
+    const BODY: u16 = INSTRUMENT_CHANNEL_BASE;
+    let mut vm = VoiceManager::new(48000.0, 8);
+    let kind = InstrumentKind::Modal(ModeSet::preset("glass").unwrap());
+    vm.set_instrument(0, &InstrumentSpec { kind, excite: None });
+    vm.set_track_mix(BODY, Param::EqLow, 6.0);
+    vm.set_track_mix(BODY, Param::ReverbSend, 0.5);
+    vm.set_sustain(1.0);
+    vm.note_on(57, 1.0);
+    vm.note_on_channel(60, 1.0, BODY);
+    run(&mut vm, 0.1);
+    let body = vm.instruments[0].as_mut().unwrap();
+    assert!((0..100).any(|_| body.render(0.0).0.abs() > 1e-3), "it doesn't sound");
+    // (one broken sample into it stays in its modes)
+    body.render(f32::NAN);
+    assert!((0..100).all(|_| body.render(0.0) == (0.0, 0.0)), "it plays on, or lets out what isn't a number");
+    let mut heard = 0.0f32;
+    for i in 0..9600 {
+        let (l, r) = vm.render_next();
+        assert!(l.is_finite() && r.is_finite(), "it got out, sample {i}");
+        heard = heard.max(l.abs());
+    }
+    assert!(heard > 0.01, "the note beside it isn't heard: {heard}");
+}
+
 /// A fader moved together with a track's first sound is there with it, and
 /// one moved while the track sounds glides. That holds for a guitar and a
 /// violin too, whose events come ahead of their beat. (Theirs used to jump.)
@@ -432,8 +445,8 @@ fn a_fader_glides_once_a_track_is_heard_however_it_plays() {
 }
 
 #[test]
-fn a_track_compressor_densifies_its_part_and_out_is_transparent() {
-    let take = |comp: Option<f32>| {
+fn a_track_compressor_evens_its_part_and_out_is_transparent() {
+    let take = |vel: f32, comp: Option<f32>| {
         let mut vm = VoiceManager::new(48000.0, 8);
         vm.warm_up();
         if let Some(t) = comp {
@@ -442,33 +455,27 @@ fn a_track_compressor_densifies_its_part_and_out_is_transparent() {
         let mut out = Vec::new();
         for i in 0..96000 {
             if i % 12000 == 0 {
-                vm.note_on_channel(36, 1.0, DRUM_CHANNEL);
-                vm.note_on_channel(42, 0.5, DRUM_CHANNEL);
+                vm.note_on_channel(36, vel, DRUM_CHANNEL);
             }
             out.push(vm.render_next().0);
         }
         out
     };
-    let crest = |x: &[f32]| {
-        let peak = x.iter().fold(0f32, |m, v| m.max(v.abs()));
-        let rms = (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
-        20.0 * (peak / rms).log10()
+    assert_eq!(take(1.0, None), take(1.0, Some(0.0)), "comp 0 must leave the strip untouched");
+    // What it promises whatever the drum's shape: a loud loop and a soft one
+    // come out closer together. (Whether one loop gets more or less spiky
+    // depends on the drum: a kick that holds its level is dense already.)
+    // Judged in steady state: the detector starts from rest, so the very
+    // first hit is always let through at full level.
+    let range = |comp| {
+        let rms = |vel| {
+            let x = &take(vel, comp)[24000..];
+            10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).log10()
+        };
+        rms(1.0) - rms(0.3)
     };
-    let (dry, off, on) = (take(None), take(Some(0.0)), take(Some(-30.0)));
-    assert_eq!(dry, off, "comp 0 must leave the strip untouched");
-    // judged in steady state: the detector starts from rest, so the very
-    // first hit is always let through at full level
-    let (dry, on) = (&dry[24000..], &on[24000..]);
-    let rms = |x: &[f32]| 20.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt().log10();
-    // The compressed loop sits near 10.1 dB of crest. The dry loop with
-    // its full bass (the output keeps everything over 10 Hz) is about
-    // 10.9 dB, so the margin is half a dB, not the 1 dB that held while
-    // the output shaved the kick's body under 35 Hz.
-    assert!(
-        crest(on) < crest(dry) - 0.5,
-        "compressed crest {:.1} dB (rms {:.1}) vs dry {:.1} dB (rms {:.1})",
-        crest(on), rms(on), crest(dry), rms(dry)
-    );
+    let (dry, on) = (range(None), range(Some(-30.0)));
+    assert!(on < dry - 3.0, "loud over soft: {on:.1} dB compressed, {dry:.1} dB dry");
 }
 
 /// Width scales only the side signal of the finished mix: 0 folds it to

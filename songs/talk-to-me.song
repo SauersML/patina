@@ -57,5 +57,5 @@ automate lead.resonance
 track bass patch=heartbass vel=0.75 len=0.5
   (E2 . E2 E2 . E2 G2 . | E2 . E2 E2 . D2 . B1)x4 E1:2
 
-track beat kit=909 len=0.5
+track beat kit=909-first-kick len=0.5
   (BD CH CH:0.25 CH:0.25 SD@0.55 CH BD:0.25 BD:0.25 CH | BD CH BD CH SD@0.65 CH:0.25 CH:0.25 OH@0.45 CH)x4 [BD CP]:1

@@ -452,7 +452,7 @@ impl Gate {
     }
 }
 
-fn note_hz(note: u8, cents: f32) -> f64 {
+pub(crate) fn note_hz(note: u8, cents: f32) -> f64 {
     440.0 * ((note as f64 - 69.0 + cents as f64 / 100.0) / 12.0).exp2()
 }
 
@@ -1801,7 +1801,8 @@ impl ModalInstrument {
 /// The ceiling an instrument's output bends toward, in volts: 16 x a
 /// note's level (24 dB over it), reached only by a long-ringing body
 /// driven hard through excite=. Below 70% of it the output is untouched;
-/// above, a tanh knee holds it under the ceiling.
+/// above, a tanh knee holds it under the ceiling. What isn't a number is
+/// silence: the filters behind it would keep it to the end of the song.
 const GUARD_V: f32 = 16.0 * PROGRAM_V;
 
 fn guard(v: f32) -> f32 {
@@ -1809,6 +1810,8 @@ fn guard(v: f32) -> f32 {
     let a = v.abs();
     if a <= KNEE {
         v
+    } else if a.is_nan() {
+        0.0
     } else {
         v.signum() * (KNEE + (GUARD_V - KNEE) * ((a - KNEE) / (GUARD_V - KNEE)).tanh())
     }
@@ -1953,12 +1956,13 @@ impl Instrument {
     }
 
     /// The player's wheels: pitch, a ratio on every note (1 at rest), which
-    /// the additive voice and the growl follow, and mod, 0..1, which opens the
-    /// growl's mouth.
+    /// the additive voice, the growl and a synth block follow, and mod, 0..1,
+    /// which opens the growl's mouth.
     pub fn set_wheels(&mut self, pitch: f64, modulation: f64) {
         match &mut self.body {
             Body::Additive(a) => a.set_wheel(pitch),
             Body::Growl(g) => g.set_wheels(pitch, modulation),
+            Body::Synth(s) => s.set_wheel(pitch),
             _ => {}
         }
     }
@@ -2575,6 +2579,19 @@ pub(crate) mod tests {
             let j = jump(kind, knobs, turn, key);
             println!("{name}: {j:.4}");
             assert!(j < 0.06, "{name}: the output jumped {j:.3} of its peak");
+        }
+    }
+
+    /// What isn't a number ends at the guard, what is far too loud is held
+    /// under the ceiling, and everything else passes as it is, to the bit.
+    #[test]
+    fn the_guard_lets_only_numbers_through() {
+        assert_eq!(guard(f32::NAN), 0.0);
+        for v in [f32::INFINITY, 1e38, 2.0 * GUARD_V] {
+            assert!(guard(v) < 1.001 * GUARD_V && guard(-v) > -1.001 * GUARD_V, "{v}");
+        }
+        for v in [0.0f32, -0.0, 1e-42, -30.0, 0.69 * GUARD_V] {
+            assert_eq!(guard(v).to_bits(), v.to_bits());
         }
     }
 

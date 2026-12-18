@@ -1,5 +1,7 @@
-# Thunder Organ — a chapel organ wired through a guitar amp: three ranks,
-# full sustain, key-tracked ladder, and a spring tank that flinches
+# Thunder: a chapel organ wired through a guitar amp. Three ranks, full
+# sustain, a key-tracked ladder, and a spring tank that flinches.
+#
+# tags: keys organ loud
 octave 3
 volume 0.084
 waveform 1

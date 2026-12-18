@@ -45,7 +45,7 @@ def bounce(hit, knobs):
     for k, v in [('reverb_wet', 0), ('spring', 0), ('chorus_mode', 0), ('tape_age', 0),
                  ('tape_wow', 0), ('tape_flutter', 0), ('tape_drive', 0), ('fuzz', 0), ('dr_tone', 1)] + knobs:
         lines += [f'automate {k}', str(v)]
-    lines += ['track k kit=909', f'{hit}@1']
+    lines += ['track k kit=909-first-kick', f'{hit}@1']
     with tempfile.TemporaryDirectory() as d:
         song, wav = f'{d}/hit.song', f'{d}/hit.wav'
         open(song, 'w').write('\n'.join(lines) + '\n')

@@ -350,6 +350,35 @@ notes of one phrase, by an independent pitch tracker, the middle note was 14 to
 17 cents off as sung, 7 to 8 with the limit at 0.7 and 5 with the share of 0.7.
 So the share stays (branch `tune/good-enough-for-jazz`, pull request 84).
 
+### A trained vocoder: tried and left out
+
+Moved notes were sung again by BigVGAN v2 (S. Lee et al., ICLR 2023;
+`nvidia/bigvgan_v2_44khz_128band_512x`, code and weights MIT), everything else
+stayed the take itself. Each frame was read faster or slower, so that its
+harmonics land on our pitch line, the untouched frame's envelope was put back,
+and the model turned the mel spectrum into sound. 76 long notes from 39
+vocadito takes, moved up and down in turn, `patina tune` as of a7a85b77 /
+vocoder, lower is better:
+
+| moved by | off the asked line | envelope distance | HNR lost |
+|---|---|---|---|
+| 50 cents | 2.7 / 15.7 cents | 1.68 / 1.32 dB | -0.5 / 2.6 dB |
+| 100 cents | 2.8 / 13.4 cents | 1.74 / 1.53 dB | -0.6 / 3.1 dB |
+| 200 cents | 2.7 / 14.4 cents | 1.79 / 1.76 dB | -0.6 / 4.3 dB |
+
+All differences but the envelope at 200 cents are over two standard errors,
+paired between takes. A move of 20 cents came out the same way in pitch and
+HNR, without a clear gain in the envelope. The rule set beforehand was: better
+in two of envelope, HNR and moving there and back, worse in nothing. It is
+worse in pitch and HNR at every size. Copying a take without moving it already
+costs 9.4 cents and 1.5 dB, so most of the pitch error is the model's own, and
+taking only the part below 7 kHz from it changes neither.
+It also needs 2 GB of memory and 5 to 6 s on four cores for 2 s of sound.
+What it does better, the envelope at 50 and 100 cents, is room left in our own
+grains or a flaw of the measure; that is open. The measures were written for
+this test and can't be compared with the tables above, no second ruler checked
+them, and nobody has listened. Programs: 697d76e5 (`refs/keep/lab/a-net-sings-it`).
+
 ### Which notes to move
 
 Which note was meant only the singer knows. On 40 public takes (vocadito), with
@@ -358,8 +387,9 @@ none. The key was only guessed there, and everything the singers sang counted as
 meant, except the wrong notes we had put in. With the right key it was not
 tested.
 
-So name the notes that are wrong, and move those. Without `scale=`, or with
-`correct=0` beside it, all others stay as sung:
+So name the notes that are wrong, and move those. Without `scale=` all others
+stay as sung. With `correct=0` beside it they do too, except a note under 100 ms
+slurred to a neighbour: it goes along when that one moves.
 
     tune lead @5.80s pitch=A4
 
