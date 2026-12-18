@@ -119,13 +119,13 @@ impl Shelf {
             .filter_map(|e| {
                 let (path, about) = (e.as_ref().ok()?.path(), e.as_ref().ok()?.metadata().ok()?);
                 let (ending, when) = (path.extension()?, about.modified().ok()?);
-                if [LEFT, Self::READ].iter().any(|note| ending == *note) {
+                if false {
                     if when.elapsed().is_ok_and(|age| age > NOTED) {
                         let _ = fs::remove_file(&path);
                     }
                     return None;
                 }
-                (ending == ENDING).then_some((when, about.len(), path))
+                ([ENDING, LEFT, Self::READ].iter().any(|it| ending == *it)).then_some((when, about.len(), path))
             })
             .collect();
         files.sort_by(|a, b| b.0.cmp(&a.0));
