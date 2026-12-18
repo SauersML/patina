@@ -62,21 +62,26 @@ fn is_stopped(at: &'static str, saves: bool, every_step: bool) {
     }
     drop(crow);
     says(&window, "bpm 120\n", "# later\n");
-
-    let (crow, own) = House::join(&song, Some("crow"), SOON).unwrap();
     let mut lines = vec!["# later\n", if saves { "# saved\n" } else { "# ada\n" }];
     lines.extend((!has.is_empty()).then_some("# more\n"));
+    comes_back(&dir, window, &lines, &format!("{at}, {every_step}: {has:?}"));
+}
+
+/// crow's next program has all these lines, once, and so have ada, crow's file and the song's.
+fn comes_back(dir: &Path, window: House, lines: &[&str], what: &str) {
+    let song = dir.join("x.song");
+    let (crow, own) = House::join(&song, Some("crow"), SOON).unwrap();
     let long = BASS.len() + lines.iter().map(|line| line.len()).sum::<usize>();
     let is_whole = |text: &str| text.len() == long && lines.iter().all(|line| text.matches(line).count() == 1);
     let all = || [window.news(0).text, crow.news(0).text, text(&own), text(&song)];
     let since = Instant::now();
     while !all().iter().all(|text| is_whole(text)) {
-        assert!(since.elapsed() < Duration::from_secs(15), "{at}, {every_step}: {has:?}, and then {:?}", all());
+        assert!(since.elapsed() < Duration::from_secs(15), "{what}, and then {:?}", all());
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(crow.news(0).left.is_none(), "{at}: {:?}", crow.news(0).left);
+    assert!(crow.news(0).left.is_none(), "{what}: {:?}", crow.news(0).left);
     drop((crow, window));
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -93,6 +98,30 @@ fn who_is_stopped_while_the_file_changes_loses_nothing() {
 fn who_is_stopped_while_a_save_is_heard_loses_nothing() {
     for at in ["somebody has saved", "the note tells of the save"] {
         is_stopped(at, true, false);
+    }
+}
+
+/// crow's program is stopped before anybody has heard of what crow saved, and the next one while
+/// it makes a new file of crow's. The one after that finds it all.
+#[test]
+fn who_is_stopped_while_they_come_back_loses_nothing() {
+    let ways = ["a new one lies beside it", "its note tells of the new one", "the old one has made way"];
+    for at in ways.into_iter().chain(["the old one has gone"]) {
+        let dir = folder("back");
+        let song = dir.join("x.song");
+        std::fs::write(&song, BASS).unwrap();
+        let window = House::open(&song, Some("ada")).unwrap();
+        let (crow, own) = House::join(&song, Some("crow"), SOON).unwrap();
+        wait("crow's file", || text(&own) == BASS);
+        stop(&own, "somebody has saved");
+        std::fs::write(&own, format!("{BASS}# saved\n")).unwrap();
+        wait("the save", || stopped(&own));
+        drop(crow);
+        says(&window, "bpm 120\n", "# later\n");
+        stop(&own, at);
+        assert!(House::join(&song, Some("crow"), SOON).is_err() && stopped(&own), "{at}");
+        says(&window, "track bass\n", "# ada\n");
+        comes_back(&dir, window, &["# later\n", "# saved\n", "# ada\n"], at);
     }
 }
 

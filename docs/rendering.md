@@ -109,8 +109,11 @@ hear each other through their power supply, so they always play; `--range` helps
 
 **It keeps up to 1 GB for that**, on a Mac in `~/Library/Caches/Patina`, on Linux in
 `~/.cache/patina`, on Windows in `%LOCALAPPDATA%\Patina\cache`. You can delete the folder
-at any time: the next time takes longer, and that is all. `PATINA_CACHE=/some/folder`
-puts it elsewhere, `PATINA_CACHE=off` keeps nothing.
+at any time, and the next time takes longer. Small notes on songs that several
+[play together](live.md) lie there as well, for 90 days. If one of those is gone and
+somebody's program is killed, their next one puts their file beside the song, for it
+can't tell what they had read. `PATINA_CACHE=/some/folder` puts it all elsewhere,
+`PATINA_CACHE=off` keeps nothing.
 
 "Heard" is the partial loudness of Moore, Glasberg and Baer (1997), simplified: two
 equally loud tracks in the same range leave each other about 25 %. Not counted: reverb

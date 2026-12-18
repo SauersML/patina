@@ -13,6 +13,8 @@
 mod guest;
 
 use guest::Guest;
+use patina::hand::Splice;
+use patina::live::house::House;
 use patina::rng::{seed, Rng};
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -476,6 +478,46 @@ fn what_is_saved_as_the_keeper_is_killed_is_heard() {
     drop(editor);
     let both = BASS.replace("C4", "E4").replace("D4", "F4");
     soon("what the editor wrote", || [&song, &own].iter().all(|file| read(file).as_ref() == Some(&both)));
+}
+
+/// Somebody may write only in the song's folder. Their program can't write down what their file
+/// holds, so it ends, says how to start it, and leaves the file they had as it was. If that
+/// happens later, on a full disk, what they save is heard all the same, and nothing new comes into
+/// their file until it can be written down.
+#[test]
+fn who_can_write_no_notes_is_told_the_way() {
+    let folder = Folder::new("unnoted");
+    let [song, own, cache, away] = ["x.song", "x.lark.song", "cache", "away"].map(|name| folder.0.join(name));
+    let old = format!("{BASS}# old\n");
+    (std::fs::write(&song, BASS).unwrap(), std::fs::write(&own, &old).unwrap());
+    std::fs::write(&cache, "").unwrap();
+    let ada = House::open(&song, Some("ada")).unwrap();
+    let said = |lark: &Program, what: &str| lark.said.lock().unwrap().contains(what);
+    let way = format!("`PATINA_CACHE=/a/folder/you/may/write patina join {} --as lark`", song.display());
+    let mut lark = Program::start(&song, &["--as", "lark"]).0;
+    soon("the way", || said(&lark, &way));
+    assert!(!lark.child.wait().unwrap().success() && !lark.is_ready());
+    let names = || -> BTreeSet<String> {
+        let all = std::fs::read_dir(&folder.0).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap());
+        all.filter(|name| name.contains("lark")).collect()
+    };
+    assert_eq!((names(), read(&own)), (BTreeSet::from(["x.lark.song".to_string()]), Some(old)));
+
+    (std::fs::remove_file(&cache).unwrap(), std::fs::remove_file(&own).unwrap());
+    let lark = Program::start(&song, &["--as", "lark"]).0;
+    soon("lark", || lark.is_ready());
+    (std::fs::rename(&cache, &away).unwrap(), std::fs::write(&cache, "").unwrap());
+    let mine = format!("{BASS}# mine\n");
+    patiently(|| std::fs::write(&own, &mine)).unwrap();
+    soon("what lark saved", || ada.news(0).text == mine && read(&song).as_ref() == Some(&mine));
+    let new = Splice { at: "bpm 120\n".len(), old: String::new(), new: "# ada\n".to_string() };
+    ada.edit(ada.news(0).version, &[new]).unwrap().unwrap();
+    soon("word of it", || said(&lark, "nothing new comes into your file") && said(&lark, &way));
+    assert_eq!(read(&own), Some(mine.clone()));
+    (std::fs::remove_file(&cache).unwrap(), std::fs::rename(&away, &cache).unwrap());
+    let both = mine.replace("120\n", "120\n# ada\n");
+    soon("both", || [&song, &own].iter().all(|file| read(file).as_ref() == Some(&both)));
+    soon("better news", || said(&lark, "that is all right again"));
 }
 
 /// Everybody has left, and an editor that has had the song open all along saves its old
