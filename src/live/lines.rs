@@ -64,6 +64,8 @@ impl Song {
         let Some(from) = self.links.get_mut(&link).filter(|l| l.open) else { return Err(Refused::Unclear) };
         match first {
             "ready" => from.ready = true,
+            "keep" => from.keeps = Some(self.edits.len()),
+            "kept" => from.kept = true,
             "here" => {
                 let mut all = BTreeMap::new();
                 while let Some(word) = words.word() {
@@ -93,7 +95,7 @@ impl Song {
         Ok(())
     }
 
-    /// An edit, as somebody said it on this link. (0: it was written down)
+    /// An edit, as somebody said it on this link.
     pub(super) fn hear_edit(&mut self, line: &str, link: usize) -> Result<(), Refused> {
         if self.edits.is_empty() {
             return Err(Refused::NoSong);
@@ -120,6 +122,39 @@ impl Song {
         self.keep(edit, line.len())?;
         self.tell(line, link);
         Ok(())
+    }
+
+    /// An edit that was written down in the order in which it came. Nobody may have heard it yet, and
+    /// then a second line gives it its count.
+    pub(super) fn recall(&mut self, line: &str) -> Result<usize, Refused> {
+        let edit = self.read(line)?;
+        let own = self.makers.get(&edit.who).map_or(&[][..], Vec::as_slice);
+        let Some(i) = own.get(edit.n - 1).copied() else {
+            if edit.n > own.len() + 1 {
+                return Err(Refused::Missing);
+            }
+            self.keep(edit, line.len())?;
+            return Ok(self.edits.len() - 1);
+        };
+        if self.edits[i].count == LATER && edit.count < LATER {
+            self.order.retain(|there| *there != i);
+            self.highest = self.highest.max(edit.count);
+            let place = |edit: &Edit| (edit.count, edit.who.clone(), edit.n);
+            let at = self.order.partition_point(|there| place(&self.edits[*there]) < place(&edit));
+            self.order.insert(at, i);
+            self.edits[i].count = edit.count;
+        }
+        Ok(i)
+    }
+
+    /// Those who made these are gone and nobody has heard of them. They get their count now.
+    pub(super) fn count_all(&mut self) -> Vec<usize> {
+        let from = self.order.partition_point(|i| self.edits[*i].count < LATER);
+        for i in &self.order[from..] {
+            self.highest += 1;
+            self.edits[*i].count = self.highest;
+        }
+        self.order[from..].to_vec()
     }
 
     /// Whom I can reach without this link, and over how many.
@@ -204,7 +239,7 @@ impl Song {
         let count: u64 = next()?.parse().map_err(|_| Refused::Unclear)?;
         let (who, n) = next()?.rsplit_once('/').ok_or(Refused::Unclear)?;
         let n: usize = n.parse().map_err(|_| Refused::Unclear)?;
-        if !is_name(who) || n == 0 || count == LATER {
+        if !is_name(who) || n == 0 {
             return Err(Refused::Unclear);
         }
         let asks = !back && words.0.starts_with(" asks ");
@@ -265,7 +300,8 @@ impl Song {
         let n = n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).ok_or(Refused::Unclear)?;
         let own = self.makers.get(who).filter(|_| !who.is_empty());
         let i = *own.and_then(|own| own.get(n)).ok_or(Refused::Missing)?;
-        if self.edits[i].count < count { Ok(i) } else { Err(Refused::Untrue) }
+        // (what has no count yet comes last, in the order in which it was made)
+        if self.edits[i].count < count || count == LATER { Ok(i) } else { Err(Refused::Untrue) }
     }
 
     /// `otter.k3x9/12@0 "E4"`, its first word already read.

@@ -49,7 +49,6 @@ mod hands;
 mod journal;
 mod left;
 mod lines;
-mod noted;
 mod page;
 mod past;
 mod sheet;
@@ -58,16 +57,14 @@ pub mod wish;
 mod words;
 
 pub use lines::hash;
-pub use noted::note_of;
 
 use crate::hand::Splice;
-use noted::Noted;
 use page::{said, Chars, Edit, Fate, Old, Page, Piece, What, Why};
-use past::{Knew, Past};
-use std::collections::{BTreeMap, HashSet};
+use past::{Knew, Past, Text};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 pub(crate) use words::Kept;
 
 /// The longest song, in bytes. All of Patina's own are below 0.25 MB.
@@ -100,6 +97,8 @@ pub enum Refused {
     Untrue,
     NotThere,
     Nothing,
+    /// It goes on from a text that is older than all that are known.
+    Older,
     /// Somebody has changed it since, and this is where it was.
     Changed(String, Range<usize>),
 }
@@ -119,6 +118,7 @@ impl fmt::Display for Refused {
             Refused::Untrue => "it says something about the song that isn't so",
             Refused::NotThere => "the song says something else there",
             Refused::Nothing => "there is nothing to take back",
+            Refused::Older => "it goes on from a text that is too old, so nobody can tell what was changed",
             Refused::Changed(by, _) => return write!(f, "{} has changed it since", called(by)),
         };
         f.write_str(why)
@@ -172,17 +172,31 @@ pub struct Stays {
     pub at: Vec<Range<usize>>,
 }
 
-/// What the song's file is to somebody who finds it and hasn't written it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Adopted {
-    /// The song has said just this before.
-    Behind,
-    /// Somebody has written there since. `outside` finds what.
-    New,
-    /// The same, but nobody can tell from which text they made it.
-    Unclear,
-    /// It's another song.
-    Another,
+/// How somebody has saved a text.
+#[derive(Clone, Copy, Default)]
+struct Saved {
+    /// In nanoseconds since 1970, as the disk says.
+    when: u64,
+    /// In the old file that had made way for the new text with this number. None: in the file itself.
+    aside: Option<u64>,
+    /// They had read just what the song said after so many changes, and nothing in it is a slip.
+    knew: Option<usize>,
+    /// They may have been stopped while they wrote it, so a missing end is only meant once it's
+    /// saved again.
+    cut: bool,
+}
+
+/// What came of a text that somebody has saved.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Took {
+    /// What it was made from.
+    knew: Knew,
+    made: Option<usize>,
+    /// It's another song, and nobody goes on from what stood there before.
+    other: bool,
+    /// Not all of it was taken: the song has said this before, or it would take the whole song away.
+    /// Saved once more it's meant.
+    once: bool,
 }
 
 /// Somebody at the other end.
@@ -198,6 +212,9 @@ struct Link {
     /// told that I can reach.
     beyond: BTreeMap<String, u32>,
     told: BTreeMap<String, u32>,
+    /// It wants to hear once the song's file has all of this version. And it has told me that.
+    keeps: Option<usize>,
+    kept: bool,
 }
 
 pub struct Song {
@@ -217,24 +234,12 @@ pub struct Song {
     text: String,
     /// What the file says.
     file: String,
-    /// What it was last changed to from outside, and what I have written there
-    /// since.
+    /// All that stood in the file.
     past: Past,
-    /// What stood there before that. Two who have nothing but the file are one and the same
-    /// here, so each of these knew all that has been saved there since.
-    older: Past,
-    /// The same with what has been saved since in it. None of these ever stood there: who
-    /// saves something like it has read what was saved, and has taken out something else.
-    mixed: Past,
-    /// The same for the old file that was last written in, and the `hash` of what stood
-    /// there.
-    late: Option<(u64, Past)>,
-    /// What the file said when nobody could place it, or was last made of that.
-    unclear: Option<String>,
-    /// The last texts that stood in the file, for whoever comes after us (live/noted.rs).
-    noted: Vec<Noted>,
-    /// And the note that lay there when the song began with that file.
-    began_with: String,
+    /// How many new texts have come there (past.rs).
+    put: u64,
+    /// The `hash` of what was saved there last, if that is only meant once it's saved again.
+    once: Option<u64>,
     links: BTreeMap<usize, Link>,
     linked: usize,
     /// Own edits that `undo` has said others changed.
@@ -274,6 +279,11 @@ fn lines_beyond<'a>(text: &'a str, than: &str) -> Vec<(usize, &'a str)> {
     all
 }
 
+/// In nanoseconds since 1970.
+fn nanos(when: SystemTime) -> u64 {
+    when.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos() as u64)
+}
+
 /// The name without what makes it the only one.
 pub fn called(who: &str) -> &str {
     who.rsplit_once('.').map_or(who, |(name, _)| name)
@@ -310,12 +320,8 @@ impl Song {
             text: String::new(),
             file: String::new(),
             past: Past::default(),
-            older: Past::default(),
-            mixed: Past::default(),
-            late: None,
-            unclear: None,
-            noted: Vec::new(),
-            began_with: String::new(),
+            put: 0,
+            once: None,
             links: BTreeMap::new(),
             linked: 0,
             passed: Vec::new(),
@@ -522,44 +528,35 @@ impl Song {
 
     /// The file says this now, as the song did in this version.
     pub fn saved(&mut self, version: usize, text: String) {
-        self.past.add((version, Vec::new()), &text);
-        self.notes(Noted::new((version, Vec::new()), &text, None), false);
-        self.file = text;
+        self.has_come(version, Some(text), 0);
     }
 
-    /// The same, and it came there `when` the disk says.
-    pub fn came(&mut self, version: usize, text: String, when: SystemTime) {
-        self.saved(version, text);
-        self.past.came(when);
+    /// The same, and it was seen there at this moment (in nanoseconds since 1970).
+    fn has_come(&mut self, version: usize, text: Option<String>, seen: u64) {
+        self.past.add(Text::new((version, Vec::new()), seen, self.put), text.as_deref());
+        self.file = text.unwrap_or_default();
     }
 
     /// Both at once, and whoever writes there next has read it.
     pub fn save(&mut self) -> Option<&str> {
-        self.save_at(SystemTime::UNIX_EPOCH)
+        self.save_at(UNIX_EPOCH)
     }
 
     /// The same for one that has come there at this moment.
     pub fn save_at(&mut self, when: SystemTime) -> Option<&str> {
         let (version, text) = self.unsaved()?;
-        self.came(version, text, when);
+        self.put += 1;
+        self.has_come(version, Some(text), nanos(when));
         Some(&self.text)
-    }
-
-    /// The same for a new file. There may have been one before, and whoever has that open can
-    /// have read whatever the song has said lately.
-    pub fn save_anew(&mut self, when: SystemTime) {
-        self.past = self.can_be_read();
-        self.came(self.version(), self.text.clone(), when);
     }
 
     /// The file, as it was found on disk, and not half written. What an editor,
     /// a script or git has changed in it becomes an edit. It is compared with
-    /// the closest text that was in the file since it was last changed that
-    /// way, and with what it was changed to: an older copy doesn't take back
-    /// what others have done meanwhile, and saved again as it was it changes
-    /// nothing (None, though `unsaved` then has something to write). If it was set
-    /// aside, though, it is made `again`. Another song altogether replaces what is
-    /// there now.
+    /// the closest text that has stood in the file, and with what it was changed to:
+    /// an older copy doesn't take back what others have done meanwhile, and saved
+    /// again as it was it changes nothing (None, though `unsaved` then has something
+    /// to write). If it was set aside, though, it is made `again`. Another song
+    /// altogether replaces what is there now.
     pub fn outside(&mut self, file: &str) -> Result<Option<usize>, Refused> {
         self.outside_at(file, SystemTime::now())
     }
@@ -570,80 +567,90 @@ impl Song {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
         }
-        let made = self.found(file, Some(when))?;
+        let took = self.takes(file, Saved { when: nanos(when), ..Saved::default() })?;
         if file == self.text {
             self.saved(self.version(), file.to_string());
-        } else {
-            self.file = file.to_string();
         }
-        Ok(made)
+        Ok(took.made)
     }
 
-    /// The same for what somebody wrote where the file stood before it was given the
-    /// text it has now. This is the `hash` of what had been read there: they can't have
-    /// read a later one, only what has been written there since. But whoever writes in the
-    /// file next has, and doesn't know of this yet.
-    pub fn outside_before(&mut self, file: &str, stood: u64) -> Result<Option<usize>, Refused> {
-        if self.edits.is_empty() || file == self.file {
-            return Ok(None);
+    /// Somebody has saved this.
+    fn takes(&mut self, file: &str, how: Saved) -> Result<Took, Refused> {
+        if file.len() > LONGEST_SONG {
+            return Err(Refused::TooLong);
         }
-        let mut past = match self.late.take() {
-            Some((what, past)) if what == stood => past,
-            _ => match self.had_read(stood) {
-                Some(past) => self.with_what_came(past, file),
-                None => return Ok(None),
-            },
+        self.recall_texts();
+        let is_again = how.aside.is_none() && self.once == Some(hash(file.as_bytes()));
+        let is_meant = how.knew.or(is_again.then_some(self.version()));
+        let whole = self.with_its_end(file).filter(|_| how.cut && is_meant.is_none());
+        let (is, file, is_cut) = (file, whole.as_deref().unwrap_or(file), whole.is_some());
+        let now = || ((self.version(), Vec::new()), self.text.clone());
+        let read = if is_meant.is_some() && self.once.is_none() { None } else { self.read_for(file, how.when, how.aside)? };
+        let (((version, also), old), other) = match read {
+            // (what was only asked never stood in the song: it's meant now, as it is)
+            Some(((_, also), _)) if also.last().is_some_and(|last| self.edits[*last].asks) => (now(), true),
+            _ if is_meant.is_some() => (((is_meant.unwrap_or(0), Vec::new()), String::new()), false),
+            Some(read) => (read, false),
+            None => (now(), true),
         };
-        let mut made = Ok(None);
-        let (mut knew, text) = past.closest(file).unzip();
-        // (whoever had the file before us may have heard it already. But if it's an old text, and
-        // they have saved something since, they have taken that out)
-        let is_it = |(version, also): &Knew| self.page_in(*version, also).text(&self.edits) == file;
-        if !text.is_some_and(|text| text == file && knew.as_ref().is_some_and(is_it)) {
-            let now = std::mem::replace(&mut self.past, past.clone());
-            let before = (std::mem::take(&mut self.older), std::mem::take(&mut self.mixed), self.noted.clone());
-            made = self.found(file, None);
-            (self.older, self.mixed, self.noted) = before;
-            let read = std::mem::replace(&mut self.past, now);
-            if let (Ok(Some(_)), Some(new)) = (&made, read.last()) {
-                past.add(new.clone(), file);
-                knew = Some(new.clone());
-            }
-        }
-        // It may have stood in the song's file itself for an instant, and whoever read it
-        // then goes on from there. (What the file says now stays the last of them.)
-        if let Some(knew) = knew.filter(|_| made.is_ok()) {
-            let now = self.past.pop();
-            self.notes(Noted::new(knew.clone(), file, None), true);
-            self.past.add(knew, file);
-            now.into_iter().for_each(|(knew, text)| self.past.add(knew, &text));
-        }
-        self.late = Some((stood, past));
-        made
+        let is_new = |edit: &usize| !also.contains(edit) && self.edits[*edit].who != self.me;
+        self.missed = (version..self.version()).filter(is_new).collect();
+        let made = match also.last().copied().filter(|edit| self.is_aside(*edit)) {
+            Some(aside) if old == file => self.again(aside).unwrap_or(None),
+            _ => self.make_it_say(file, version, &also)?,
+        };
+        let once = is_cut || made.is_none() && is_meant.is_none() && file != self.text;
+        let took = Took { knew: (version, also), made, other, once };
+        self.takes_in(Some(is), hash(is.as_bytes()), &took, how.when, how.aside);
+        Ok(took)
     }
 
-    /// What has come in from the file since may have been written in the old one, by the
-    /// same one who has now written this there: if that explains more of it.
-    fn with_what_came(&self, mut past: Past, file: &str) -> Past {
-        let since = past.last().map_or(0, |(version, _)| *version);
-        for edit in (since..self.version()).filter(|edit| called(self.who(*edit)) == called(&self.me)) {
-            let Some((best, text)) = past.closest(file) else { break };
-            let (version, mut also) = best.clone();
-            if edit < version || also.contains(&edit) {
-                continue;
+    /// Does this lack just the end of the song, as if somebody had been stopped while they wrote it?
+    /// Then this is what it says with that end.
+    fn with_its_end(&self, file: &str) -> Option<String> {
+        let all = Splice { at: 0, old: self.text.clone(), new: file.to_string() };
+        let (at, new) = words::changes(&self.text, &[all])?.pop()?;
+        let end = &self.text[at.clone()];
+        let is_cut = at.end == self.text.len() && end.len() > new.len() && end.starts_with(&new);
+        is_cut.then(|| format!("{}{end}", file.strip_suffix(&new).unwrap_or(file)))
+    }
+
+    /// That came of a save, now or when it was written down. (Then what it says is worked out
+    /// later, if anybody needs it.)
+    fn takes_in(&mut self, file: Option<&str>, is: u64, took: &Took, when: u64, aside: Option<u64>) {
+        if let Some(made) = took.made {
+            if took.other {
+                self.past.clear();
             }
-            also.push(edit);
-            also.sort();
-            let more = self.page_in(version, &also).text(&self.edits);
-            // (of two that are as close it takes the last)
-            let mut both = Past::default();
-            both.add((version, also.clone()), &more);
-            both.add(best.clone(), &text);
-            if both.closest(file).is_some_and(|(knew, _)| knew != best) {
-                past.add((version, also), &more);
-            }
+            let (version, mut also) = took.knew.clone();
+            also.push(made);
+            // (what was only asked isn't in the song, so nobody is taken to have read it)
+            let counts = Some(made).filter(|made| !self.edits[*made].asks);
+            let put = aside.map_or(self.put, |aside| aside.saturating_sub(1));
+            self.past.add(Text { made: counts, aside, ..Text::new((version, also), when, put) }, file);
         }
-        past
+        // (where the file lay aside the same text may lie twice, so it's no second save)
+        if aside.is_none() {
+            self.once = took.once.then_some(is);
+            self.file = file.unwrap_or_default().to_string();
+        }
+    }
+
+    /// The texts that stood in the file, where only the journal has told of them so far.
+    fn recall_texts(&mut self) {
+        let mut all = self.past.unsaid();
+        all.sort_by_key(|(_, (version, _))| *version);
+        let mut base = (0, Page::default());
+        for (i, (version, also)) in all {
+            while let Some(edit) = self.order.get(base.0).filter(|edit| **edit < version) {
+                base.1.apply(*edit, &self.edits);
+                base.0 += 1;
+            }
+            let is_all = also.is_empty() && self.order[base.0..].iter().all(|edit| *edit >= version);
+            let knew = |edit| edit < version || also.contains(&edit);
+            let page = if is_all { None } else { Some(self.page_from(&base, knew, |_| true)) };
+            self.past.says(i, &page.as_ref().unwrap_or(&base.1).text(&self.edits));
+        }
     }
 
     /// The text it began with.
@@ -651,41 +658,15 @@ impl Song {
         self.edits.first().map_or("", |edit| edit.brings.as_str())
     }
 
-    /// Does the song remember the text with this `hash`? Without it nobody can tell
-    /// what somebody has changed who had read that one.
-    pub fn remembers(&self, stood: u64) -> bool {
-        self.known().contains(&stood)
-    }
-
-    /// Does the file have all that this text brought where the one `before` had something else?
-    /// (Both by their hashes. The note has to tell of them)
-    fn has_what_came(&self, before: Option<u64>, there: u64, file: &str) -> bool {
-        let before = before.map_or(Some(String::new()), |before| self.text_noted(before));
-        let both = before.zip(self.text_noted(there));
-        both.is_some_and(|(before, there)| words::has_what_came(&before, &there, file))
-    }
-
-    /// The hashes of all texts from which it can tell that.
-    fn known(&self) -> HashSet<u64> {
-        self.past.hashes().chain(self.all_noted()).chain(self.recalled().hashes()).collect()
-    }
-
-    /// What somebody can have read in the file while the text with this `hash` stood there last.
-    /// (What was saved there later isn't in that. Only the note has them in the order in which
-    /// they came: of `past` each text knows of every save, for whoever writes there now does)
-    fn had_read(&self, stood: u64) -> Option<Past> {
-        let known = || self.past.up_to(stood).map(|past| self.older.and(&past));
-        self.noted_up_to(stood).or_else(known).or_else(|| self.recalled().up_to(stood))
-    }
-
     /// Does the file leave nothing of the song, or next to nothing? An editor that has
     /// tripped writes that as well as somebody who means it. Whoever saves the same
     /// once more, or nearly the same, means it.
-    pub fn takes_all(&self, file: &str) -> bool {
+    pub fn takes_all(&mut self, file: &str) -> bool {
         let is_blank = |text: &str| text.trim().is_empty();
         if is_blank(&self.text) {
             return false;
         }
+        self.recall_texts();
         if let Some((_, text)) = self.past.closest(file) {
             return is_blank(file) && !is_blank(&text);
         }
@@ -695,72 +676,24 @@ impl Song {
     }
 
     /// Set aside what somebody has written in the file, for everyone to see, and the song
-    /// stays. Found there once more, it counts (`outside`). `late`: it was written where
-    /// the file stood before, as in `outside_before`.
-    pub fn ask(&mut self, file: &str, late: bool) -> Result<Option<usize>, Refused> {
+    /// stays. Found there once more, it counts (`outside`).
+    pub fn ask(&mut self, file: &str) -> Result<Option<usize>, Refused> {
+        self.asks(file, Saved { when: nanos(SystemTime::now()), ..Saved::default() }).map(|took| took.made)
+    }
+
+    /// The same, however it was saved.
+    fn asks(&mut self, file: &str, how: Saved) -> Result<Took, Refused> {
         if file.len() > LONGEST_SONG {
             return Err(Refused::TooLong);
-        }
-        // (whoever had the file before us may have asked already)
-        if late && self.edits.iter().any(|edit| edit.asks && edit.brings == file) {
-            return Ok(None);
         }
         let all = self.page.1.standing(0..self.text.len()).into_iter().map(|(_, chars)| chars).collect();
         let what = What::Pieces(vec![Piece { old: Old::These(all), new: 0..file.len() }]);
-        let version = self.version();
-        let made = self.put_in(what, file.to_string(), true)?;
+        let knew = (self.version(), Vec::new());
+        let made = Some(self.put_in(what, file.to_string(), true)?);
         self.missed.clear();
-        if !late {
-            // (whoever goes on from what stood there before hasn't read this)
-            self.older = self.older.and(&std::mem::take(&mut self.past));
-            self.file = file.to_string();
-        }
-        // (what the file says now stays the last that somebody can have read)
-        let now = self.past.pop();
-        self.past.add((version, vec![made]), file);
-        now.into_iter().for_each(|(knew, text)| self.past.add(knew, &text));
-        Ok(Some(made))
-    }
-
-    /// The lines of the song that this text hasn't got, each with who wrote there last. (What
-    /// it began with is nobody's.)
-    pub fn lacks(&self, file: &str) -> Vec<(String, String)> {
-        let who = |(at, line): (usize, &str)| {
-            let last = self.page.1.standing(at..at + line.len()).iter().map(|(_, c)| c.by).max();
-            (self.whose(last.unwrap_or(0)).to_string(), line.to_string())
-        };
-        lines_beyond(&self.text, file).into_iter().map(who).collect()
-    }
-
-    fn found(&mut self, file: &str, when: Option<SystemTime>) -> Result<Option<usize>, Refused> {
-        if file.len() > LONGEST_SONG {
-            return Err(Refused::TooLong);
-        }
-        let now = || ((self.version(), Vec::new()), self.text.clone());
-        // (what was only asked never stood in the song: it's meant now, as it is)
-        let stood = |((_, also), _): &(Knew, String)| !also.last().is_some_and(|last| self.edits[*last].asks);
-        let read = self.read_for(file, when).filter(stood);
-        let is_known = read.is_some();
-        let ((version, mut also), old) = read.unwrap_or_else(now);
-        let is_new = |edit: &usize| !also.contains(edit) && self.edits[*edit].who != self.me;
-        self.missed = (version..self.version()).filter(is_new).collect();
-        let made = match also.last().copied().filter(|edit| self.is_aside(*edit)) {
-            Some(aside) if old == file => self.again(aside).unwrap_or(None),
-            _ => self.make_it_say(file, version, &also)?,
-        };
-        if let Some(made) = made {
-            also.push(made);
-            let knew = (version, also);
-            // (another song, and nobody goes on from what stood there before)
-            (self.older, self.mixed) = if is_known { self.older_with(made, &knew) } else { Default::default() };
-            self.past = Past::default();
-            if !is_known {
-                self.noted.clear();
-            }
-            self.notes(Noted::new(knew.clone(), file, Some(made)), false);
-            self.past.add(knew, file);
-        }
-        Ok(made)
+        let took = Took { knew, made, other: false, once: true };
+        self.takes_in(Some(file), hash(file.as_bytes()), &took, how.when, how.aside);
+        Ok(took)
     }
 
     /// All that this text changes in the page I had with these edits. If that changes
@@ -832,39 +765,50 @@ impl Song {
 
     /// The text from which somebody has made this: the closest that has stood in the file.
     /// Only if one that never did is closer, they had read the last save.
-    fn read_for(&self, file: &str, when: Option<SystemTime>) -> Option<(Knew, String)> {
-        let all = self.older.and(&self.past);
-        let best = all.closest_at(file, when)?;
-        let (Some((knew, text)), Some((nearest, there))) = (self.mixed.closest(file), all.closest(file)) else {
-            return Some(best);
-        };
-        // (of two that are as close it takes the last)
-        let mut both = Past::default();
-        both.add(knew.clone(), &text);
-        both.add(nearest, &there);
-        both.closest(file).filter(|(closest, _)| *closest == knew).or(Some(best))
+    fn read_for(&self, file: &str, when: u64, aside: Option<u64>) -> Result<Option<(Knew, String)>, Refused> {
+        // (of what stood there before an old file made way nothing is known)
+        if aside.is_some() && self.past.before(aside) == 0 {
+            return Err(Refused::Older);
+        }
+        let Some((at, text)) = self.past.closest_at(file, Some(when), aside) else { return Ok(None) };
+        if self.past.may_be_older(at, text == file) {
+            return Err(Refused::Older);
+        }
+        let mixed = self.mixed(aside);
+        if let Some((i, text)) = mixed.closest(file) {
+            let there = self.past.closest_at(file, None, aside).map_or(String::new(), |(_, there)| there);
+            // (of two that are as close it takes the last)
+            let mut both = Past::default();
+            both.add(Text::new((0, Vec::new()), 0, 0), Some(&text));
+            both.add(Text::new((0, Vec::new()), 0, 1), Some(&there));
+            if text != there && both.closest(file).is_some_and(|(i, _)| i == 0) {
+                return Ok(Some((mixed.knew(i, None), text)));
+            }
+        }
+        Ok(Some((self.past.knew(at, aside), text)))
     }
 
-    /// What is `older` once this edit was made in the file, and what is `mixed`: whoever
-    /// saves something like that knew what the file says now, and what is in it besides.
-    fn older_with(&self, made: usize, now: &Knew) -> (Past, Past) {
-        let (mut older, mut mixed) = (Past::default(), Past::default());
-        let all: Vec<_> = self.older.and(&self.past).all().collect();
-        for ((version, mut also), text, came) in all.into_iter().rev().take(LATELY).rev() {
+    /// What stood there before the last save, each with what has been saved since in it. None of
+    /// these ever stood there: who saves something like it has read what was saved, and has taken
+    /// out something else.
+    fn mixed(&self, aside: Option<u64>) -> Past {
+        let mut mixed = Past::default();
+        let Some((last, before)) = self.past.last_saved(aside, LATELY) else { return mixed };
+        let now = self.past.knew(last, aside);
+        for i in before {
+            let (version, also) = self.past.knew(i, aside);
             // (what was only asked never stood in the song)
             if !self.lately().contains(&version) || also.iter().any(|edit| self.edits[*edit].asks) {
                 continue;
             }
-            also.push(made);
             let most = version.max(now.0);
             let mut both: Vec<usize> = also.iter().chain(&now.1).copied().filter(|edit| *edit >= most).collect();
             both.sort();
             both.dedup();
-            mixed.add((most, both), &self.page_in(version, &also).text(&self.edits));
-            older.add((version, also), &text);
-            came.into_iter().for_each(|when| older.came(when));
+            let text = self.page_in(version, &also).text(&self.edits);
+            mixed.add(Text::new((most, both), 0, i as u64), Some(&text));
         }
-        (older, mixed)
+        mixed
     }
 
     /// The versions that are quick to go back to.
@@ -873,97 +817,12 @@ impl Song {
         known.max(self.version().saturating_sub(LATELY)).max(1)..=self.version()
     }
 
-    /// Has the song said this lately, to me or to somebody who hadn't heard of my
-    /// last edits by then?
-    pub fn has_said(&self, text: &str) -> bool {
-        self.lately().rev().any(|version| {
-            let own = (*self.lately().start()..version).rev().filter(|i| self.edits[*i].who == self.me);
-            let unheard: Vec<usize> = own.take(4).collect();
-            (0..=unheard.len()).any(|n| {
-                let first = if n == 0 { version } else { unheard[n - 1] };
-                let others: Vec<usize> = (first..version).filter(|i| !unheard[..n].contains(i)).collect();
-                self.page_in(first, &others).text(&self.edits) == text
-            })
-        })
-    }
-
-    /// Whoever has the file open may have any of these.
-    fn recalled(&self) -> Past {
-        let mut past = Past::default();
+    /// Whoever has the file may have read any of these there, and nobody knows when.
+    fn may_have_come(&mut self) {
         for version in self.lately() {
             let text = self.page_in(version, &[]).text(&self.edits);
-            past.add((version, Vec::new()), &text);
+            self.past.add(Text::new((version, Vec::new()), u64::MAX, self.put), Some(&text));
         }
-        past
-    }
-
-    /// The same, and what the note says that stood there.
-    fn can_be_read(&self) -> Past {
-        self.noted_before(self.noted.len()).and(&self.recalled())
-    }
-
-    /// The file says this, as the song did a while ago. (`unsaved` has something to
-    /// write then.)
-    pub fn is_behind(&mut self, file: &str) {
-        self.past = self.can_be_read();
-        // (whoever writes there next has read this last, and nothing later)
-        if let Some((knew, _)) = self.past.closest(file).filter(|(_, text)| text == file) {
-            self.notes(Noted::new(knew.clone(), file, None), false);
-            self.past.add(knew, file);
-        }
-        self.file = file.to_string();
-    }
-
-    /// The song's file, found by somebody who hasn't written it, and the song hasn't said this
-    /// lately. It may be from last week. The text with the hash `stood` was the last that is
-    /// known to have stood there (0: there is none). Take over that file. Unless something new
-    /// is in it, `unsaved` has the song to write there. If nobody knows what had been read there,
-    /// but it has all that others have written, it's the song from here on.
-    pub fn adopt(&mut self, file: &str, stood: u64) -> Adopted {
-        let read = self.had_read(stood);
-        let is_known = read.is_some();
-        self.past = read.unwrap_or_else(|| self.can_be_read());
-        self.file = String::new();
-        match self.past.closest(file) {
-            None => Adopted::Another,
-            Some((knew, text)) if text == file => {
-                // (whoever has the file open goes on from there)
-                self.past = self.can_be_read();
-                self.past.add(knew.clone(), file);
-                self.notes(Noted::new(knew, file, None), false);
-                self.file = file.to_string();
-                Adopted::Behind
-            }
-            Some(_) if is_known => Adopted::New,
-            Some(_) if self.lacks(file).iter().all(|(who, _)| [called(&self.me), ""].contains(&called(who))) => {
-                self.past = Past::default();
-                self.past.add((self.version(), Vec::new()), &self.text);
-                Adopted::New
-            }
-            Some(_) => {
-                self.is_unclear(file);
-                Adopted::Unclear
-            }
-        }
-    }
-
-    /// Is this made of a file that nobody could place? Somebody may still have that open, and
-    /// what it lacks would go out of the song.
-    pub fn is_from_unclear(&self, file: &str) -> bool {
-        let Some(unclear) = self.unclear.as_ref().filter(|_| !file.trim().is_empty()) else { return false };
-        let mut both = Past::default();
-        if let Some((knew, text)) = self.older.and(&self.past).closest(file) {
-            both.add(knew, &text);
-        }
-        // (of two that are as close it takes the last)
-        both.add((0, Vec::new()), unclear);
-        both.closest(file).is_some_and(|((version, _), _)| version == 0)
-    }
-
-    /// The file says this and nobody can place it. `unsaved` has the song to write there.
-    pub fn is_unclear(&mut self, file: &str) {
-        self.unclear = Some(file.to_string());
-        self.file = file.to_string();
     }
 
     /// Every edit that was set aside, in everyone's order.
@@ -1223,6 +1082,25 @@ impl Song {
     /// I'm closing the song. The last line for everybody.
     pub fn goodbye(&mut self) {
         self.links.values_mut().for_each(|link| link.lines.push("bye".to_string()));
+    }
+
+    /// Ask the one at the other end to say when the song's file has all that I have told so far.
+    fn keep(&mut self, link: usize) {
+        if let Some(link) = self.links.get_mut(&link) {
+            (link.kept, link.lines) = (false, [std::mem::take(&mut link.lines), vec!["keep".to_string()]].concat());
+        }
+    }
+
+    fn is_kept(&self, link: usize) -> bool {
+        self.links.get(&link).is_some_and(|link| link.kept)
+    }
+
+    /// The song's file has everything up to this version, and so has the journal.
+    fn keeps(&mut self, version: usize) {
+        for link in self.links.values_mut().filter(|link| link.keeps.is_some_and(|wants| wants <= version)) {
+            link.keeps = None;
+            link.lines.push("kept".to_string());
+        }
     }
 
     /// What they should hear next.

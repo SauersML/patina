@@ -5,18 +5,17 @@
 // texts as long as the longest song Patina has, and for many more of others.
 // To compare them all with a file is then a matter of counting.
 
-use super::lines::hash;
 use super::{wish, words};
 use crate::song::strip_comment;
-use std::collections::{BTreeMap, HashMap};
-use std::time::{Duration, SystemTime};
+use std::collections::HashMap;
 
 /// About so many bytes, and then the older half goes.
 const MOST: usize = 1 << 24;
 
 /// Whoever saves so soon after a text has come into the file hasn't read it yet. (A program
-/// may have. Then a line that it changed stands there twice, and everybody sees that.)
-const UNREAD: Duration = Duration::from_secs(2);
+/// may have. Then a line that it changed stands there twice, and everybody sees that.) In
+/// nanoseconds.
+const UNREAD: u64 = 2_000_000_000;
 
 /// The edits a text knew: the first so many, and these.
 pub(super) type Knew = (usize, Vec<usize>);
@@ -44,21 +43,66 @@ pub(super) fn heard_in_both(old: &str, new: &str) -> (usize, usize, usize) {
     (same, long(old), long(new))
 }
 
+/// A text that stood in the file.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Text {
+    pub knew: Knew,
+    /// When it was seen there, in nanoseconds since 1970 as the disk counts them. If somebody
+    /// has saved it, when that was written.
+    pub when: u64,
+    /// How many new texts had come there by then. It made way for the next one.
+    pub put: u64,
+    /// Somebody has saved it, and this came of it.
+    pub made: Option<usize>,
+    /// They have saved it in the old file that had made way for this one.
+    pub aside: Option<u64>,
+    /// Its lines, by their numbers. None: nobody has asked for them yet.
+    lines: Option<Vec<u32>>,
+}
+
+impl Text {
+    pub fn new(knew: Knew, when: u64, put: u64) -> Self {
+        Self { knew, when, put, ..Self::default() }
+    }
+
+    /// Was this written by somebody who had nothing but the same file? (Then they are one and the
+    /// same here: each has read what was saved there before.)
+    fn is_by_them(&self, aside: Option<u64>) -> bool {
+        self.made.is_some() && (self.aside.is_none() || self.aside == aside)
+    }
+}
+
+/// All that stood in the file, in this order: whoever had an old file open can have read what is
+/// before the new one that took its place.
 #[derive(Clone, Default)]
 pub(super) struct Past {
     lines: Vec<String>,
     numbers: HashMap<String, u32>,
-    texts: Vec<(Knew, Vec<u32>)>,
+    texts: Vec<Text>,
     bytes: usize,
-    /// When they came into the file, as the disk says. Of one that isn't here nobody knows
-    /// whether it ever stood there.
-    came: BTreeMap<Knew, SystemTime>,
+    /// There were more before these.
+    cut: bool,
 }
 
 impl Past {
-    pub fn add(&mut self, knew: Knew, text: &str) {
+    /// One more. What it `says` can be told later (`says`).
+    pub fn add(&mut self, text: Text, says: Option<&str>) {
+        let lines = says.map(|says| self.numbered(says));
+        let at = self.texts.partition_point(|there| there.put <= text.put);
+        // (the same once more, and nobody has saved it: whoever reads it has read all that is in it)
+        let same = at.checked_sub(1).filter(|_| text.made.is_none() && lines.is_some());
+        if let Some(last) = same.map(|at| &mut self.texts[at]).filter(|last| last.lines == lines) {
+            last.knew = text.knew;
+            return;
+        }
+        self.bytes += lines.as_ref().map_or(0, |lines| 4 * lines.len());
+        self.texts.insert(at, Text { lines, ..text });
+        self.lighten();
+    }
+
+    fn numbered(&mut self, says: &str) -> Vec<u32> {
         let mut all = Vec::new();
-        for line in text.split_inclusive('\n') {
+        for line in says.split_inclusive('\n') {
             let known = self.numbers.get(line).copied();
             all.push(known.unwrap_or(self.lines.len() as u32));
             if known.is_none() {
@@ -67,83 +111,95 @@ impl Past {
                 self.bytes += 2 * line.len();
             }
         }
-        if self.texts.last().is_some_and(|(_, last)| *last == all) {
-            self.texts.pop();
-        } else {
-            self.bytes += 4 * all.len();
-        }
-        self.texts.push((knew, all));
+        all
+    }
+
+    /// If they are too many the older half goes.
+    fn lighten(&mut self) {
         if self.bytes > MOST && self.texts.len() > 1 {
             let old = std::mem::take(self);
-            for (knew, text) in &old.texts[old.texts.len().div_ceil(2)..] {
-                self.add(knew.clone(), &old.text(text));
-                old.came.get(knew).into_iter().for_each(|when| self.came(*when));
+            self.cut = true;
+            for text in &old.texts[old.texts.len().div_ceil(2)..] {
+                let says = text.lines.as_ref().map(|lines| old.text(lines));
+                self.add(text.clone(), says.as_deref());
             }
         }
     }
 
-    /// What was added last came into the file at this moment.
-    pub fn came(&mut self, when: SystemTime) {
-        let last = self.last().cloned();
-        self.came.extend(last.map(|knew| (knew, when)));
+    /// Those that nobody has asked for yet, and what they knew.
+    pub fn unsaid(&self) -> Vec<(usize, Knew)> {
+        let all = self.texts.iter().enumerate().filter(|(_, text)| text.lines.is_none());
+        all.map(|(i, text)| (i, text.knew.clone())).collect()
     }
 
-    /// All of them, the oldest first, and when they came.
-    pub fn all(&self) -> impl Iterator<Item = (Knew, String, Option<SystemTime>)> + '_ {
-        self.texts.iter().map(|(knew, text)| (knew.clone(), self.text(text), self.came.get(knew).copied()))
+    /// This one says that.
+    pub fn says(&mut self, i: usize, says: &str) {
+        let lines = self.numbered(says);
+        self.bytes += 4 * lines.len();
+        self.texts[i].lines = Some(lines);
     }
 
-    /// These, and then those.
-    pub fn and(&self, later: &Past) -> Past {
-        let mut all = self.clone();
-        for (knew, text, came) in later.all() {
-            all.add(knew, &text);
-            came.into_iter().for_each(|when| all.came(when));
-        }
-        all
+    /// Another song begins.
+    pub fn clear(&mut self) {
+        *self = Self::default();
     }
 
-    pub fn last(&self) -> Option<&Knew> {
-        self.texts.last().map(|(knew, _)| knew)
+    /// There were others before the first of these, and nobody knows them any more.
+    pub fn is_cut(&mut self) {
+        self.cut = true;
     }
 
-    /// Take out what was added last.
-    pub fn pop(&mut self) -> Option<(Knew, String)> {
-        let (knew, text) = self.texts.pop()?;
-        self.bytes -= 4 * text.len();
-        Some((knew, self.text(&text)))
+    pub fn last(&self) -> Option<&Text> {
+        self.texts.last()
     }
 
-    pub fn hashes(&self) -> impl Iterator<Item = u64> + '_ {
-        self.texts.iter().map(|(_, text)| hash(self.text(text).as_bytes()))
+    /// Of these the first so many can have been read by whoever saves in the old file that had made
+    /// way for this one. None: in the file itself.
+    pub fn before(&self, aside: Option<u64>) -> usize {
+        aside.map_or(self.texts.len(), |aside| self.texts.partition_point(|text| text.put < aside))
     }
 
-    /// The same without all that was added after the text with this hash. None: there is
-    /// no such text.
-    pub fn up_to(&self, stood: u64) -> Option<Past> {
-        let is_it = |(_, text): &(Knew, Vec<u32>)| hash(self.text(text).as_bytes()) == stood;
-        let at = self.texts.iter().rposition(is_it)?;
-        let mut past = self.clone();
-        let later = past.texts.split_off(at + 1);
-        past.bytes -= later.iter().map(|(_, text)| 4 * text.len()).sum::<usize>();
-        Some(past)
+    /// What somebody knew who has read this one, and has saved there since.
+    pub fn knew(&self, i: usize, aside: Option<u64>) -> Knew {
+        let (version, mut also) = self.texts[i].knew.clone();
+        let later = self.texts[i + 1..self.before(aside)].iter().filter(|text| text.is_by_them(aside));
+        also.extend(later.filter_map(|text| text.made).filter(|made| *made >= version));
+        also.sort();
+        also.dedup();
+        (version, also)
+    }
+
+    /// The last one that somebody has saved there, and those just before it, the oldest first.
+    pub fn last_saved(&self, aside: Option<u64>, most: usize) -> Option<(usize, std::ops::Range<usize>)> {
+        let last = self.texts[..self.before(aside)].iter().rposition(|text| text.is_by_them(aside))?;
+        Some((last, last.saturating_sub(most)..last))
     }
 
     fn text(&self, lines: &[u32]) -> String {
         lines.iter().map(|n| self.lines[*n as usize].as_str()).collect()
     }
 
+    /// Whose lines are the same as those of `file`, if one is.
+    pub fn same(&self, file: &str) -> Option<usize> {
+        let lines: Option<Vec<u32>> =
+            file.split_inclusive('\n').map(|line| self.numbers.get(line).copied()).collect();
+        self.texts.iter().rposition(|text| lines.is_some() && text.lines == lines)
+    }
+
     /// The text with the fewest changes from there to `file`, and of those the
     /// last: whoever writes in the file has usually just read it. So a change is a
     /// word, however many letters of it are others. From E4 to C4 it's no shorter
     /// way than from A3. None: the file has another song than any of them.
-    pub fn closest(&self, file: &str) -> Option<(Knew, String)> {
-        self.closest_at(file, None)
+    pub fn closest(&self, file: &str) -> Option<(usize, String)> {
+        self.closest_at(file, None, None)
     }
 
-    /// The same for a file that was saved at this moment: whoever wrote it may have gone on
-    /// from a later one that had come there before. With None they can't have.
-    pub fn closest_at(&self, file: &str, when: Option<SystemTime>) -> Option<(Knew, String)> {
+    /// The same for a file that was saved at this moment, in the old one that had made way for
+    /// this one or in the file itself: nobody has read what came later, or had only just come.
+    /// (Without a moment nobody knows, and all are alike.)
+    pub fn closest_at(&self, file: &str, when: Option<u64>, aside: Option<u64>) -> Option<(usize, String)> {
+        let texts = &self.texts[..self.before(aside)];
+        let lines = |i: usize| texts[i].lines.as_deref().unwrap_or_default();
         let mut has = vec![0u32; self.lines.len()];
         for n in file.split_inclusive('\n').filter_map(|line| self.numbers.get(line)) {
             has[*n as usize] += 1;
@@ -154,7 +210,7 @@ impl Past {
         let (mut far, mut apart) = (Vec::new(), Vec::new());
         // And how many of them say a wish
         let mut wished = Vec::new();
-        for (_, text) in &self.texts {
+        for text in (0..texts.len()).map(lines) {
             let (mut long, mut same, mut alike, mut wishes) = (0, 0, 0, 0);
             for n in text.iter().map(|n| *n as usize) {
                 long += self.lines[n].len();
@@ -174,7 +230,7 @@ impl Past {
         let least = *far.iter().min()?;
         // With hardly a line in common, the closest would only be the shortest
         let last = far.iter().rposition(|far| *far == least)?;
-        let text = self.text(&self.texts[last].1);
+        let text = self.text(lines(last));
         let both = text.len() + file.len();
         let size: usize = words::differences(&text, file).iter().map(words::size).sum();
         if apart[last] * 4 > both * 3 && size * 2 > both {
@@ -184,7 +240,7 @@ impl Past {
             }
         }
         let differs = |text: &str| words::apart(text, file);
-        let with_text = |i: usize| (i, self.text(&self.texts[i].1));
+        let with_text = |i: usize| (i, self.text(lines(i)));
         // Words decide where whole lines don't. But nobody has read what had only just come: they
         // went on from an older one, even if this one has more of their words. (If all of them
         // are as new it was the oldest, and nothing goes that nobody saw.) Unless all that came
@@ -192,43 +248,52 @@ impl Past {
         let has_read = |i: usize| i > 0 && words::has_what_came(&with_text(i - 1).1, &with_text(i).1, file);
         let near = (0..far.len()).rev().filter(|i| far[*i] == least);
         let (at, text) = near.clone().map(with_text).min_by_key(|(i, text)| {
-            let is_new = self.can_have_read(*i, when) == Some(false) && !has_read(*i);
+            let is_new = self.can_have_read(*i, when, aside) == Some(false) && !has_read(*i);
             (is_new, differs(text), if is_new { *i } else { 0 })
         })?;
         // Two lines came, and the first of them was taken out: without both it's as many lines
         // away. But who has the second one had read both, however long each of them is
-        let many = |i: usize, n: &u32| self.texts[i].1.iter().filter(|m| *m == n).count();
+        let many = |i: usize, n: &u32| lines(i).iter().filter(|m| *m == n).count();
         let mut more = has.clone();
-        self.texts[at].1.iter().for_each(|n| more[*n as usize] = more[*n as usize].saturating_sub(1));
+        lines(at).iter().for_each(|n| more[*n as usize] = more[*n as usize].saturating_sub(1));
         let is_one = |i: usize, n: &u32| more[*n as usize] > 0 && many(i, n) > many(at, n);
-        let brings = |i: &usize| *i > at && self.texts[*i].1.iter().any(|n| is_one(*i, n));
+        let brings = |i: &usize| *i > at && lines(*i).iter().any(|n| is_one(*i, n));
         let (at, text) = near.clone().filter(brings).find(|i| has_read(*i)).map_or((at, text), with_text);
         // A line that came later and has been changed since is one more in the file and one
         // less, so whole lines speak for the text before it. But who has changed it has read it.
         // (Two that were put there at the same moment look just like that, and both have to
         // stay. So if nobody knows, it hasn't been read)
-        let is_later = |i: &usize| far[*i] > least && self.texts[*i].0 > self.texts[at].0;
-        let is_read = |i: &usize| self.can_have_read(*i, when) == Some(true);
+        let is_later = |i: &usize| far[*i] > least && *i > at;
+        let is_read = |i: &usize| self.can_have_read(*i, when, aside) == Some(true);
         let later = (0..far.len()).rev().filter(is_later).filter(is_read).map(with_text);
         let later = later.filter(|(_, there)| words::went_on(&text, there, file)).min_by_key(|(i, _)| far[*i]);
-        let (at, text) = later.unwrap_or((at, text));
-        let near = (self.texts[at].0.clone(), text);
+        let near = later.unwrap_or((at, text));
         // Who does a wish takes its line out, and then the file looks like a copy from
         // before it was said. It is none if it has done what it lacks, and is as close. (A wish
         // that has only just come was done by nobody)
         let nearest = differs(&near.1);
         let is_wish = |i: &usize| wished[*i] > 0 && far[*i] - wished[*i] <= least;
-        let is_known = |i: &usize| self.can_have_read(*i, when) != Some(false);
+        let is_known = |i: &usize| self.can_have_read(*i, when, aside) != Some(false);
         let mut done = (0..far.len()).rev().filter(is_wish).filter(is_known).map(with_text);
         let is_done = |text: &str| wish::done(text, file).is_some_and(|rest| differs(&rest) <= nearest);
-        Some(done.find(|(_, text)| is_done(text)).map_or(near, |(i, text)| (self.texts[i].0.clone(), text)))
+        Some(done.find(|(_, text)| is_done(text)).unwrap_or(near))
     }
 
-    /// Can whoever saved the file at this moment have read that one there? None: nobody knows
-    /// when it came, or whether it did.
-    fn can_have_read(&self, i: usize, when: Option<SystemTime>) -> Option<bool> {
-        let came = self.came.get(&self.texts[i].0)?;
-        when.map(|when| when >= *came + UNREAD)
+    /// Is this the first of all that are known, and does the file say something else? Then it may
+    /// go on from one of those that are gone.
+    pub fn may_be_older(&self, i: usize, is_same: bool) -> bool {
+        self.cut && i == 0 && !is_same
+    }
+
+    /// Can whoever saved the file at this moment have read that one there?
+    fn can_have_read(&self, i: usize, when: Option<u64>, aside: Option<u64>) -> Option<bool> {
+        let text = &self.texts[i];
+        let has_waited = |when| match text.made {
+            // (it was saved over, or somebody else has saved it elsewhere)
+            Some(_) => text.is_by_them(aside) || when > text.when,
+            None => when >= text.when.saturating_add(UNREAD),
+        };
+        when.map(has_waited)
     }
 }
 
@@ -236,26 +301,32 @@ impl Past {
 mod tests {
     use super::*;
 
+    /// These stood there one after the other, and came at these moments.
+    fn past(texts: &[(&str, u64)]) -> Past {
+        let mut past = Past::default();
+        for (n, (text, when)) in texts.iter().enumerate() {
+            past.add(Text::new((n + 1, Vec::new()), *when, n as u64), Some(text));
+        }
+        past
+    }
+
+    const NOW: u64 = 1_766_031_532_000_000_000;
+
     /// A line comes into the file, and then one more is saved that is nearly the same, without
     /// the first. After a while that is the first one, changed. At the same moment it's another.
     #[test]
     fn who_saves_at_the_moment_a_line_comes_has_not_read_it() {
         let old = "bpm 120\ntrack bass\nC4:1 D4\n";
         let [there, file] = ["C5", "D5"].map(|last| format!("{old}G4:1 A4 B4 {last}\n"));
-        let mut past = Past::default();
-        past.add((1, Vec::new()), old);
-        past.add((2, Vec::new()), &there);
-        let when = SystemTime::now();
-        let from = |past: &Past, when| past.closest_at(&file, when).unwrap().1;
-        // nobody knows whether it ever stood there
-        assert_eq!(from(&past, Some(when + UNREAD * 2)), old);
-        past.came(when);
-        assert_eq!(from(&past, Some(when + UNREAD / 2)), old);
+        let from = |came, when, aside| past(&[(old, 0), (&there, came)]).closest_at(&file, when, aside).unwrap().1;
+        // nobody knows when it came
+        assert_eq!(from(u64::MAX, Some(NOW + UNREAD * 2), None), old);
+        assert_eq!(from(NOW, Some(NOW + UNREAD / 2), None), old);
         // (a copy that keeps its time)
-        assert_eq!(from(&past, Some(when - UNREAD)), old);
-        assert_eq!(from(&past, Some(when + UNREAD * 2)), there);
+        assert_eq!(from(NOW, Some(NOW - UNREAD), None), old);
+        assert_eq!(from(NOW, Some(NOW + UNREAD * 2), None), there);
         // where the file stood before, nobody has read a later one
-        assert_eq!(from(&past, None), old);
+        assert_eq!(from(NOW, Some(NOW + UNREAD * 2), Some(1)), old);
     }
 
     /// Two change the same place at the same moment. The second one hasn't read what the first
@@ -265,16 +336,9 @@ mod tests {
         let old = "bpm 120\ntrack bass\nC4:1 D4\n# one\n";
         for (place, first, second) in [("C4", "E4", "G4"), ("# one", "# x y", "# x z")] {
             let [there, file] = [first, second].map(|new| old.replace(place, new));
-            let mut past = Past::default();
-            past.add((1, Vec::new()), old);
-            past.came(SystemTime::UNIX_EPOCH);
-            past.add((2, Vec::new()), &there);
-            let from = |past: &Past, when| past.closest_at(&file, Some(when)).unwrap().1;
-            let when = SystemTime::now();
-            // (nobody knows when it came, so the last one counts, as after a kill)
-            assert_eq!(from(&past, when), there);
-            past.came(when);
-            assert_eq!([from(&past, when + UNREAD / 2), from(&past, when + UNREAD * 2)], [old.to_string(), there.clone()]);
+            let from = |came, when| past(&[(old, 0), (&there, came)]).closest_at(&file, Some(when), None).unwrap().1;
+            assert_eq!([from(u64::MAX, NOW), from(NOW, NOW + UNREAD / 2)], [old, old]);
+            assert_eq!(from(NOW, NOW + UNREAD * 2), there);
         }
     }
 
@@ -293,23 +357,14 @@ mod tests {
             (word.clone(), word[2].replace("C4", "B4")),
         ] {
             for seconds in [0, 1, 4] {
-                let (mut past, when) = (Past::default(), SystemTime::now());
-                for (n, text) in texts.iter().enumerate() {
-                    past.add((n + 1, Vec::new()), text);
-                    past.came(if n == 0 { SystemTime::UNIX_EPOCH } else { when });
-                }
-                let read = past.closest_at(&file, Some(when + Duration::from_secs(seconds))).unwrap().1;
+                let past = past(&[(&texts[0], 0), (&texts[1], NOW), (&texts[2], NOW)]);
+                let read = past.closest_at(&file, Some(NOW + seconds * UNREAD / 2), None).unwrap().1;
                 assert_eq!(read, texts[2], "{seconds} s later: {file}");
             }
         }
         // (who has only the first one, and changes that, may have had it from there)
-        let mut past = Past::default();
-        let when = SystemTime::now();
-        for (n, text) in word.iter().enumerate() {
-            past.add((n + 1, Vec::new()), text);
-            past.came(when);
-        }
-        let read = past.closest_at(&word[1].replace("D4", "F4"), Some(when)).unwrap().1;
+        let past = past(&[(&word[0], NOW), (&word[1], NOW), (&word[2], NOW)]);
+        let read = past.closest_at(&word[1].replace("D4", "F4"), Some(NOW), None).unwrap().1;
         assert_eq!(read, word[1]);
     }
 
@@ -319,12 +374,30 @@ mod tests {
     fn a_wish_that_has_only_just_come_is_not_done() {
         let old = "bpm 120\ntrack bass\nC4:1 D4\n";
         let (wished, file) = (old.replace("C4", "#? 1 higher\nC4"), old.replace("D4", "E4"));
-        let mut past = Past::default();
-        past.add((1, Vec::new()), old);
-        past.add((2, Vec::new()), &wished);
-        let when = SystemTime::now();
-        past.came(when);
-        let from = |when| past.closest_at(&file, Some(when)).unwrap().1;
-        assert_eq!([from(when + UNREAD / 2), from(when + UNREAD * 2)], [old.to_string(), wished.clone()]);
+        let past = past(&[(old, 0), (&wished, NOW)]);
+        let from = |when| past.closest_at(&file, Some(when), None).unwrap().1;
+        assert_eq!([from(NOW + UNREAD / 2), from(NOW + UNREAD * 2)], [old.to_string(), wished.clone()]);
+    }
+
+    /// Two who save in the same file are one and the same: the second has read what the first has
+    /// saved, also if they go on from an older text. Who has the old file open that made way has
+    /// not, unless that was saved before.
+    #[test]
+    fn who_saves_there_has_read_what_was_saved_there() {
+        let mut past = past(&[("a\n", 0), ("b\n", 5)]);
+        let saved =
+            |edit, when, put, aside| Text { made: Some(edit), aside, ..Text::new((2, vec![edit]), when, put) };
+        past.add(saved(7, 9, 1, None), Some("c\n"));
+        past.add(Text::new((9, Vec::new()), 12, 2), Some("d\n"));
+        past.add(saved(9, 11, 1, Some(2)), Some("e\n"));
+        let says: Vec<_> = past.texts.iter().map(|text| past.text(text.lines.as_ref().unwrap())).collect();
+        assert_eq!(says, ["a\n", "b\n", "c\n", "e\n", "d\n"]);
+        assert_eq!([past.before(None), past.before(Some(2)), past.before(Some(1))], [5, 4, 1]);
+        assert_eq!([past.knew(0, None), past.knew(0, Some(2))], [(1, vec![7]), (1, vec![7, 9])]);
+        assert_eq!([past.knew(2, None), past.knew(4, None)], [(2, vec![7]), (9, vec![])]);
+        assert_eq!([3, 2].map(|i| past.can_have_read(i, Some(10), None)), [Some(false), Some(true)]);
+        assert_eq!(past.can_have_read(3, Some(12), None), Some(true));
+        assert_eq!([past.same("d\n"), past.same("x\n")], [Some(4), None]);
+        assert_eq!(past.last_saved(None, 1), Some((2, 1..2)));
     }
 }
