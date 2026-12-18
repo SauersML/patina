@@ -1,0 +1,28 @@
+# A beat that turns into its own bass note: heavy single strokes that get faster until they are the note.
+# For now it plays through a song: `track low synth=undertow`, and under it a held note such as `A1:8`.
+synth undertow
+  speed = 3hz 0.5hz..200hz           # strokes a second; as fast as the key's pitch they are the note
+  rush  = 2.5s 0s..30s               # how long a held key takes to get there by itself (0: it stays at `speed`)
+  bite  = 0.5 0..1                   # how hard the beater is
+  ring  = 180ms 40ms..800ms          # how long a stroke sounds in the note; far apart they are drier
+
+  far   = rush > 0 ? clamp(t/max(rush, 1ms), 0, 1) : 0
+  rate  = speed*max(pitch/speed, 1)^far
+  n     = strokes(rate, pitch)       # swings since the last stroke: a stroke only falls where one begins
+  since = n/pitch
+  apart = max(1/rate, 1/pitch)
+  near  = min(120ms/apart, 1)^0.5     # 0 strokes far apart, 1 a note
+  alone = 1 - near^2
+  hard  = bite*(0.4 + 0.6*vel)*(2.8 - 1.8*near)
+
+  x     = n + 2*(1 - exp(-since/min(13ms, apart/7)))     # it falls onto its note, by two whole swings
+  body  = sine(x + (0.16 - 0.07*near)*sine(x))*exp(-since/(ring*(0.3 + 0.7*near)))
+  wood  = (0.3*sine(4*x) + 0.4*sine(5*x) + 0.3*sine(8*x))*exp(-since/min(24ms, apart/1.2))
+  y     = n + 0.5*(1 - exp(-since/13ms))
+  knock = alone*(0.9*sine(9*y) + 0.8*sine(14*y))*exp(-since/22ms)
+  drum  = body + hard*(wood + knock) | drive(2.6 - 1.2*near + hard*(1 + 2*exp(-since/30ms)))
+  tick  = hiss()*exp(-since/min(3ms, apart/6)) | lowpass(2.2khz)
+  sides = side*sine(7*x)*exp(-since/min(20ms, apart/1.5))
+  out   = (drum + hard*(0.35*tick + 0.14*sides))*(1 - 0.42*near)*(0.2 + 0.8*vel)
+  attack = 0.5ms
+  release = 70ms

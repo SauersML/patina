@@ -1,0 +1,62 @@
+# A chorale for string orchestra, 58 seconds. Forty-four players and one
+# more: every one a bowed string of their own (README, "Bowed strings").
+#
+# It starts over the fingerboard with almost no vibrato. Each bar leans on a note
+# held over from the last and lets it down a step (4-3 over the C, 7-6 and 9-8
+# around it, the D that will not leave the A chord); from bar 8 the bass climbs,
+# the high violins join, and one swell opens and closes. A single violin is left.
+#
+# The dynamics are one lane, vln_dyn, on every track: speed, weight and place of
+# the bow together, so the sound opens as it grows.
+bpm 54
+
+track vn1 violin players=10 stage=0.5 pan=-0.45 gain=0.9 vln_port=0.45
+A4:6 G4:8L A4:2L | A4:2L D5:8L C#5:2L | D5:1L F5:1L E5:2L | G5:2 F5:2L | A5:8 | G5:4L | F#5:3L R:1
+automate vn1.vln_dyn
+0.0 0.24:6 0.32:14 0.40:8 0.95:8 0.95:3 0.30:7 0.0:5
+automate vn1.vln_vib
+0.03 0.10:16 0.16:12 0.30:8 0.28:4 0.08:8
+
+track vnx violin players=6 stage=0.6 pan=-0.3 gain=0.55
+>28 R:2 E6:2 | G6:2L F6:2L | A6:6 F6:2L R:4
+automate vnx.vln_dyn
+0.0 0.0:30 0.9:6 0.9:3 0.0:5
+automate vnx.vln_vib
+0.25
+
+track vn2 violin players=8 stage=0.5 pan=-0.1 gain=0.85 vln_port=0.4
+F4:10 E4:4L F4:6L | G4:4L E4:2L G4:2L | A4:4L Bb4:4L | D5:2 C#5:2L D5:4L | Bb4:4L | A4:3L R:1
+automate vn2.vln_dyn
+0.0 0.24:7 0.30:13 0.40:8 0.95:8 0.95:3 0.28:7 0.0:5
+automate vn2.vln_vib
+0.03 0.10:16 0.16:12 0.28:8 0.26:4 0.08:8
+
+track va viola players=8 stage=0.5 pan=0.2 vln_port=0.4
+D4:4 Bb3:8L A3:4L D4:4L | Bb3:2L A3:4L E4:2L | D4:8L | G4:4 F4:4L | D4:7L R:1
+automate va.vln_dyn
+0.0 0.26:5 0.32:15 0.42:8 0.95:8 0.95:3 0.28:7 0.0:5
+automate va.vln_vib
+0.03 0.10:16 0.16:12 0.28:8 0.26:4 0.08:8
+
+track vc cello players=8 stage=0.4 pan=0.45 vln_port=0.35
+D3:4 G2:4 C3:4 F2:4 | Bb2:4 G2:2 A2:6L | [Bb2 F3]:4 [G2 D3]:4 | [A2 E3]:4 [D3 A3]:4 | D3:7L R:1
+automate vc.vln_dyn
+0.0 0.28:4 0.34:16 0.42:8 0.95:8 0.95:3 0.30:7 0.0:5
+automate vc.vln_vib
+0.03 0.09:16 0.14:12 0.24:8 0.22:4 0.06:8
+
+track cb contrabass players=4 stage=0.3 pan=0.35 gain=0.8
+>16 Bb1:4 | G1:2 A1:6 | Bb1:4 G1:4 | A1:4 D2:9 R:3
+automate cb.vln_dyn
+0.0 0.0:16 0.36:4 0.40:8 0.9:8 0.9:3 0.25:7 0.0:4
+automate cb.vln_vib
+0.05
+
+# the one who is left
+track solo violin pan=-0.05 gain=0.9 vln_port=0.5
+>44 Bb5:2@0.15>0.4v0.14 A5:2L@0.4v0.2 F#5:6L@0.42>0.0v0.22
+
+automate reverb_wet
+0.30
+automate reverb_decay
+0.93
