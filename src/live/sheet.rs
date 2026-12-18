@@ -499,10 +499,11 @@ impl Sheet {
             let new = hash(&text);
             // (the song has all of it. But if a whole one is only how the song begins, somebody has
             // deleted the end. And it may be a second name of a file that has made way since: what
-            // somebody has written there is found under the other one)
+            // somebody has written there is found under the other one. But where that is the name in
+            // which the old one is to go, it may still go there, and then this is all there is)
             let has_it = if new == meant { song == text } else { song.starts_with(&text) };
             let is_found = |was: &Path| std::fs::read(was).is_ok_and(|there| there == text);
-            if has_it || all.iter().any(|(_, stood, _, was)| *stood != new && is_found(was)) {
+            if has_it || all.iter().any(|(_, stood, came, was)| ![*stood, *came].contains(&new) && is_found(was)) {
                 let _ = did(&ours, std::fs::remove_file(&ours));
                 continue;
             }
@@ -1139,6 +1140,15 @@ pub(super) mod tests {
         STOPS.lock().unwrap().push((path.to_path_buf(), at));
     }
 
+    /// Delete this folder. (On some disks a file that has just gone is still there for an instant.)
+    pub fn clear(dir: &Path) {
+        let since = Instant::now();
+        while let Err(why) = std::fs::remove_dir_all(dir) {
+            assert!(since.elapsed() < Duration::from_secs(5), "{why}: {:?}", names(dir));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     pub fn stopped(path: &Path) -> bool {
         STOPS.lock().unwrap().iter().all(|(stops, _)| stops != path)
     }
@@ -1447,7 +1457,7 @@ pub(super) mod tests {
             let hashes: Vec<_> = noted.iter().map(|text| is(text)).collect();
             let found = had_read(&path, is(says), |_| false, &hashes, has_all);
             assert_eq!(found, if read.is_empty() { 0 } else { is(read) }, "row {n}: {says:?}");
-            std::fs::remove_dir_all(&dir).unwrap();
+            clear(&dir);
         }
     }
 

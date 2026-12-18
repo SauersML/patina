@@ -2,7 +2,7 @@
 //! it hears what they have saved. And notes that aren't whole.
 
 use super::super::{house::House, left::take, Aside};
-use super::super::sheet::tests::{ends, has_ended, hold_every_step, is_late, late, stop, stopped, WAYS};
+use super::super::sheet::tests::{clear, ends, has_ended, hold_every_step, is_late, late, stop, stopped, WAYS};
 use super::{find, note_of, write};
 use crate::hand::Splice;
 use std::path::{Path, PathBuf};
@@ -181,7 +181,7 @@ fn ends_there(
         // (the old ones go after two seconds, and those are steps too)
         if since.elapsed() > Duration::from_millis(3500) {
             drop((other, window));
-            std::fs::remove_dir_all(&dir).unwrap();
+            clear(&dir);
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(2));
@@ -258,7 +258,7 @@ fn ends_there(
             return Err(format!("{what}: {said:?}, and then {:?}", text(&song)));
         }
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+    clear(&dir);
     Ok(Some(waits))
 }
 
@@ -290,7 +290,7 @@ fn end_everywhere(when: &[When], saves: &[([Saves; 2], bool)]) {
     let (all, bad) = (std::sync::Mutex::new(all), std::sync::Mutex::new(Vec::new()));
     let [tried, waiting] = [0, 0].map(std::sync::atomic::AtomicUsize::new);
     std::thread::scope(|scope| {
-        for _ in 0..64 {
+        for _ in 0..32 {
             scope.spawn(|| loop {
                 let Some((when, cannot, saves)) = all.lock().unwrap().pop() else { return };
                 for last in 1.. {
@@ -335,7 +335,12 @@ fn the_song_has_a_file_also_if_its_old_one_goes_late() {
             wait("the old file goes", || is_late(&song)[1]);
             says(&next, "bpm 120\n", "# later\n");
             let whole = "bpm 120\n# later\ntrack bass\n# ada\nC4:1 D4\n";
-            wait(&format!("the song, {what}"), || next.news(0).text == whole && text(&song) == whole);
+            let since = Instant::now();
+            while [next.news(0).text, text(&song)] != [whole, whole] {
+                let says = [next.news(0).text, text(&song)];
+                assert!(since.elapsed() < Duration::from_secs(15), "{what}: {says:?}, {:?}", next.news(0).left);
+                std::thread::sleep(Duration::from_millis(5));
+            }
             wait("no trouble", || next.trouble().is_none());
             std::thread::sleep(Duration::from_millis(2500));
             drop(next);
