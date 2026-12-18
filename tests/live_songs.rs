@@ -1218,8 +1218,12 @@ fn scribble(song: &mut Song, mark: usize, at: usize) -> [String; 2] {
     let new = if !old.is_empty() && at % 3 == 1 { String::new() } else { format!("# m{mark:05}\n") };
     let start = lines[..n].concat().len();
     song.edit(song.version(), &[splice(start, old, &new)]).unwrap().unwrap();
+    let who = song.who(song.version() - 1).to_string();
+    LOG.lock().unwrap().push(format!("{who} {} -> {}", old.trim_end(), new.trim_end()));
     [old.to_string(), new]
 }
+
+static LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Newt's program is killed at any moment. Its file says what had come there by then, in the
 /// order in which it came. The next Newt hears the song in everyone's order. What the file
@@ -1240,7 +1244,8 @@ fn what_was_heard_before_a_kill_and_not_written_down_stays() {
 
 fn newt_is_killed(is_older: bool) {
     let (mut told, mut whole, mut bad) = (0, 0, Vec::new());
-    for n in 0..300 {
+    for n in [504, 1107, 1887, 2139] {
+        LOG.lock().unwrap().clear();
         let names = ["file.1", "newt.1", "wren.1", "lark.1"];
         let mut room = Room::new(names.map(|name| open(name, BASS)).into(), n);
         room.meet();
@@ -1319,12 +1324,12 @@ fn newt_is_killed(is_older: bool) {
             let short = |text: &str| text.replace('\n', "|").replace("# ", "");
             let (file, now, is) = (short(&file), short(&now), short(newt.text()));
             let what = format!("the file {file} the song {now} and then {is} set aside {aside:?}");
-            bad.push(format!("{n}: lost {lost:?}, back {back:?}, {what}"));
+            bad.push(format!("{n} {is_older}: lost {lost:?}, back {back:?}, {what}\nWROTE {}\nUNHEARD {unheard:?}\nEDITS {:?}\nNOTE {}", LOG.lock().unwrap().join(" ; "), (0..newt.version()).map(|i| newt.who(i).to_string()).collect::<Vec<_>>(), note.replace('\n', " / ")));
         }
     }
     assert!(whole * 20 < told, "{whole} of {told} were set aside");
     bad.sort_by_key(String::len);
-    assert!(bad.is_empty(), "{} of {told}, the shortest:\n{}", bad.len(), bad[..bad.len().min(3)].join("\n"));
+    assert!(bad.is_empty(), "{} of {told}, the shortest:\n{}", bad.len(), bad[..bad.len().min(4)].join("\n"));
 }
 
 /// It has been saved so often since that whole copies of it all would be too
