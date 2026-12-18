@@ -15,10 +15,10 @@ fn says(song: &mut Song, after: &str, line: &str) {
     song.edit(song.version(), &[Splice { at: 0, old, new }]).unwrap().unwrap();
 }
 
-/// Somebody finds this in the song's file.
-fn adopt(song: &mut Song, file: &str) -> Adopted {
-    let placed = song.copy().place(file);
-    song.adopt(file, placed)
+/// Somebody finds this in the song's file, and what had been written down of it.
+fn adopt(song: &mut Song, note: &str, file: &str) -> Adopted {
+    let stood = song.recall(note).first().copied();
+    song.adopt(file, stood.unwrap_or(0))
 }
 
 /// Everything that is said gets across, until nobody says anything more.
@@ -34,12 +34,15 @@ fn talk(a: &mut Song, b: &mut Song, ends: [usize; 2]) {
 }
 
 /// So many lines by three in turns: lark, wren, and whoever writes in the x.song that is here.
-/// Gives back the song for the next one that has the file, and all the lines.
-fn went_on(many: usize, turns: usize) -> (Song, Vec<String>) {
+/// Gives back the song for the next one that has the file, the note that lay with the file from
+/// before, and all the lines.
+fn went_on(many: usize, turns: usize) -> (Song, String, Vec<String>) {
     let mut file = Song::open("file.aaaaa", SONG).unwrap();
     let mut others = ["lark.aaaaa", "wren.aaaaa"].map(Song::join);
     let ends = [0, 1].map(|i| [file.connect(), others[i].connect()]);
     (0..2).for_each(|i| talk(&mut file, &mut others[i], ends[i]));
+    others[0].save();
+    let note = others[0].note(None);
     let mut all = Vec::new();
     for n in 0..many {
         let who = n % turns;
@@ -53,7 +56,7 @@ fn went_on(many: usize, turns: usize) -> (Song, Vec<String>) {
     let ends = [file.connect(), next.connect()];
     talk(&mut file, &mut next, ends);
     assert_eq!(next.text(), file.text());
-    (next, all)
+    (next, note, all)
 }
 
 /// The file as it was then, or with one line more, or with one more and one less: always the
@@ -62,13 +65,13 @@ fn went_on(many: usize, turns: usize) -> (Song, Vec<String>) {
 fn an_old_file_takes_nothing_out_however_old_it_is() {
     for many in [3, 40, 200, 600] {
         for (old, new) in [("", ""), ("# two\n", "# two\n# there\n"), ("# two\n", "# there\n")] {
-            let (mut next, all) = went_on(many, 3);
+            let (mut next, note, all) = went_on(many, 3);
             let file = SONG.replacen(old, new, 1);
             if next.has_said(&file) {
                 next.is_behind(&file);
             } else {
                 let is = if new.is_empty() { Adopted::Behind } else { Adopted::New };
-                assert_eq!(adopt(&mut next, &file), is, "{many}");
+                assert_eq!(adopt(&mut next, &note, &file), is, "{many}");
             }
             next.outside(&file).unwrap();
             let says = |line: &str| next.text().matches(line).count();
@@ -84,16 +87,19 @@ fn an_old_file_takes_nothing_out_however_old_it_is() {
     }
 }
 
-/// It has all that lark has written, and nothing of 150 lines that wren wrote between those.
-/// Nobody can tell whether they were taken out there or had never come. So nothing changes, and
+/// It has all that lark has written, and nothing of 150 lines that wren wrote between those, and
+/// there is no note. Nobody can tell whether they were taken out there or had never come. The same
+/// if it lacks only one that was written long ago. So nothing changes, and
 /// whoever has the file puts it beside the song. The same if it's still open somewhere and is
 /// saved once more, but not for who has read the song there by then.
 #[test]
 fn a_file_that_nobody_can_place_changes_nothing() {
-    let (mut next, all) = went_on(300, 2);
+    let (mut next, _, all) = went_on(300, 2);
     let now = next.text().to_string();
     let file: String = now.split_inclusive('\n').filter(|line| !line.contains("wren")).collect();
-    assert_eq!(adopt(&mut next, &format!("{file}# there\n")), Adopted::Unclear);
+    for old in [now.replacen("# lark 0\n", "", 1), format!("{file}# there\n")] {
+        assert_eq!(adopt(&mut next, "", &old), Adopted::Unclear);
+    }
     assert_eq!((next.text(), all.len()), (now.as_str(), 300));
     assert_eq!(next.unsaved().map(|(_, text)| text), Some(now.clone()));
     next.save();
@@ -110,6 +116,45 @@ fn a_file_that_nobody_can_place_changes_nothing() {
 /// Another song of the same name is still another one.
 #[test]
 fn another_song_is_not_an_old_file() {
-    let (mut next, _) = went_on(200, 3);
-    assert_eq!(adopt(&mut next, "bpm 77\nkey F minor\ntrack lead\nA5:4 B5:4 | R:8\n"), Adopted::Another);
+    let (mut next, note, _) = went_on(200, 3);
+    assert_eq!(adopt(&mut next, &note, "bpm 77\nkey F minor\ntrack lead\nA5:4 B5:4 | R:8\n"), Adopted::Another);
+}
+
+/// Without a cable somebody has worked on it alone meanwhile, twice. Each time that was a song of
+/// its own, which began with the file. The note still says what the file was before, so what they
+/// have done comes in, and nothing goes.
+#[test]
+fn what_somebody_did_alone_comes_in() {
+    let (mut next, mut note, all) = went_on(100, 3);
+    let mut file = SONG.to_string();
+    for line in ["# alone\n", "# again\n"] {
+        let mut alone = Song::join("file.ccccc");
+        alone.start(&file).unwrap();
+        alone.began_with(note);
+        says(&mut alone, "# two\n", line);
+        alone.save();
+        (file, note) = (alone.text().to_string(), alone.note(None));
+    }
+    file = file.replace("C4", "E4");
+    assert_eq!(adopt(&mut next, &note, &file), Adopted::New);
+    next.outside(&file).unwrap().unwrap();
+    let says = |line: &str| next.text().matches(line).count();
+    let lost: Vec<_> = all.iter().filter(|line| says(line) != 1).collect();
+    assert!(lost.is_empty(), "not there once: {lost:?} in\n{}", next.text());
+    assert_eq!(["# alone\n", "# again\n", "E4:1 D4\n"].map(says), [1, 1, 1], "{}", next.text());
+}
+
+/// Somebody has got their x.song back from a friend, by mail or through git, and there is no note
+/// for it. It lacks nothing that others have written in the song. So the file is the song, and one
+/// step back takes that back.
+#[test]
+fn a_file_that_lacks_nothing_of_the_others_is_the_song() {
+    let (mut next, _, all) = went_on(300, 2);
+    let now = next.text().to_string();
+    let file = now.replace("C4:1 D4\n", "C4:1 F4\nE4 G4\n").replace("bpm 120", "bpm 90") + "# back\n";
+    assert_eq!(adopt(&mut next, "", &file), Adopted::New);
+    next.outside(&file).unwrap().unwrap();
+    assert_eq!((next.text(), all.len()), (file.as_str(), 300));
+    next.undo().unwrap();
+    assert_eq!(next.text(), now);
 }

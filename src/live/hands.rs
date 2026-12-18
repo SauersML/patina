@@ -62,8 +62,8 @@ fn all_there(song: &Song, lines: &[&str]) {
 /// 3. The one that has the file goes, without crow's line. crow's place is next.
 ///
 /// So the file says what the song did in no version that the next one hears of.
-/// Gives back that one, and what the file says.
-fn the_file_changes_hands() -> (Song, String) {
+/// Gives back that one, the note, and what the file says.
+fn the_file_changes_hands() -> (Song, String, String) {
     let mut file = Song::open("file.aaaaa", SONG).unwrap();
     let (mut lark, mut crow) = (Song::join("lark.aaaaa"), Song::join("crow.aaaaa"));
     let mut to_lark = Way::between(&mut file, &mut lark);
@@ -75,6 +75,7 @@ fn the_file_changes_hands() -> (Song, String) {
     says(&mut lark, "# one\n", "# lark\n");
     to_lark.arrive(&mut file, &mut lark);
     let written = file.save().unwrap().to_string();
+    let note = file.note(None);
     says(&mut crow, "# two\n", "# crow\n");
     to_crow.set_out(&mut file, &mut crow);
     let larks = std::mem::take(&mut to_crow.to[1]).join("\n");
@@ -86,15 +87,15 @@ fn the_file_changes_hands() -> (Song, String) {
     let mut next = Song::join("file.bbbbb");
     Way::between(&mut next, &mut crow).arrive(&mut next, &mut crow);
     assert_eq!(next.text(), crow.text());
-    (next, written)
+    (next, note, written)
 }
 
 /// Somebody has read the file while nobody had it, and saves it later.
 #[test]
 fn who_read_the_file_before_it_changed_hands_takes_nothing_out() {
-    let (mut next, written) = the_file_changes_hands();
-    let placed = next.place(&written);
-    assert_eq!(next.adopt(&written, placed), Adopted::Behind);
+    let (mut next, note, written) = the_file_changes_hands();
+    let stood = next.recall(&note)[0];
+    assert_eq!(next.adopt(&written, stood), Adopted::Behind);
     next.save().unwrap();
     next.outside(&with(&written, "# three\n", "# editor\n")).unwrap();
     all_there(&next, &["# crow\n", "# lark\n", "# editor\n"]);
@@ -103,10 +104,10 @@ fn who_read_the_file_before_it_changed_hands_takes_nothing_out() {
 /// Somebody has saved it before the next one looks.
 #[test]
 fn who_saved_the_file_before_it_changed_hands_takes_nothing_out() {
-    let (mut next, written) = the_file_changes_hands();
+    let (mut next, note, written) = the_file_changes_hands();
+    let stood = next.recall(&note)[0];
     let saved = with(&written, "# three\n", "# editor\n");
-    let placed = next.place(&saved);
-    assert_eq!(next.adopt(&saved, placed), Adopted::New);
+    assert_eq!(next.adopt(&saved, stood), Adopted::New);
     next.outside(&saved).unwrap();
     all_there(&next, &["# crow\n", "# lark\n", "# editor\n"]);
 }

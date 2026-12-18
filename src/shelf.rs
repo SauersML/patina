@@ -54,16 +54,22 @@ pub(crate) struct Going {
 }
 
 impl Shelf {
+    /// What the texts in somebody's file held (live/noted.rs).
+    pub const READ: &str = "patina-read";
+
     pub fn open() -> Option<Self> {
+        Self::at(Self::folder()?)
+    }
+
+    fn folder() -> Option<PathBuf> {
         let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let dir = match var("PATINA_CACHE") {
+        Some(match var("PATINA_CACHE") {
             Some(off) if off.as_os_str() == "off" => return None,
             Some(dir) => dir,
             None if cfg!(target_os = "macos") => var("HOME")?.join("Library/Caches/Patina"),
             None if cfg!(windows) => var("LOCALAPPDATA")?.join("Patina").join("cache"),
             None => var("XDG_CACHE_HOME").or_else(|| Some(var("HOME")?.join(".cache")))?.join("patina"),
-        };
-        Self::at(dir)
+        })
     }
 
     pub fn at(dir: PathBuf) -> Option<Self> {
@@ -74,6 +80,11 @@ impl Shelf {
     /// Where that is written down for this song.
     pub fn note(&self, song: u64) -> PathBuf {
         self.0.join(format!("{song:016x}.{LEFT}"))
+    }
+
+    /// And what had been read in this file, also if the folder isn't there yet.
+    pub fn read(file: u64) -> Option<PathBuf> {
+        Some(Self::folder()?.join(format!("{file:016x}.{}", Self::READ)))
     }
 
     /// `frames` samples of instrument `index`: from here, or on their way.
@@ -102,7 +113,8 @@ impl Shelf {
         let mut files: Vec<(SystemTime, u64, PathBuf)> = all
             .filter_map(|e| {
                 let (path, about) = (e.as_ref().ok()?.path(), e.as_ref().ok()?.metadata().ok()?);
-                let is_ours = [ENDING, LEFT].iter().any(|ending| path.extension().is_some_and(|it| it == *ending));
+                let ending = path.extension().unwrap_or_default();
+                let is_ours = [ENDING, LEFT, Self::READ].iter().any(|it| ending == *it);
                 is_ours.then_some((about.modified().ok()?, about.len(), path))
             })
             .collect();
