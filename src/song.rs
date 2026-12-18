@@ -1411,24 +1411,26 @@ enum TrackMode {
         /// the rows of a drum grid's bar so far (grid.rs)
         bar: crate::grid::Bar,
     },
-    Automation {
-        param: Param,
-        current: Option<f32>,
-        channel: u16,
-    },
-    /// `automate bpm`: tokens land on the tempo map, not the event list
-    Tempo {
-        current: Option<f32>,
-    },
-    /// `automate <track>.phase`: tokens land on that track's time warp
-    Phase {
-        track: usize,
+    /// `automate`: what its tokens turn, and the value it stands at
+    Lane {
+        of: Lane,
         current: Option<f32>,
     },
     /// A `bus` line: no notes of its own
     Bus,
     /// `phrase NAME`: tokens for note tracks to play by that name
     Phrase(String),
+}
+
+/// What a lane turns.
+#[derive(Clone, Copy)]
+enum Lane {
+    /// A knob, on a channel
+    Knob(Param, u16),
+    /// `automate bpm`: the tempo map
+    Tempo,
+    /// `automate <track>.phase`: that track's time warp
+    Phase(usize),
 }
 
 /// The words that start a line of the format, which no phrase can be named.
@@ -1645,13 +1647,7 @@ fn parse_song_pass(
         // lift each out of a lane's or a phrase's line, leaving `{K}` behind
         let written = Piece::of(line, text, places);
         let lane_line = line.starts_with("automate")
-            || matches!(
-                mode,
-                TrackMode::Automation { .. }
-                    | TrackMode::Tempo { .. }
-                    | TrackMode::Phase { .. }
-                    | TrackMode::Phrase(_)
-            );
+            || matches!(mode, TrackMode::Lane { .. } | TrackMode::Phrase(_));
         let written = if lane_line && line.contains('{') {
             lift_gens(&written, &mut gens).map_err(&err)?
         } else {
@@ -1664,10 +1660,7 @@ fn parse_song_pass(
         }
         match first {
             "bpm" => {
-                bpm = line[3..]
-                    .trim()
-                    .parse_finite::<f64>()
-                    .map_err(|_| err("invalid bpm".into()))?;
+                bpm = number("bpm", line[3..].trim()).map_err(err)?;
                 if !(20.0..=MAX_SONG_BPM as f64).contains(&bpm) {
                     return Err(err(format!("bpm must be 20-{MAX_SONG_BPM}")));
                 }
@@ -1679,10 +1672,7 @@ fn parse_song_pass(
                 }
             }
             "gate" => {
-                gate = line[4..]
-                    .trim()
-                    .parse_finite::<f64>()
-                    .map_err(|_| err("invalid gate".into()))?;
+                gate = number("gate", line[4..].trim()).map_err(err)?;
                 warnings.extend(range_warning("gate", gate as f32, 0.05, 1.0).map(&err));
                 gate = gate.clamp(0.05, 1.0);
             }
@@ -1722,22 +1712,15 @@ fn parse_song_pass(
                         mix.gran_pitches.push((ch, set));
                         continue;
                     }
-                    let (param, v) = opt
-                        .split_once('=')
-                        .and_then(|(k, v)| Param::from_name(k).filter(|p| p.is_granular()).map(|p| (p, v)))
-                        .ok_or_else(|| {
-                            err(format!(
-                                "grains takes the granular knobs (gran=, gran_size=, gran_density=, \
-                                 gran_pos=, gran_spray=, gran_pitch=, gran_pitches=, gran_reverse=, ...), \
-                                 not '{opt}'"
-                            ))
-                        })?;
-                    let value = v
-                        .parse_finite::<f32>()
-                        .map_err(|_| err(format!("invalid {} '{}'", param.name(), v)))?;
-                    if let Some(w) = clamp_warning(param, value) {
-                        warnings.push(err(w));
-                    }
+                    let knob = knob_option(opt, Param::is_granular).ok_or_else(|| {
+                        err(format!(
+                            "grains takes the granular knobs (gran=, gran_size=, gran_density=, \
+                             gran_pos=, gran_spray=, gran_pitch=, gran_pitches=, gran_reverse=, ...), \
+                             not '{opt}'"
+                        ))
+                    })?;
+                    let (param, value) = knob.map_err(err)?;
+                    warnings.extend(clamp_warning(param, value).map(err));
                     events.push((0.0, 1, param_event(param, value, ch)));
                 }
             }
@@ -1881,10 +1864,7 @@ fn parse_song_pass(
                 }
             }
             "tail" => {
-                tail_seconds = line[4..]
-                    .trim()
-                    .parse_finite::<f64>()
-                    .map_err(|_| err("invalid tail duration".into()))?;
+                tail_seconds = number("tail", line[4..].trim()).map_err(err)?;
                 if !(0.0..=30.0).contains(&tail_seconds) {
                     return Err(err("tail must be between 0 and 30 seconds".into()));
                 }
@@ -2030,14 +2010,7 @@ fn parse_song_pass(
                 let mut tracks = None;
                 for opt in it {
                     match opt.strip_prefix("tracks=") {
-                        Some(v) => {
-                            tracks = Some(
-                                v.split(',')
-                                    .filter(|t| !t.is_empty())
-                                    .map(str::to_string)
-                                    .collect::<Vec<String>>(),
-                            )
-                        }
+                        Some(v) => tracks = Some(listed(v)),
                         None => {
                             return Err(err(format!("unknown bounce option '{}' ({usage})", opt)))
                         }
@@ -2069,11 +2042,11 @@ fn parse_song_pass(
                     BUS_CHANNEL_BASE + bus_from.len() as u16
                 };
                 let mut members: Option<Vec<String>> = None;
-                let mut shape_spec: Option<String> = None;
-                let mut shape_beats: Option<f64> = None;
-                let mut opts: Vec<(Param, f32)> = Vec::new();
-                let mut duck_at: Option<Vec<f64>> = None;
+                let mut strip = StripLine::default();
                 for opt in it {
+                    if strip.takes(opt, &sections, &bars).map_err(err)? {
+                        continue;
+                    }
                     if let Some(v) = opt.strip_prefix("tracks=") {
                         if is_mix {
                             return Err(err(
@@ -2082,44 +2055,20 @@ fn parse_song_pass(
                                     .into(),
                             ));
                         }
-                        members = Some(
-                            v.split(',')
-                                .filter(|t| !t.is_empty())
-                                .map(str::to_string)
-                                .collect(),
-                        );
-                    } else if let Some(v) = opt.strip_prefix("shape=") {
-                        shape_spec = Some(v.to_string());
-                    } else if let Some(v) = opt.strip_prefix("shape_beats=") {
-                        shape_beats = Some(
-                            v.parse_finite::<f64>()
-                                .map_err(|_| err(format!("invalid shape_beats '{}'", v)))?,
-                        );
-                    } else if let Some(v) = opt.strip_prefix("duck_from=") {
-                        duck_from.push((line_no, channel, v.to_string()));
-                    } else if let Some(v) = opt.strip_prefix("duck_at=") {
-                        duck_at = Some(parse_hit_list(v, &sections, &bars).map_err(err)?);
-                    } else if let Some((k, v)) = opt.split_once('=').filter(|(k, _)| {
-                        Param::from_name(k).map_or(false, |p| {
-                            (p.is_strip() || p.is_strip_comp_knob())
-                                && crate::xmod::Dest::of_param(p).is_none()
-                        })
+                        members = Some(listed(v));
+                    } else if let Some(knob) = knob_option(opt, |p| {
+                        (p.is_strip() || p.is_strip_comp_knob()) && crate::xmod::Dest::of_param(p).is_none()
                     }) {
-                        let param = Param::from_name(k).unwrap();
+                        let (param, value) = knob.map_err(err)?;
                         if is_mix && !param.reaches_track(MIX_CHANNEL) {
                             return Err(err(format!(
                                 "bus mix takes gain, the EQ, the duck and the shape; {}= belongs on \
                                  a bus with tracks= or the master's own knobs",
-                                k
+                                param.name()
                             )));
                         }
-                        let value = v
-                            .parse_finite::<f32>()
-                            .map_err(|_| err(format!("invalid {} '{}'", k, v)))?;
-                        if let Some(w) = clamp_warning(param, value) {
-                            warnings.push(err(w));
-                        }
-                        opts.push((param, value));
+                        warnings.extend(clamp_warning(param, value).map(err));
+                        strip.knobs.push((param, value));
                     } else {
                         return Err(err(format!(
                             "unknown bus option '{}' (a bus takes tracks= and strip \
@@ -2138,18 +2087,7 @@ fn parse_song_pass(
                         )))
                     }
                 };
-                if let Some(spec) = shape_spec {
-                    let shaper = crate::inserts::Shaper::parse(&spec, shape_beats).map_err(err)?;
-                    mix.shapers.push((channel, shaper));
-                } else if shape_beats.is_some() {
-                    return Err(err("shape_beats= needs a shape= on the same line".into()));
-                }
-                if let Some(hits) = duck_at {
-                    push_duck_hits(&mut events, &mut mix, channel, &hits);
-                }
-                for (param, value) in opts {
-                    events.push((0.0, 1, param_event(param, value, channel)));
-                }
+                strip.settle(line_no, channel, &mut mix, &mut events, &mut duck_from).map_err(err)?;
                 if !is_mix {
                     bus_from.push((line_no, channel, members));
                 } else {
@@ -2211,19 +2149,13 @@ fn parse_song_pass(
                 let mut smp_rate: Option<u32> = None;
                 let mut smp_beats: Option<f64> = None;
                 let mut swing = 0.5f64;
-                // mixer-strip options (gain= pan= reverb_send= ... duck=)
-                // become Param events at beat 0 on this track's channel
-                let mut mix_opts: Vec<(Param, f32)> = Vec::new();
-                let mut track_duck_from: Option<String> = None;
-                let mut track_duck_at: Option<Vec<f64>> = None;
+                let mut strip = StripLine::default();
                 let mut track_routes: Vec<(crate::xmod::Dest, String)> = Vec::new();
                 let mut track_spec_from: Option<String> = None;
                 let mut track_body: Option<String> = None;
                 let mut track_pitches: Option<Vec<f32>> = None;
                 let mut glide_from_any = false;
                 let mut words_wait = false;
-                let mut shape_spec: Option<String> = None;
-                let mut shape_beats: Option<f64> = None;
                 // A physical-model instrument: its body, its excite source
                 // and its own knobs (`str_decay=8`), set at the downbeat
                 let mut inst_kind: Option<crate::physical::InstrumentKind> = None;
@@ -2259,25 +2191,15 @@ fn parse_song_pass(
                     .map_err(&err)?;
                 // (on an instrument's line, attack= and release= shape its
                 // gate; on a tape track they are the slot's own)
-                let inst_line = track_synth.is_some() || words(line).skip(2).any(|o| {
-                    o == "string"
-                        || o.starts_with("string=")
-                        || o == "modal"
-                        || o.starts_with("modal=")
-                        || o == "additive"
-                        || o.starts_with("additive=")
-                        || o == "growl"
-                        || o.starts_with("growl=")
-                        || o == "guitar"
-                        || o.starts_with("guitar=")
-                        || o == "violin"
-                        || o.starts_with("violin=")
-                        || o == "piano"
-                        || o.starts_with("piano=")
-                        || crate::strings::family::Family::from_name(o).is_some()
-                        || o == "plate"
-                        || o.starts_with("plate=")
-                });
+                let own_knob = |o: &str| {
+                    let name = o.split_once('=').map(|(k, _)| k);
+                    track_synth.as_ref().zip(name).is_some_and(|(s, k)| s.knob(k).is_some())
+                };
+                let played = words(line).skip(2).filter(|o| is_instrument(o) && !own_knob(o)).count();
+                if played > 1 {
+                    return Err(err("a track plays one instrument".into()));
+                }
+                let inst_line = track_synth.is_some() || played == 1;
                 for opt in words(line).skip(2) {
                     if vocal_line {
                         let (path, at, req) = vocal.get_or_insert_with(|| (String::new(), 0.0, Default::default()));
@@ -2299,9 +2221,7 @@ fn parse_song_pass(
                             req.scale = Some(crate::tune::Scale::parse(v).map_err(err)?);
                             continue;
                         } else if let Some(v) = opt.strip_prefix("timing=") {
-                            let t = v
-                                .parse_finite::<f64>()
-                                .map_err(|_| err(format!("invalid timing '{}'", v)))?;
+                            let t: f64 = number("timing", v).map_err(err)?;
                             if !(0.0..=1.0).contains(&t) {
                                 return Err(err("timing= is 0..1 (how far onsets move to the written notes or the grid)".into()));
                             }
@@ -2324,9 +2244,6 @@ fn parse_song_pass(
                     }
                     if let Some(s) = &track_synth {
                         if opt.starts_with("synth=") {
-                            if inst_kind.is_some() {
-                                return Err(err("a track plays one instrument".into()));
-                            }
                             inst_kind = Some(crate::physical::InstrumentKind::Synth(s.clone()));
                             // (the block's own, before what this line says)
                             inst_opts.insert(0, (Param::Attack, s.attack));
@@ -2341,29 +2258,18 @@ fn parse_song_pass(
                         }
                     }
                     if let Some(v) = opt.strip_prefix("vel=") {
-                        vel = v
-                            .parse_finite::<f32>()
-                            .map_err(|_| err(format!("invalid vel '{}'", v)))?;
+                        vel = number("vel", v).map_err(err)?;
                         warnings.extend(range_warning("vel", vel, 0.0, 1.0).map(&err));
                         vel = vel.clamp(0.0, 1.0);
                     } else if let Some(v) = opt.strip_prefix("len=") {
-                        len = v
-                            .parse_finite::<f64>()
-                            .map_err(|_| err(format!("invalid len '{}'", v)))?;
+                        len = number("len", v).map_err(err)?;
                     } else if let Some(v) = opt.strip_prefix("swing=") {
-                        swing = v
-                            .parse_finite::<f64>()
-                            .map_err(|_| err(format!("invalid swing '{}'", v)))?;
+                        swing = number("swing", v).map_err(err)?;
                         if !(0.4..=0.8).contains(&swing) {
                             return Err(err("swing must be 0.4-0.8 (0.5 = straight)".into()));
                         }
-                    } else if let Some(v) = opt.strip_prefix("duck_from=") {
-                        // Key this strip's duck off another track's notes
-                        // (resolved below, once every track is known)
-                        track_duck_from = Some(v.to_string());
-                    } else if let Some(v) = opt.strip_prefix("duck_at=") {
-                        // ...or off a list of beats
-                        track_duck_at = Some(parse_hit_list(v, &sections, &bars).map_err(err)?);
+                    } else if strip.takes(opt, &sections, &bars).map_err(err)? {
+                        continue;
                     } else if let Some((dest, v)) = opt
                         .split_once('=')
                         .and_then(|(k, v)| crate::xmod::Dest::from_option(k).map(|d| (d, v)))
@@ -2397,18 +2303,8 @@ fn parse_song_pass(
                             )));
                         }
                         words_wait = true;
-                    } else if let Some(v) = opt.strip_prefix("shape=") {
-                        shape_spec = Some(v.to_string());
-                    } else if let Some(v) = opt.strip_prefix("shape_beats=") {
-                        shape_beats = Some(
-                            v.parse_finite::<f64>()
-                                .map_err(|_| err(format!("invalid shape_beats '{}'", v)))?,
-                        );
                     } else if opt == "plate" || opt.starts_with("plate=") {
                         // A metal plate (plate/mod.rs)
-                        if inst_kind.is_some() {
-                            return Err(err("a track plays one instrument".into()));
-                        }
                         let v = opt.strip_prefix("plate=").unwrap_or("bronze");
                         let metal = crate::plate::Metal::from_name(v).ok_or_else(|| {
                             err(format!("plate={}: the metals are {}", v, crate::plate::Metal::NAMES))
@@ -2433,9 +2329,6 @@ fn parse_song_pass(
                         // (a tape track has a root= of its own, below)
                         plate_root = Some(pitch_hz(v).map_err(|m| err(format!("root={}: {}", v, m)))?);
                     } else if opt == "string" || opt.starts_with("string=") {
-                        if inst_kind.is_some() {
-                            return Err(err("a track plays one instrument".into()));
-                        }
                         inst_kind = Some(crate::physical::InstrumentKind::String);
                         if let Some(v) = opt.strip_prefix("string=") {
                             let e = match v {
@@ -2453,9 +2346,6 @@ fn parse_song_pass(
                             inst_opts.push((Param::StrExcite, e));
                         }
                     } else if opt == "modal" || opt.starts_with("modal=") {
-                        if inst_kind.is_some() {
-                            return Err(err("a track plays one instrument".into()));
-                        }
                         let name = opt.strip_prefix("modal=").unwrap_or("bar");
                         let set = mode_sets
                             .get(name)
@@ -2470,9 +2360,6 @@ fn parse_song_pass(
                             })?;
                         inst_kind = Some(crate::physical::InstrumentKind::Modal(set));
                     } else if opt == "additive" || opt.starts_with("additive=") {
-                        if inst_kind.is_some() {
-                            return Err(err("a track plays one instrument".into()));
-                        }
                         let set = match opt.strip_prefix("additive=") {
                             None => crate::additive::PartialSet::harmonic(),
                             Some(name) => partial_sets.get(name).cloned().ok_or_else(|| {
@@ -2481,17 +2368,11 @@ fn parse_song_pass(
                         };
                         inst_kind = Some(crate::physical::InstrumentKind::Additive(set));
                     } else if opt == "growl" || opt.starts_with("growl=") {
-                        if inst_kind.is_some() {
-                            return Err(err("a track plays one instrument".into()));
-                        }
                         let words = opt.strip_prefix("growl=").unwrap_or(crate::growl::GrowlSpec::WORD);
                         let spec = crate::growl::GrowlSpec::parse(words)
                             .map_err(|m| err(format!("growl={words}: {m}")))?;
                         inst_kind = Some(crate::physical::InstrumentKind::Growl(spec));
                     } else if opt == "guitar" || opt.starts_with("guitar=") {
-                        if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() || bowed.is_some() {
-                            return Err(err("a track plays one instrument".into()));
-                        }
                         let v = opt.strip_prefix("guitar=").unwrap_or("steel");
                         gtr_preset = Some(crate::guitar::presets::Preset::from_name(v).ok_or_else(
                             || {
@@ -2503,9 +2384,6 @@ fn parse_song_pass(
                             },
                         )?);
                     } else if opt.starts_with("violin=") {
-                        if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() || bowed.is_some() {
-                            return Err(err("a track plays one instrument".into()));
-                        }
                         let v = opt.strip_prefix("violin=").unwrap_or("strad");
                         vln_preset = Some(crate::strings::violin::VlnPreset::from_name(v).ok_or_else(
                             || {
@@ -2517,9 +2395,6 @@ fn parse_song_pass(
                             },
                         )?);
                     } else if opt == "piano" || opt.starts_with("piano=") {
-                        if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() || bowed.is_some() {
-                            return Err(err("a track plays one instrument".into()));
-                        }
                         let v = opt.strip_prefix("piano=").unwrap_or("grand");
                         let preset = crate::piano::Preset::from_name(v).ok_or_else(|| {
                             err(format!("piano={}: the pianos are {}", v, crate::piano::Preset::NAMES))
@@ -2528,9 +2403,6 @@ fn parse_song_pass(
                             crate::piano::PianoSpec { preset, temper: None },
                         ));
                     } else if let Some(f) = crate::strings::family::Family::from_name(opt) {
-                        if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() || bowed.is_some() {
-                            return Err(err("a track plays one instrument".into()));
-                        }
                         bowed = Some(f);
                     } else if let Some(v) = opt.strip_prefix("players=") {
                         let most = crate::strings::section::MAX_PLAYERS;
@@ -2542,19 +2414,13 @@ fn parse_song_pass(
                             err(format!("stage={}: how wide the players sit, 0 to 1", v))
                         })?);
                     } else if let Some(v) = opt.strip_prefix("vln_ring=") {
-                        if v != "long" {
-                            return Err(err(format!("vln_ring={v}: `long`, or leave it out")));
-                        }
+                        only("vln_ring", v, "long").map_err(err)?;
                         long_ring = true;
                     } else if let Some(v) = opt.strip_prefix("vln_stroke=") {
-                        if v != "light" {
-                            return Err(err(format!("vln_stroke={v}: `light`, or leave it out")));
-                        }
+                        only("vln_stroke", v, "light").map_err(err)?;
                         light_stroke = true;
                     } else if let Some(v) = opt.strip_prefix("vln_body=") {
-                        if v != "hollow" {
-                            return Err(err(format!("vln_body={v}: `hollow`, or leave it out")));
-                        }
+                        only("vln_body", v, "hollow").map_err(err)?;
                         hollow_body = true;
                     } else if let Some(v) = opt.strip_prefix("capo=") {
                         gtr_capo = Some(v.parse().ok().filter(|c| *c <= 12).ok_or_else(|| {
@@ -2604,33 +2470,18 @@ fn parse_song_pass(
                             }
                         };
                         track_tuning = Some(i);
-                    } else if let Some((k, v)) = opt.split_once('=').filter(|(k, _)| {
-                        Param::from_name(k).map_or(false, |p| {
-                            p.is_instrument()
-                                || (inst_line && matches!(p, Param::Attack | Param::Release))
-                        })
+                    } else if let Some(knob) = knob_option(opt, |p| {
+                        p.is_instrument() || (inst_line && matches!(p, Param::Attack | Param::Release))
                     }) {
-                        let value = v
-                            .parse_finite::<f32>()
-                            .map_err(|_| err(format!("invalid {} '{}'", k, v)))?;
-                        let param = Param::from_name(k).unwrap();
-                        if let Some(w) = clamp_warning(param, value) {
-                            warnings.push(err(w));
-                        }
+                        let (param, value) = knob.map_err(err)?;
+                        warnings.extend(clamp_warning(param, value).map(err));
                         inst_opts.push((param, value));
-                    } else if let Some((k, v)) = opt.split_once('=').filter(|(k, _)| {
-                        Param::from_name(k).map_or(false, |p| {
-                            p.is_strip() || p.is_strip_comp_knob() || p.is_strip_insert()
-                        })
-                    }) {
-                        let value = v
-                            .parse_finite::<f32>()
-                            .map_err(|_| err(format!("invalid {} '{}'", k, v)))?;
-                        let param = Param::from_name(k).unwrap();
-                        if let Some(w) = clamp_warning(param, value) {
-                            warnings.push(err(w));
-                        }
-                        mix_opts.push((param, value));
+                    } else if let Some(knob) =
+                        knob_option(opt, |p| p.is_strip() || p.is_strip_comp_knob() || p.is_strip_insert())
+                    {
+                        let (param, value) = knob.map_err(err)?;
+                        warnings.extend(clamp_warning(param, value).map(err));
+                        strip.knobs.push((param, value));
                     } else if let Some(kit) = opt.strip_prefix("kit=") {
                         // A drum track: `kit=909` gives the track a 909
                         // board of its own on its own channel (the first
@@ -2653,9 +2504,9 @@ fn parse_song_pass(
                             // the 909 says so too: a new board starts where
                             // the panel's knobs stand
                             let turned = own == crate::drums::Kit::Break;
-                            mix_opts.push((Param::DrumKit, turned as u8 as f32));
+                            strip.knobs.push((Param::DrumKit, turned as u8 as f32));
                             let which = crate::drums::Kit::ALL_909.iter().position(|&k| k == own);
-                            mix_opts.push((Param::Drum909, which.unwrap_or(0) as f32));
+                            strip.knobs.push((Param::Drum909, which.unwrap_or(0) as f32));
                             let board = crate::drums::kit_channel(kit_boards - 1);
                             kits.push((board, own));
                             board
@@ -2709,9 +2560,7 @@ fn parse_song_pass(
                         // note-on, and this declares which beat that is —
                         // checked after parsing, so removing some other
                         // note can never silently shift the vocal
-                        let b = v
-                            .parse_finite::<f64>()
-                            .map_err(|_| err(format!("invalid wav_at '{}'", v)))?;
+                        let b: f64 = number("wav_at", v).map_err(err)?;
                         if b < 0.0 {
                             return Err(err("wav_at must be >= 0".into()));
                         }
@@ -2758,28 +2607,19 @@ fn parse_song_pass(
                         let path = file_named(v, folder).map_err(err)?;
                         smp_data = Some(recordings.tape(&path).map_err(err)?);
                     } else if smp.is_some() && opt.starts_with("bits=") {
-                        let v = &opt[5..];
-                        let n: u32 = v
-                            .parse()
-                            .map_err(|_| err(format!("invalid bits '{}'", v)))?;
+                        let n: u32 = number("bits", &opt[5..]).map_err(err)?;
                         if !(4..=16).contains(&n) {
                             return Err(err("bits must be 4-16".into()));
                         }
                         smp_bits = Some(n);
                     } else if smp.is_some() && opt.starts_with("rate=") {
-                        let v = &opt[5..];
-                        let n: u32 = v
-                            .parse()
-                            .map_err(|_| err(format!("invalid rate '{}'", v)))?;
+                        let n: u32 = number("rate", &opt[5..]).map_err(err)?;
                         if !(2000..=96000).contains(&n) {
                             return Err(err("rate must be 2000-96000 Hz".into()));
                         }
                         smp_rate = Some(n);
                     } else if smp.is_some() && opt.starts_with("beats=") {
-                        let v = &opt[6..];
-                        let n: f64 = v
-                            .parse_finite()
-                            .map_err(|_| err(format!("invalid beats '{}'", v)))?;
+                        let n: f64 = number("beats", &opt[6..]).map_err(err)?;
                         if n <= 0.0 {
                             return Err(err("beats must be positive".into()));
                         }
@@ -2811,12 +2651,10 @@ fn parse_song_pass(
                 if light_stroke && (vln_preset.is_some() || bowed.is_none()) {
                     return Err(err("vln_stroke= belongs to a plain violin, viola, cello or contrabass track, not violin=".into()));
                 }
+                let guitars_own = gtr_capo.is_some() || gtr_grid.is_some() || gtr_damp.is_some() || gtr_gauge6.is_some();
                 let mut gtr_score = None;
                 let mut vln_score = None;
                 if let Some(preset) = gtr_preset {
-                    if inst_kind.is_some() {
-                        return Err(err("a track plays one instrument".into()));
-                    }
                     if track_tuning.is_some() {
                         return Err(err("a guitar is tuned with tune= (standard dropd ... or \
                                         six notes low to high), not tuning="
@@ -2859,10 +2697,7 @@ fn parse_song_pass(
                         },
                     ));
                 } else if let Some(family) = bowed {
-                    if inst_kind.is_some() {
-                        return Err(err("a track plays one instrument".into()));
-                    }
-                    if gtr_capo.is_some() || gtr_grid.is_some() || gtr_damp.is_some() || gtr_gauge6.is_some() || gtr_mics.is_some() {
+                    if guitars_own || gtr_mics.is_some() {
                         return Err(err("capo=, grid=, damp=, gauge6= and mics= belong to a guitar track".into()));
                     }
                     if track_tuning.is_some() {
@@ -2890,14 +2725,7 @@ fn parse_song_pass(
                         hollow_body,
                     }));
                 } else if let Some(preset) = vln_preset {
-                    if inst_kind.is_some() {
-                        return Err(err("a track plays one instrument".into()));
-                    }
-                    if gtr_capo.is_some()
-                        || gtr_grid.is_some()
-                        || gtr_damp.is_some()
-                        || gtr_gauge6.is_some()
-                    {
+                    if guitars_own {
                         return Err(err("capo=, grid=, damp= and gauge6= belong to a guitar track".into()));
                     }
                     if track_tuning.is_some() {
@@ -3023,22 +2851,21 @@ fn parse_song_pass(
                         if !smp_mode_set {
                             cfg.mode = crate::sampler::PlayMode::Gate;
                         }
+                        // of so many seconds of tape, those between start= and end=
+                        let region = |total: f64| {
+                            let end = if cfg.end > 0.0 { (cfg.end as f64).min(total) } else { total };
+                            (end - (cfg.start as f64).min(total)).max(0.0)
+                        };
                         // one slice's length in beats, the picks' default
                         let beats = match (smp_beats, smp_bounce) {
                             (Some(b), _) => b,
                             (None, Some(k)) => {
                                 let (a, b) = (bounce_lines[k].2, bounce_lines[k].3);
-                                let total = (b - a) * 60.0 / bpm;
-                                let r0 = (cfg.start as f64).min(total);
-                                let r1 = if cfg.end > 0.0 { (cfg.end as f64).min(total) } else { total };
-                                (r1 - r0).max(0.0) * bpm / 60.0
+                                region((b - a) * 60.0 / bpm) * bpm / 60.0
                             }
                             (None, None) => {
-                                let rate = data.rate.max(1) as f64;
-                                let total = data.frames() as f64 / rate;
-                                let r0 = (cfg.start as f64).min(total);
-                                let r1 = if cfg.end > 0.0 { (cfg.end as f64).min(total) } else { total };
-                                (r1 - r0).max(0.0) / cfg.speed.max(0.03) as f64 * bpm / 60.0
+                                let total = data.frames() as f64 / data.rate.max(1) as f64;
+                                region(total) / cfg.speed.max(0.03) as f64 * bpm / 60.0
                             }
                         };
                         let one = beats / cfg.slices as f64;
@@ -3130,21 +2957,7 @@ fn parse_song_pass(
                     return Err(err("words= needs a vox track, no other sings words".into()));
                 }
                 mix.words_wait |= words_wait;
-                if let Some(spec) = shape_spec {
-                    let shaper = crate::inserts::Shaper::parse(&spec, shape_beats).map_err(err)?;
-                    // one strip per channel: a later shape on a shared
-                    // board replaces the earlier one
-                    mix.shapers.retain(|(c, _)| *c != channel);
-                    mix.shapers.push((channel, shaper));
-                } else if shape_beats.is_some() {
-                    return Err(err("shape_beats= needs a shape= on the same track".into()));
-                }
-                if let Some(spec) = track_duck_from {
-                    duck_from.push((line_no, channel, spec));
-                }
-                if let Some(hits) = track_duck_at {
-                    push_duck_hits(&mut events, &mut mix, channel, &hits);
-                }
+                strip.settle(line_no, channel, &mut mix, &mut events, &mut duck_from).map_err(err)?;
                 for (dest, spec) in track_routes {
                     xmod_from.push((line_no, channel, dest, spec));
                 }
@@ -3159,13 +2972,6 @@ fn parse_song_pass(
                 if let Some(set) = track_pitches {
                     mix.gran_pitches.retain(|(c, _)| *c != channel);
                     mix.gran_pitches.push((channel, set));
-                }
-                for (param, value) in mix_opts {
-                    events.push((
-                        0.0,
-                        1,
-                        param_event(param, value, channel),
-                    ));
                 }
                 track_channels.push((name, channel));
                 let guitar = gtr_score.map(|g| {
@@ -3216,10 +3022,7 @@ fn parse_song_pass(
                         ));
                     }
                     track_beat = 0.0;
-                    mode = TrackMode::Phase {
-                        track: idx,
-                        current: None,
-                    };
+                    mode = TrackMode::Lane { of: Lane::Phase(idx), current: None };
                     continue;
                 }
                 let (channel, pname) =
@@ -3273,11 +3076,7 @@ fn parse_song_pass(
                     }
                     if let Some(base) = base {
                         bases.push(events.len());
-                        events.push((
-                            0.0,
-                            1,
-                            param_event(param, base, channel),
-                        ));
+                        events.push((0.0, 1, param_event(param, base, channel)));
                     }
                     for sname in names.split(',').filter(|s| !s.is_empty()) {
                         let &(a, b) = sections.get(sname).ok_or_else(|| {
@@ -3294,20 +3093,12 @@ fn parse_song_pass(
                                 events.push((beat, 1, param_event(param, v, channel)));
                             }
                         } else {
-                            events.push((
-                                a,
-                                1,
-                                param_event(param, value, channel),
-                            ));
+                            events.push((a, 1, param_event(param, value, channel)));
                         }
                         during.push((param, channel, a, b, first..events.len()));
                         if let Some(base) = base {
                             bases.push(events.len());
-                            events.push((
-                                b,
-                                1,
-                                param_event(param, base, channel),
-                            ));
+                            events.push((b, 1, param_event(param, base, channel)));
                         }
                     }
                     mode = TrackMode::None;
@@ -3321,16 +3112,12 @@ fn parse_song_pass(
                 }
                 if pname == "bpm" && channel == 0 {
                     track_beat = 0.0;
-                    mode = TrackMode::Tempo { current: None };
+                    mode = TrackMode::Lane { of: Lane::Tempo, current: None };
                     continue;
                 }
                 let param = lane_param(channel, pname, &instruments).map_err(&err)?;
                 track_beat = 0.0;
-                mode = TrackMode::Automation {
-                    param,
-                    current: None,
-                    channel,
-                };
+                mode = TrackMode::Lane { of: Lane::Knob(param, channel), current: None };
             }
             _ => match &mut mode {
                 TrackMode::None => {
@@ -3374,6 +3161,19 @@ fn parse_song_pass(
                         (.., Some(_)) => By::Drums,
                         _ => By::Keys,
                     };
+                    // swing: every offbeat 16th in the pair leans late by (swing - 0.5)
+                    // of the pair; the cursor stays on the grid so durations
+                    // never accumulate error
+                    let lean = |beat: f64| {
+                        let late = swing != 0.5 && (beat.rem_euclid(0.5) - 0.25).abs() < 1e-6;
+                        if late { (swing - 0.5) * 0.5 } else { 0.0 }
+                    };
+                    // gate means "a small separation", not a fraction of ANY
+                    // note: proportional for short notes, capped at 80 ms for
+                    // long ones (gate 0.98 on a 128-beat pad must not cut beats
+                    // of held keys). The cap uses the base bpm; a tempo lane
+                    // stretches it with everything else.
+                    let gap = |dur: f64| ((1.0 - gate) * dur).min(GATE_GAP_MAX_S * bpm / 60.0);
                     let line = expand_groups(&written).map_err(err)?;
                     let tokens = tokenize(&line).map_err(err)?;
                     for (token, played) in phrases.steps(tokens, bar).map_err(err)? {
@@ -3443,15 +3243,8 @@ fn parse_song_pass(
                                     .map(&err),
                             );
                             let vel = vel.clamp(0.0, 1.0);
-                            let ph = track_beat.rem_euclid(0.5);
-                            let lean = if swing != 0.5 && (ph - 0.25).abs() < 1e-6 {
-                                (swing - 0.5) * 0.5
-                            } else {
-                                0.0
-                            };
-                            let sound_beat = (track_beat + shift + lean).max(0.0);
-                            let gap = ((1.0 - gate) * dur).min(GATE_GAP_MAX_S * bpm / 60.0);
-                            let off_beat = sound_beat + dur - gap;
+                            let sound_beat = (track_beat + shift + lean(track_beat)).max(0.0);
+                            let off_beat = sound_beat + dur - gap(dur);
                             for mut hit in picks.iter().copied() {
                                 hit.velocity = vel;
                                 events.push((sound_beat, 2, EventKind::SliceOn { channel, hit }));
@@ -3473,29 +3266,21 @@ fn parse_song_pass(
                         // `[C4>D4 G4]`, `[..]>-12`); split them off too
                         let (token, mut bends) = split_bends(&token)
                             .map_err(|m| err(format!("token '{}': {}", token, m)))?;
-                        let (mut notes, dur, vel, shift, mut fine) =
-                            parse_note_token(&token, vel, len, drums)
-                                .map_err(|m| err(format!("token '{}': {}", token, m)))?;
+                        let said = |m: String| err(format!("token '{token}': {m}"));
+                        let (mut notes, dur, vel, shift, mut fine) = parse_note_token(&token, vel, len, drums).map_err(said)?;
                         let (dur, vel, shift) = (dur * played.stretch, vel * played.vel, shift * played.stretch);
                         if played.semitones != 0 {
                             if drums.is_some() {
-                                return Err(err(format!("token '{token}': a drum hit has no pitch to move")));
+                                return Err(said("a drum hit has no pitch to move".into()));
                             }
-                            transpose(&mut notes, &mut fine, &mut bends, played.semitones)
-                                .map_err(|m| err(format!("token '{token}': {m}")))?;
+                            transpose(&mut notes, &mut fine, &mut bends, played.semitones).map_err(said)?;
                         }
                         if !bends.is_empty() {
                             if notes.is_empty() {
-                                return Err(err(format!(
-                                    "token '{}': a rest has no pitch to bend",
-                                    token
-                                )));
+                                return Err(said("a rest has no pitch to bend".into()));
                             }
                             if drums.is_some() {
-                                return Err(err(format!(
-                                    "token '{}': a drum hit has no pitch to bend",
-                                    token
-                                )));
+                                return Err(said("a drum hit has no pitch to bend".into()));
                             }
                         }
                         // the track's own vel= is clamped already: this is an
@@ -3505,16 +3290,7 @@ fn parse_song_pass(
                                 .map(&err),
                         );
                         let vel = vel.clamp(0.0, 1.0);
-                        // swing: every offbeat 16th in the pair leans late
-                        // by (swing - 0.5) of the pair; the cursor stays
-                        // on the grid so durations never accumulate error
-                        let ph = track_beat.rem_euclid(0.5);
-                        let lean = if swing != 0.5 && (ph - 0.25).abs() < 1e-6 {
-                            (swing - 0.5) * 0.5
-                        } else {
-                            0.0
-                        };
-                        let sound_beat = (track_beat + shift + lean).max(0.0);
+                        let sound_beat = (track_beat + shift + lean(track_beat)).max(0.0);
                         places.notes(sound_beat, vel, &notes, &fine);
                         // A `root=bass` tuning roots itself on this chord's
                         // lowest note (adaptive just intonation)
@@ -3548,19 +3324,12 @@ fn parse_song_pass(
                         };
                         if let Some(lyric) = lyric {
                             if channel != crate::vox::VOX_CHANNEL {
-                                return Err(err(format!(
-                                    "token '{}': lyrics need a vox track (add `vox` to the track line)",
-                                    token
-                                )));
+                                return Err(said("lyrics need a vox track (add `vox` to the track line)".into()));
                             }
                             if notes.is_empty() {
-                                return Err(err(format!(
-                                    "token '{}': a lyric needs a note to ride on, not a rest",
-                                    token
-                                )));
+                                return Err(said("a lyric needs a note to ride on, not a rest".into()));
                             }
-                            let syl = crate::vox::parse_lyric(lyric)
-                                .map_err(|m| err(format!("token '{}': {}", token, m)))?;
+                            let syl = crate::vox::parse_lyric(lyric).map_err(said)?;
                             // The vowel owns the beat: the syllable
                             // fires early by its onset length, so the
                             // consonants speak into the note and the
@@ -3583,24 +3352,14 @@ fn parse_song_pass(
                                 },
                             ));
                         }
-                        // gate means "a small separation", not a fraction
-                        // of ANY note: proportional for short notes,
-                        // capped at 80 ms for long ones — gate 0.98 on a
-                        // 128-beat pad must not cut beats of held keys.
-                        // (The cap uses the base bpm; a tempo lane
-                        // stretches it with everything else.)
-                        let gap = ((1.0 - gate) * dur).min(GATE_GAP_MAX_S * bpm / 60.0);
-                        let off_beat = sound_beat + dur - gap;
+                        let off_beat = sound_beat + dur - gap(dur);
                         // A tuned note (the track's tuning=, `+13.7c`,
                         // `220hz`) plays the key nearest its pitch that the
                         // track is not holding at another pitch, and tells
                         // the engine the cents from that key's 12-TET pitch
                         let tuned = tuning.is_some() || fine.iter().any(|f| *f != Fine::Key);
                         if drums.is_some() && fine.iter().any(|f| *f != Fine::Key) {
-                            return Err(err(format!(
-                                "token '{}': a drum hit has no pitch to tune",
-                                token
-                            )));
+                            return Err(said("a drum hit has no pitch to tune".into()));
                         }
                         let mut keys = notes.clone();
                         let mut tunes: Vec<Option<f32>> = vec![None; notes.len()];
@@ -3622,21 +3381,14 @@ fn parse_song_pass(
                             // (a plain note moves off a key a tuned one holds)
                             if tuned || busy(note) {
                                 let Some((near, _)) = crate::tuning::nearest_key(hz) else {
-                                    return Err(err(format!(
-                                        "token '{}': {:.2} Hz is off the keyboard",
-                                        token, hz
-                                    )));
+                                    return Err(said(format!("{hz:.2} Hz is off the keyboard")));
                                 };
                                 let key = (0..=12i32)
                                     .flat_map(|d| [d, -d])
                                     .map(|d| near as i32 + d)
                                     .find(|&k| (0..=127).contains(&k) && !busy(k as u8))
-                                    .ok_or_else(|| {
-                                        err(format!(
-                                            "token '{}': every key near {:.2} Hz is held at another pitch",
-                                            token, hz
-                                        ))
-                                    })? as u8;
+                                    .ok_or_else(|| said(format!("every key near {hz:.2} Hz is held at another pitch")))?
+                                    as u8;
                                 keys[k] = key;
                                 // (a pitch exactly on its key sends none)
                                 let cents = 1200.0
@@ -3650,29 +3402,13 @@ fn parse_song_pass(
                         }
                         for (k, &note) in keys.iter().enumerate() {
                             if let Some(cents) = tunes[k] {
-                                events.push((
-                                    sound_beat,
-                                    2,
-                                    EventKind::Tune {
-                                        note,
-                                        channel,
-                                        cents,
-                                    },
-                                ));
+                                events.push((sound_beat, 2, EventKind::Tune { note, channel, cents }));
                             }
                             // (the off beat, seconds below, like a bend's)
                             if growls || synth_of(channel, &instruments).is_some() {
                                 events.push((sound_beat, 2, EventKind::Length { channel, seconds: off_beat }));
                             }
-                            events.push((
-                                sound_beat,
-                                2,
-                                EventKind::NoteOn {
-                                    note,
-                                    velocity: vel,
-                                    channel,
-                                },
-                            ));
+                            events.push((sound_beat, 2, EventKind::NoteOn { note, velocity: vel, channel }));
                         }
                         for &note in &keys {
                             events.push((off_beat, 0, EventKind::NoteOff { note, channel }));
@@ -3694,16 +3430,8 @@ fn parse_song_pass(
                                 _ => target.semitones_from(notes[k]),
                             };
                             if semitones != 0.0 {
-                                events.push((
-                                    sound_beat,
-                                    3,
-                                    EventKind::Bend {
-                                        note,
-                                        channel,
-                                        semitones,
-                                        seconds: off_beat,
-                                    },
-                                ));
+                                let seconds = off_beat;
+                                events.push((sound_beat, 3, EventKind::Bend { note, channel, semitones, seconds }));
                             }
                         }
                         track_beat += dur;
@@ -3711,12 +3439,9 @@ fn parse_song_pass(
                     places.end(track_beat);
                     note_spans.push((first_event, events.len(), track));
                 }
-                TrackMode::Automation {
-                    param,
-                    current,
-                    channel,
-                } => {
-                    let (param, channel) = (*param, *channel);
+                TrackMode::Lane { of, current } => {
+                    let of = *of;
+                    let channel = if let Lane::Knob(_, channel) = of { channel } else { 0 };
                     let tokens = lane_tokens(&written, &mut phrases).map_err(err)?;
                     let last = tokens.len().saturating_sub(1);
                     for (ti, (token, played)) in tokens.into_iter().enumerate() {
@@ -3733,204 +3458,98 @@ fn parse_song_pass(
                             // A generative segment: the expression at
                             // control rate for its duration
                             let expr = gens.get(k).ok_or_else(|| err("bad expression".into()))?;
-                            let seg = GenSegment::parse(&token, track_beat)
-                                .map_err(|m| err(format!("{}: {}", expr, m)))?;
-                            if seg.dur.is_none() && ti != last {
-                                return Err(err(format!(
-                                    "{} with no duration runs to the end of the song, so it \
-                                     ends its lane; give it one ({}:16) to go on",
-                                    expr, expr
-                                )));
-                            }
-                            let (points, warn) = seg
-                                .run(expr, param, *current, gen)
-                                .map_err(|m| err(format!("{}: {}", expr, m)))?;
-                            warnings.extend(warn.map(&err));
-                            for &(beat, v) in &points {
-                                events.push((beat, 1, param_event(param, v, channel)));
-                            }
-                            if let Some(&(_, last)) = points.last() {
-                                *current = Some(last);
-                            }
-                            track_beat = seg.end(gen).max(track_beat);
-                            continue;
-                        }
-                        let seg = parse_automation_token(&token)
-                            .map_err(|m| err(format!("token '{}': {}", token, m)))?;
-                        warnings.extend(idle_shape(&token).map(&err));
-                        places.lane(&seg);
-                        match seg {
-                            AutoToken::Hold(dur) => track_beat += dur,
-                            AutoToken::Set(value) => {
-                                if let Some(w) = clamp_warning(param, value) {
-                                    warnings.push(err(w));
-                                }
-                                events.push((
-                                    track_beat,
-                                    1,
-                                    param_event(param, value, channel),
-                                ));
-                                *current = Some(value);
-                            }
-                            AutoToken::Ramp { to, dur, shape } => {
-                                if let Some(w) = clamp_warning(param, to) {
-                                    warnings.push(err(w));
-                                }
-                                let from = current.ok_or_else(|| {
-                                    err(format!(
-                                        "token '{}': first token of an automate track must be a plain starting value",
-                                        token
-                                    ))
-                                })?;
-                                emit_ramp(
-                                    &mut events,
-                                    param,
-                                    channel,
-                                    from,
-                                    to,
-                                    track_beat,
-                                    dur,
-                                    shape,
-                                );
-                                *current = Some(to);
-                                track_beat += dur;
-                            }
-                        }
-                    }
-                    places.end(track_beat);
-                }
-                TrackMode::Tempo { current } => {
-                    for (token, played) in lane_tokens(&written, &mut phrases).map_err(err)? {
-                        let err = |msg: String| err(written_on(played.line, msg));
-                        places.step(&token, &played, By::Lane, 0, track_beat);
-                        if token == "|" {
-                            continue;
-                        }
-                        if let Some(beat) = seek_target(&token) {
-                            track_beat = resolve_seek(beat, &sections, &bars).map_err(err)?;
-                            continue;
-                        }
-                        if let Some(k) = gen_index(&token) {
-                            // The tempo itself from an expression: the
-                            // grid steps land as plain sets
-                            let expr = gens.get(k).ok_or_else(|| err("bad expression".into()))?;
-                            let seg = GenSegment::parse(&token, track_beat)
-                                .map_err(|m| err(format!("{}: {}", expr, m)))?;
-                            let points = seg
-                                .run_untimed(expr, *current, "the tempo lane sets the clock t runs on")
-                                .map_err(|m| err(format!("{}: {}", expr, m)))?;
-                            for &(beat, v) in &points {
-                                if !(20.0..=MAX_SONG_BPM).contains(&v) {
+                            let said = |m: String| err(format!("{expr}: {m}"));
+                            let seg = GenSegment::parse(&token, track_beat).map_err(said)?;
+                            let points = match of {
+                                Lane::Knob(..) if seg.dur.is_none() && ti != last => {
                                     return Err(err(format!(
-                                        "{}: bpm {} at beat {} (bpm must be 20-{MAX_SONG_BPM})",
-                                        expr, v, beat
+                                        "{expr} with no duration runs to the end of the song, so it \
+                                         ends its lane; give it one ({expr}:16) to go on"
                                     )));
                                 }
-                                tempo_lane.push((beat, AutoToken::Set(v)));
+                                Lane::Knob(param, _) => {
+                                    let (points, warn) = seg.run(expr, param, *current, gen).map_err(said)?;
+                                    warnings.extend(warn.map(err));
+                                    points
+                                }
+                                Lane::Tempo => {
+                                    let why = "the tempo lane sets the clock t runs on";
+                                    seg.run_untimed(expr, *current, why).map_err(said)?
+                                }
+                                Lane::Phase(_) => {
+                                    let why = "a phase lane moves notes before the song's clock is laid out";
+                                    seg.run_untimed(expr, *current, why).map_err(said)?
+                                }
+                            };
+                            let mut from: Option<(f64, f32)> = None;
+                            for &(beat, v) in &points {
+                                match of {
+                                    Lane::Knob(param, channel) => events.push((beat, 1, param_event(param, v, channel))),
+                                    Lane::Tempo => {
+                                        is_tempo(v).map_err(|m| said(format!("bpm {v} at beat {beat} ({m})")))?;
+                                        tempo_lane.push((beat, AutoToken::Set(v)));
+                                    }
+                                    // a jump to its first value, then straight
+                                    // lines, each held to the ramp rule
+                                    Lane::Phase(track) => {
+                                        let (at, token) = match from.replace((beat, v)) {
+                                            None => (beat, AutoToken::Set(v)),
+                                            Some((at, from)) => {
+                                                let (dur, shape) = (beat - at, Shape::Lin);
+                                                check_phase_ramp(from, v, dur, shape)
+                                                    .map_err(|m| said(format!("at beat {at:.3}: {m}")))?;
+                                                (at, AutoToken::Ramp { to: v, dur, shape })
+                                            }
+                                        };
+                                        phase_lanes.entry(track).or_default().push((at, token));
+                                    }
+                                }
                             }
-                            if let Some(&(_, last)) = points.last() {
-                                *current = Some(last);
-                            }
-                            track_beat += seg.dur.unwrap_or(0.0);
+                            *current = points.last().map(|p| p.1).or(*current);
+                            track_beat = match of {
+                                Lane::Knob(..) => seg.end(gen).max(track_beat),
+                                _ => track_beat + seg.dur.unwrap_or(0.0),
+                            };
                             continue;
                         }
-                        let seg = parse_automation_token(&token)
-                            .map_err(|m| err(format!("token '{}': {}", token, m)))?;
-                        warnings.extend(idle_shape(&token).map(&err));
+                        let said = |m: String| err(format!("token '{token}': {m}"));
+                        let seg = parse_automation_token(&token).map_err(said)?;
+                        warnings.extend(idle_shape(&token).map(err));
                         places.lane(&seg);
-                        match seg {
-                            AutoToken::Hold(dur) => track_beat += dur,
-                            AutoToken::Set(value) => {
-                                if !(20.0..=MAX_SONG_BPM).contains(&value) {
-                                    return Err(err(format!("bpm must be 20-{MAX_SONG_BPM}")));
-                                }
-                                tempo_lane.push((track_beat, AutoToken::Set(value)));
-                                *current = Some(value);
-                            }
-                            AutoToken::Ramp { to, dur, shape } => {
-                                if current.is_none() {
-                                    return Err(
-                                        err("first bpm token must be a plain value".into()),
-                                    );
-                                }
-                                if !(20.0..=MAX_SONG_BPM).contains(&to) {
-                                    return Err(err(format!("bpm must be 20-{MAX_SONG_BPM}")));
-                                }
-                                tempo_lane.push((track_beat, AutoToken::Ramp { to, dur, shape }));
-                                *current = Some(to);
+                        let (to, ramp) = match seg {
+                            AutoToken::Hold(dur) => {
                                 track_beat += dur;
+                                continue;
                             }
-                        }
-                    }
-                    places.end(track_beat);
-                }
-                TrackMode::Phase { track, current } => {
-                    let track = *track;
-                    for (token, played) in lane_tokens(&written, &mut phrases).map_err(err)? {
-                        let err = |msg: String| err(written_on(played.line, msg));
-                        places.step(&token, &played, By::Lane, 0, track_beat);
-                        if token == "|" {
-                            continue;
-                        }
-                        if let Some(beat) = seek_target(&token) {
-                            track_beat = resolve_seek(beat, &sections, &bars).map_err(err)?;
-                            continue;
-                        }
-                        if let Some(k) = gen_index(&token) {
-                            // The phase from an expression: a jump to its
-                            // first value, then straight lines between the
-                            // control steps, each held to the ramp rule
-                            let expr = gens.get(k).ok_or_else(|| err("bad expression".into()))?;
-                            let seg = GenSegment::parse(&token, track_beat)
-                                .map_err(|m| err(format!("{}: {}", expr, m)))?;
-                            let points = seg
-                                .run_untimed(
-                                    expr,
-                                    *current,
-                                    "a phase lane moves notes before the song's clock is laid out",
-                                )
-                                .map_err(|m| err(format!("{}: {}", expr, m)))?;
-                            let lane = phase_lanes.entry(track).or_default();
-                            for (i, &(beat, v)) in points.iter().enumerate() {
-                                if i == 0 {
-                                    lane.push((beat, AutoToken::Set(v)));
-                                    continue;
-                                }
-                                let (from_beat, from) = points[i - 1];
-                                let dur = beat - from_beat;
-                                check_phase_ramp(from, v, dur, Shape::Lin).map_err(|m| {
-                                    err(format!("{}: at beat {:.3}: {}", expr, from_beat, m))
-                                })?;
-                                lane.push((from_beat, AutoToken::Ramp { to: v, dur, shape: Shape::Lin }));
-                            }
-                            if let Some(&(_, last)) = points.last() {
-                                *current = Some(last);
-                            }
-                            track_beat += seg.dur.unwrap_or(0.0);
-                            continue;
-                        }
-                        let seg = parse_automation_token(&token)
-                            .map_err(|m| err(format!("token '{}': {}", token, m)))?;
-                        warnings.extend(idle_shape(&token).map(&err));
-                        places.lane(&seg);
-                        let lane = phase_lanes.entry(track).or_default();
-                        match seg {
-                            AutoToken::Hold(dur) => track_beat += dur,
-                            AutoToken::Set(value) => {
-                                lane.push((track_beat, AutoToken::Set(value)));
-                                *current = Some(value);
-                            }
+                            AutoToken::Set(to) => (to, None),
                             AutoToken::Ramp { to, dur, shape } => {
-                                let from = current.ok_or_else(|| {
-                                    err("first phase token must be a plain value".into())
-                                })?;
-                                check_phase_ramp(from, to, dur, shape)
-                                    .map_err(|m| err(format!("token '{}': {}", token, m)))?;
-                                lane.push((track_beat, AutoToken::Ramp { to, dur, shape }));
-                                *current = Some(to);
-                                track_beat += dur;
+                                let from = current.ok_or_else(|| said("a lane starts with a plain value".into()))?;
+                                (to, Some((from, dur, shape)))
+                            }
+                        };
+                        match of {
+                            Lane::Knob(param, channel) => {
+                                warnings.extend(clamp_warning(param, to).map(err));
+                                match ramp {
+                                    None => events.push((track_beat, 1, param_event(param, to, channel))),
+                                    Some((from, dur, shape)) => {
+                                        emit_ramp(&mut events, param, channel, from, to, track_beat, dur, shape)
+                                    }
+                                }
+                            }
+                            Lane::Tempo => {
+                                is_tempo(to).map_err(err)?;
+                                tempo_lane.push((track_beat, seg));
+                            }
+                            Lane::Phase(track) => {
+                                if let Some((from, dur, shape)) = ramp {
+                                    check_phase_ramp(from, to, dur, shape).map_err(said)?;
+                                }
+                                phase_lanes.entry(track).or_default().push((track_beat, seg));
                             }
                         }
+                        *current = Some(to);
+                        track_beat += ramp.map_or(0.0, |(_, dur, _)| dur);
                     }
                     places.end(track_beat);
                 }
@@ -4077,11 +3696,7 @@ fn parse_song_pass(
     // NAME, defined anywhere in the song; a track may name itself
     for (line_no, channel, dest, spec) in xmod_from {
         let e = |m: String| format!("line {}: {}={}: {}", line_no + 1, dest.option(), spec, m);
-        let src = track_channels
-            .iter()
-            .find(|(t, _)| *t == spec)
-            .map(|(_, c)| *c)
-            .ok_or_else(|| e("no track by that name".into()))?;
+        let src = channel_named(&track_channels, &spec).ok_or_else(|| e("no track by that name".into()))?;
         if dest.needs_pitch_or_filter() && crate::drums::kit_for_channel(channel).is_some() {
             return Err(e(
                 "a kit track has no oscillator or filter to modulate; ringmod_from= and \
@@ -4116,10 +3731,7 @@ fn parse_song_pass(
         if let EventKind::Param { param, channel, .. } = kind {
             if let Some(dest) = crate::xmod::Dest::of_param(*param) {
                 if !mix.routes.iter().any(|r| r.dst == *channel && r.dest == dest) {
-                    let track = track_channels
-                        .iter()
-                        .find(|(_, c)| c == channel)
-                        .map_or("?", |(t, _)| t.as_str());
+                    let track = name_on(&track_channels, *channel);
                     return Err(format!(
                         "track '{}' sets {} but names no source: add {}=TRACK to its track line",
                         track,
@@ -4138,11 +3750,7 @@ fn parse_song_pass(
         let e = |m: String| format!("line {}: bus tracks=: {}", line_no + 1, m);
         let mut chans: Vec<u16> = Vec::new();
         for n in &names {
-            let ch = track_channels
-                .iter()
-                .find(|(t, _)| t == n)
-                .map(|(_, c)| *c)
-                .ok_or_else(|| e(format!("no track named '{}'", n)))?;
+            let ch = channel_named(&track_channels, n).ok_or_else(|| e(format!("no track named '{}'", n)))?;
             if crate::voice_manager::bus_for_channel(ch).is_some()
                 || ch == crate::voice_manager::MIX_CHANNEL
             {
@@ -4152,10 +3760,7 @@ fn parse_song_pass(
                 )));
             }
             if let Some((other, _)) = mix.buses.iter().find(|(_, m)| m.contains(&ch)) {
-                let other = track_channels
-                    .iter()
-                    .find(|(_, c)| c == other)
-                    .map_or("?", |(t, _)| t.as_str());
+                let other = name_on(&track_channels, *other);
                 return Err(e(format!("'{}' is already on bus {}", n, other)));
             }
             if !chans.contains(&ch) {
@@ -4205,10 +3810,7 @@ fn parse_song_pass(
                 if *c == channel && *value > 0.0)
         });
         if !deep {
-            let track = track_channels
-                .iter()
-                .find(|(_, c)| *c == channel)
-                .map_or("?", |(t, _)| t.as_str());
+            let track = name_on(&track_channels, channel);
             warnings.push(format!(
                 "'{}' keys its duck but never sets duck= (its depth), so it dips nothing",
                 track
@@ -4225,10 +3827,7 @@ fn parse_song_pass(
             });
             if !read && !unread.contains(channel) {
                 unread.push(*channel);
-                let track = track_channels
-                    .iter()
-                    .find(|(_, c)| c == channel)
-                    .map_or("?", |(t, _)| t.as_str());
+                let track = name_on(&track_channels, *channel);
                 warnings.push(format!(
                     "'{track}' sets duck_level= but no duck_from=TRACK.level reads it"
                 ));
@@ -4238,13 +3837,8 @@ fn parse_song_pass(
 
     // `excite=NAME`: the instrument hears track NAME's raw output
     for (line_no, idx, name) in excite_from {
-        let source = track_channels
-            .iter()
-            .find(|(t, _)| *t == name)
-            .map(|(_, c)| *c)
-            .ok_or_else(|| {
-                format!("line {}: excite={}: no track named '{}'", line_no + 1, name, name)
-            })?;
+        let source = channel_named(&track_channels, &name)
+            .ok_or_else(|| format!("line {}: excite={name}: no track named '{name}'", line_no + 1))?;
         if crate::physical::instrument_for_channel(source) == Some(idx) {
             return Err(format!(
                 "line {}: excite={}: an instrument cannot excite itself",
@@ -4269,10 +3863,7 @@ fn parse_song_pass(
             .iter()
             .any(|(_, _, k)| matches!(k, EventKind::NoteOn { channel: c, .. } if *c == channel))
         {
-            let track = track_channels
-                .iter()
-                .find(|(_, c)| *c == channel)
-                .map_or("?", |(t, _)| t.as_str());
+            let track = name_on(&track_channels, channel);
             warnings.push(format!(
                 "line {}: excite={}: track '{}' plays no notes, so its body never opens to \
                  the input (its notes tune it and hold it open)",
@@ -4336,11 +3927,7 @@ fn parse_song_pass(
     // the mix and keeps it feeding the morph)
     for (line_no, channel, name) in spec_from {
         let e = |m: String| format!("line {}: spec_from={}: {}", line_no + 1, name, m);
-        let source = track_channels
-            .iter()
-            .find(|(t, _)| *t == name)
-            .map(|(_, c)| *c)
-            .ok_or_else(|| e(format!("no track named '{}'", name)))?;
+        let source = channel_named(&track_channels, &name).ok_or_else(|| e(format!("no track named '{}'", name)))?;
         if source == channel {
             return Err(e("a track cannot morph toward itself".into()));
         }
@@ -4357,10 +3944,7 @@ fn parse_song_pass(
                 return Err(if *channel == 0 {
                     format!("{pname} without a track needs a `body` line for the mix bus (e.g. body cathedral)")
                 } else {
-                    let track = track_channels
-                        .iter()
-                        .find(|(_, c)| c == channel)
-                        .map_or("?", |(t, _)| t.as_str());
+                    let track = name_on(&track_channels, *channel);
                     format!("{pname} on track '{track}', which has no body= (e.g. body=glass)")
                 });
             }
@@ -4383,10 +3967,7 @@ fn parse_song_pass(
             } else if send {
                 "the `grains` line's gran_pitches= needs a track with gran_send= to feed it".into()
             } else {
-                let track = track_channels
-                    .iter()
-                    .find(|(_, c)| c == channel)
-                    .map_or("?", |(t, _)| t.as_str());
+                let track = name_on(&track_channels, *channel);
                 format!("gran_pitches= on track '{track}', which has no granular engine (e.g. gran=0.5)")
             });
         }
@@ -4448,13 +4029,8 @@ fn parse_song_pass(
             Some(names) => {
                 let mut chans = Vec::new();
                 for n in &names {
-                    let ch = track_channels
-                        .iter()
-                        .find(|(t, _)| t == n)
-                        .map(|(_, c)| *c)
-                        .ok_or_else(|| {
-                            format!("line {}: bounce {}: no track named '{}'", line_no + 1, name, n)
-                        })?;
+                    let ch = channel_named(&track_channels, n)
+                        .ok_or_else(|| format!("line {}: bounce {name}: no track named '{n}'", line_no + 1))?;
                     if ch == crate::voice_manager::MIX_CHANNEL {
                         return Err(format!(
                             "line {}: bounce {}: the mix is every track; leave tracks= out",
@@ -4536,7 +4112,7 @@ fn parse_song_pass(
         for (m, name, start) in wiring.macros().filter(|_| channel != 0) {
             let shared: Vec<&str> = wiring.moves(m).map(|w| w.param).filter(|p| !p.reaches_track(channel)).map(Param::name).collect();
             if !shared.is_empty() && turned(m, start) {
-                let track = track_channels.iter().find(|t| t.1 == channel).map_or("", |t| &t.0);
+                let track = name_on(&track_channels, channel);
                 warnings.push(format!(
                     "{track}.{0} doesn't move {1}, which every track shares; a macro without a track's name can: `macro all_{0} {2}=...`",
                     name.as_str(),
@@ -4656,6 +4232,102 @@ fn lane_param(channel: u16, name: &str, instruments: &[crate::physical::Instrume
     }
 }
 
+/// The number that `what` was given.
+fn number<N: std::str::FromStr + Copy + Into<f64>>(what: &str, v: &str) -> Result<N, String> {
+    v.parse_finite().map_err(|_| format!("invalid {what} '{v}'"))
+}
+
+/// The names in `a,b,c`.
+fn listed(names: &str) -> Vec<String> {
+    names.split(',').filter(|t| !t.is_empty()).map(str::to_string).collect()
+}
+
+/// An option that knows one word.
+fn only(option: &str, v: &str, word: &str) -> Result<(), String> {
+    (v == word).then_some(()).ok_or_else(|| format!("{option}={v}: `{word}`, or leave it out"))
+}
+
+/// `knob=value` on a line, if it is a knob that `which` lets through.
+fn knob_option(opt: &str, which: impl Fn(Param) -> bool) -> Option<Result<(Param, f32), String>> {
+    let (name, v) = opt.split_once('=')?;
+    let param = Param::from_name(name).filter(|p| which(*p))?;
+    Some(number(name, v).map(|value| (param, value)))
+}
+
+/// Whether a track's option says which instrument it plays.
+fn is_instrument(opt: &str) -> bool {
+    let word = opt.split_once('=').map_or(opt, |(word, _)| word);
+    matches!(word, "synth" | "string" | "modal" | "additive" | "growl" | "guitar" | "violin" | "piano" | "plate")
+        || crate::strings::family::Family::from_name(opt).is_some()
+}
+
+/// What a track's line and a bus's say of their strip.
+#[derive(Default)]
+struct StripLine {
+    shape: Option<String>,
+    shape_beats: Option<f64>,
+    duck_from: Option<String>,
+    duck_at: Option<Vec<f64>>,
+    /// gain= pan= reverb_send= ... duck=: they stand there from beat 0
+    knobs: Vec<(Param, f32)>,
+}
+
+impl StripLine {
+    /// Reads `opt`, if it is one of these. (Its knobs are the caller's.)
+    fn takes(
+        &mut self,
+        opt: &str,
+        sections: &std::collections::HashMap<String, (f64, f64)>,
+        bars: &crate::bars::Bars,
+    ) -> Result<bool, String> {
+        match opt.split_once('=') {
+            Some(("shape", v)) => self.shape = Some(v.to_string()),
+            Some(("shape_beats", v)) => self.shape_beats = Some(number("shape_beats", v)?),
+            Some(("duck_from", v)) => self.duck_from = Some(v.to_string()),
+            Some(("duck_at", v)) => self.duck_at = Some(parse_hit_list(v, sections, bars)?),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// The line is read: its strip is `channel`'s. (`duck_from` waits until
+    /// every track is known.)
+    fn settle(
+        self,
+        line_no: usize,
+        channel: u16,
+        mix: &mut SongMix,
+        events: &mut Vec<RawEvent>,
+        duck_from: &mut Vec<(usize, u16, String)>,
+    ) -> Result<(), String> {
+        if let Some(spec) = self.shape {
+            let shaper = crate::inserts::Shaper::parse(&spec, self.shape_beats)?;
+            // one strip per channel: a later shape on a shared
+            // board replaces the earlier one
+            mix.shapers.retain(|(c, _)| *c != channel);
+            mix.shapers.push((channel, shaper));
+        } else if self.shape_beats.is_some() {
+            return Err("shape_beats= needs a shape= on the same line".into());
+        }
+        duck_from.extend(self.duck_from.map(|spec| (line_no, channel, spec)));
+        if let Some(hits) = self.duck_at {
+            push_duck_hits(events, mix, channel, &hits);
+        }
+        events.extend(self.knobs.iter().map(|&(param, value)| (0.0, 1, param_event(param, value, channel))));
+        Ok(())
+    }
+}
+
+/// The channel of the track or bus called `name`: the first one's, if two are.
+fn channel_named(tracks: &[(String, u16)], name: &str) -> Option<u16> {
+    tracks.iter().find(|t| t.0 == name).map(|t| t.1)
+}
+
+/// What the track or bus on `channel` is called.
+fn name_on(tracks: &[(String, u16)], channel: u16) -> &str {
+    tracks.iter().find(|t| t.1 == channel).map_or("?", |t| &t.0)
+}
+
 /// The channel and parameter a lane's name points at: `cutoff` turns the
 /// panel (channel 0), `lead.cutoff` track `lead`'s own, and
 /// `grains.gran_density` the granular send. `what` is the line's first word.
@@ -4678,16 +4350,7 @@ fn lane_target<'a>(
             (crate::granular::GRAN_SEND_CHANNEL, pname)
         }
         Some((track, pname)) => {
-            let ch = track_channels
-                .iter()
-                .find(|(t, _)| t == track)
-                .map(|(_, c)| *c)
-                .ok_or_else(|| {
-                    format!(
-                        "{what} '{}': no track named '{}' defined above",
-                        name, track
-                    )
-                })?;
+            let ch = channel_named(track_channels, track).ok_or_else(|| format!("{what} '{name}': no track named '{track}' defined above"))?;
             if let Some(param) = Param::from_name(pname) {
                 // (a synth block's own names come first)
                 if synth_of(ch, instruments).is_some_and(|s| s.knob(pname).is_some()) {
@@ -5125,6 +4788,11 @@ fn parse_sampler_option(
     Ok(())
 }
 
+/// Whether a song can go at `bpm`.
+fn is_tempo(bpm: f32) -> Result<(), String> {
+    (20.0..=MAX_SONG_BPM).contains(&bpm).then_some(()).ok_or_else(|| format!("bpm must be 20-{MAX_SONG_BPM}"))
+}
+
 fn emit_ramp(
     events: &mut Vec<RawEvent>,
     param: Param,
@@ -5136,22 +4804,14 @@ fn emit_ramp(
     shape: Shape,
 ) {
     if matches!(shape, Shape::Step) || from == to {
-        events.push((
-            start_beat + dur,
-            1,
-            param_event(param, to, channel),
-        ));
+        events.push((start_beat + dur, 1, param_event(param, to, channel)));
         return;
     }
     let steps = ((dur * AUTOMATION_STEPS_PER_BEAT).ceil() as usize).clamp(1, 4096);
     for k in 1..=steps {
         let t = k as f64 / steps as f64;
         let value = shape.interpolate(from, to, t as f32);
-        events.push((
-            start_beat + dur * t,
-            1,
-            param_event(param, value, channel),
-        ));
+        events.push((start_beat + dur * t, 1, param_event(param, value, channel)));
     }
 }
 
@@ -5633,7 +5293,7 @@ fn parse_duck_key(
             }
         },
     };
-    let find = |name: &str| track_channels.iter().find(|(t, _)| t == name).map(|(_, c)| *c);
+    let find = |name: &str| channel_named(track_channels, name);
     // (a colon may also belong to the track's name)
     let named = source.split('.').next().filter(|n| n.contains(':')).and_then(find).is_some();
     let (source, band) = match source.split_once(':') {
