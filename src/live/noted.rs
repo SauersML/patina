@@ -194,6 +194,12 @@ impl Song {
         self.noted.iter().rfind(|noted| noted.is == stood)?.text.clone()
     }
 
+    /// Did the text with this hash hold something that went with its program? Then the song has yet
+    /// to hear of that, though the note tells of the text.
+    pub(super) fn has_lost(&self, stood: u64) -> bool {
+        self.noted.iter().rfind(|noted| noted.is == stood).is_some_and(|noted| !noted.lost.is_empty())
+    }
+
     /// Did the song say this when it came there, or was to?
     pub(super) fn has_noted(&self, text: &str) -> bool {
         let is = hash(text.as_bytes());

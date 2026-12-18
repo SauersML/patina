@@ -36,10 +36,10 @@ fn text(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
-/// crow's program is stopped there, and crow's editor saves once more what the file says, with
+/// crow's program is stopped there, and crow's editor may save once more what the file says, with
 /// one line more. ada writes another one. Then crow comes back. Every line is there, once, in
 /// crow's file and in the song's.
-fn is_stopped(at: &'static str, saves: bool, every_step: bool) {
+fn is_stopped(at: &'static str, saves: bool, every_step: bool, once_more: bool) {
     let dir = folder(if saves { "reads" } else { "writes" });
     let song = dir.join("x.song");
     std::fs::write(&song, BASS).unwrap();
@@ -57,13 +57,14 @@ fn is_stopped(at: &'static str, saves: bool, every_step: bool) {
     }
     wait(at, || stopped(&own));
     let has = text(&own);
-    if !has.is_empty() {
+    let once_more = once_more && !has.is_empty();
+    if once_more {
         std::fs::write(&own, format!("{has}# more\n")).unwrap();
     }
     drop(crow);
     says(&window, "bpm 120\n", "# later\n");
     let mut lines = vec!["# later\n", if saves { "# saved\n" } else { "# ada\n" }];
-    lines.extend((!has.is_empty()).then_some("# more\n"));
+    lines.extend(once_more.then_some("# more\n"));
     comes_back(&dir, window, &lines, &format!("{at}, {every_step}: {has:?}"));
 }
 
@@ -88,16 +89,43 @@ fn comes_back(dir: &Path, window: House, lines: &[&str], what: &str) {
 fn who_is_stopped_while_the_file_changes_loses_nothing() {
     for every_step in [false, true] {
         for at in ["it lies beside the file", "the note tells of it", "it has its place"] {
-            is_stopped(at, false, every_step);
+            is_stopped(at, false, every_step, true);
+            is_stopped(at, false, every_step, false);
         }
     }
-    is_stopped("the old one has gone", false, true);
+    is_stopped("the old one has gone", false, true, true);
 }
 
 #[test]
 fn who_is_stopped_while_a_save_is_heard_loses_nothing() {
     for at in ["somebody has saved", "the note tells of the save"] {
-        is_stopped(at, true, false);
+        is_stopped(at, true, false, true);
+        is_stopped(at, true, false, false);
+    }
+}
+
+/// The same in the song's file, which ada has. ada comes back, or robin has the file next.
+#[test]
+fn who_is_stopped_while_a_save_in_the_song_is_heard_loses_nothing() {
+    for at in ["somebody has saved", "the note tells of the save"] {
+        for name in ["ada", "robin"] {
+            let dir = folder("song");
+            let song = dir.join("x.song");
+            std::fs::write(&song, BASS).unwrap();
+            let window = House::open(&song, Some("ada")).unwrap();
+            wait("the note", || !find(&song).is_empty());
+            stop(&song, at);
+            let saved = format!("{BASS}# saved\n");
+            std::fs::write(&song, &saved).unwrap();
+            wait(at, || stopped(&song));
+            drop(window);
+            let next = House::open(&song, Some(name)).unwrap();
+            wait(&format!("the save, {at}, {name}"), || next.news(0).text == saved);
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!((next.news(0).text, text(&song)), (saved.clone(), saved), "{at}, {name}");
+            drop(next);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }
 

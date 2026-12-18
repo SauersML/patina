@@ -472,6 +472,12 @@ impl Sheet {
         }
     }
 
+    /// Some of what stood there nobody has heard of, though it's noted. So `look` says it, also if
+    /// it's still the same.
+    pub fn unheard(&mut self, is_it: impl Fn(u64) -> bool) {
+        self.were.iter_mut().filter(|before| is_it(before.stood)).for_each(|before| before.read = 0);
+    }
+
     /// Nobody needs the file any more, so it gives its place to none. Who has it open can
     /// still write for a moment, and `look` says so. False: it stays.
     pub fn go(&mut self) -> bool {

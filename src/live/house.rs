@@ -1010,6 +1010,7 @@ impl Host {
             }
         };
         sheet.inherit();
+        sheet.unheard(|stood| room.song.has_lost(stood));
         sheet.note(Some(room.song.note(None)));
         room.own = matches!(self.paper, Paper::Own(_));
         self.inner.send(&mut room);
