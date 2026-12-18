@@ -1,0 +1,29 @@
+name: ended after every step
+# Lab only, never for main. The program is killed after each step of a save. Is the song there every time?
+# And on the Mac once more: an editor saves at the very moment of our own save, better aimed than the last time.
+on:
+  push:
+    branches: [lab/ends]
+permissions:
+  contents: read
+jobs:
+  ends:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["windows-latest", "ubuntu-24.04", "macos-latest"]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - run: 'cargo test --features editor --lib -- --exact tune::desk::tests::wherever_a_save_is_ended_the_song_is_there --nocapture'
+      - if: ${{ !cancelled() }}
+        run: 'cargo test --features editor --lib -- tune:: surface:: sing:: song::'
+      - if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: 'git apply lab/storm.patch && ONLY_NOW=1 cargo test --features editor --lib -- --exact tune::desk::storm::storm --nocapture'

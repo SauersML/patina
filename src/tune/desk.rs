@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 pub(crate) mod places;
+use places::did;
 
 /// One thing done by hand. Notes count from 0 here, as in `Analysis`.
 #[derive(Clone, Debug)]
@@ -757,12 +758,13 @@ pub(crate) fn fill(path: &Path, text: &[u8]) -> std::io::Result<()> {
     /// "Not on this disk": a network drive on a Mac can't say when it's there.
     const CANNOT: [i32; 2] = if cfg!(target_os = "macos") { [45, 102] } else { [22, 95] };
     let mut f = std::fs::File::options().write(true).create_new(true).open(path)?;
+    did("a new file is there, with nothing in it");
     // (until it's on the disk a power cut can leave it empty, though it has its name)
     let done = f.write_all(text).and_then(|()| match f.sync_all() {
         Err(e) if cfg!(unix) && e.raw_os_error().is_some_and(|n| CANNOT.contains(&n)) => Ok(()),
         done => done,
     });
-    done.inspect_err(|_| drop(std::fs::remove_file(path)))
+    done.inspect(|_| did("the new file is whole")).inspect_err(|_| drop(std::fs::remove_file(path)))
 }
 
 pub(crate) fn read(path: &Path) -> Result<String, String> {
@@ -808,12 +810,17 @@ fn put_away(left: &Path, song: &Path, known: [&str; 2]) -> std::io::Result<Optio
     let Ok(text) = std::fs::read(left) else { return Ok(None) };
     if known.iter().any(|known| known.as_bytes() == text) {
         let _ = std::fs::remove_file(left);
+        did("what nobody needs is deleted");
         return Ok(None);
     }
     let name = |n: u32| song.with_extension(if n == 1 { "before.song".to_string() } else { format!("before-{n}.song") });
     let stays = |e: std::io::Error| std::io::Error::new(e.kind(), format!("{e}. A save of somebody else's is in {}", left.display()));
-    first_free(name, |to| places::place(left, to)).map(Some).map_err(stays)
+    let done = first_free(name, |to| places::place(left, to)).map(Some).map_err(stays);
+    done.inspect(|_| did("somebody's save has a name that everybody sees"))
 }
+
+/// An editor that has found a file to write in it has emptied it after so long.
+const AN_EDITOR: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// The new file comes to the song's place, and what stood there has the new one's name
 /// then. If that isn't what had been read there, it goes back: somebody was faster. (An
@@ -827,6 +834,9 @@ fn change_places(new: &Path, path: &Path, old: &Path, was: &str) -> std::io::Res
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the song is read-only, so it stays as it is"));
     }
     std::fs::set_permissions(new, may)?;
+    did("the new file has the song's permissions");
+    #[cfg(windows)]
+    let _held = places::hold(path)?;
     // (last of all, for a slow disk takes its time over the new one)
     if !is_read(path)? {
         return Ok(false);
@@ -834,11 +844,24 @@ fn change_places(new: &Path, path: &Path, old: &Path, was: &str) -> std::io::Res
     #[cfg(test)]
     tests::meanwhile();
     match places::exchange(new, path, old) {
-        // (a stick, where a file has one name only: a save in the same instant as ours is lost)
-        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return std::fs::rename(new, path).map(|()| true),
+        // (on Windows only a new file that somebody puts there in the same instant is lost, and on
+        // a stick, where a file has one name only, any save in it)
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+            std::fs::rename(new, path)?;
+            did("the new file has replaced the song");
+            return Ok(true);
+        }
         done => done?,
     }
-    if is_read(new).unwrap_or(false) {
+    // (an editor may have found this file before ours took the name, and empties it only now)
+    let look_again = || {
+        #[cfg(test)]
+        tests::meanwhile();
+        std::thread::sleep(AN_EDITOR);
+        did("it is time for the second look");
+        is_read(new)
+    };
+    if is_read(new).and_then(|same| if same { look_again() } else { Ok(false) }).unwrap_or(false) {
         return Ok(true);
     }
     #[cfg(test)]
@@ -864,6 +887,7 @@ mod tests {
     use super::super::{pyin, PitchSet};
     use super::*;
     use std::cell::{Cell, RefCell};
+    use std::io::BufRead;
 
     const REST: f64 = f64::NAN;
 
@@ -872,6 +896,10 @@ mod tests {
         static MEANWHILE: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
         /// Or two files can't change places on this disk, as on Windows.
         static CAN_SWAP: Cell<bool> = const { Cell::new(true) };
+        /// Or a file can have only one name, as on a stick.
+        static CAN_LINK: Cell<bool> = const { Cell::new(true) };
+        /// The program ends after so many steps of a save. (0: it doesn't.)
+        static STEPS: Cell<u32> = const { Cell::new(0) };
     }
 
     pub(super) fn can_swap(yes: bool) {
@@ -880,6 +908,22 @@ mod tests {
 
     pub(super) fn swap_or_not(new: &Path, path: &Path, how: u32) -> std::io::Result<()> {
         if CAN_SWAP.get() { places::rename(new, path, how) } else { Err(std::io::ErrorKind::Unsupported.into()) }
+    }
+
+    pub(super) fn link_or_not(file: &Path, name: &Path) -> std::io::Result<()> {
+        if CAN_LINK.get() { std::fs::hard_link(file, name) } else { Err(std::io::ErrorKind::Unsupported.into()) }
+    }
+
+    /// A save has done one more step on the disk. If the program is to end after this one, it
+    /// says so and does nothing more until it is killed.
+    pub(crate) fn did(what: &str) {
+        let left = STEPS.get();
+        STEPS.set(left.saturating_sub(1));
+        if left == 1 {
+            println!("\nended after: {what}");
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            std::process::exit(1);
+        }
     }
 
     pub(super) fn meanwhile() {
@@ -1361,7 +1405,6 @@ mod tests {
     }
 
     /// Like most editors: the new text is a file of its own first, and takes the song's name.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn save_as_an_editor(path: &Path, text: &str) {
         let new = path.with_extension("swp");
         std::fs::write(&new, text).unwrap();
@@ -1415,6 +1458,62 @@ mod tests {
         assert_eq!(std::fs::read_dir(&file.0).unwrap().count(), 1, "a file was left behind");
     }
 
+    /// An editor has found the song's file before ours takes the name, and empties it only once
+    /// we have looked at what came out.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn what_an_editor_writes_right_after_our_look_is_not_lost() {
+        let [ours, theirs] = ["90", "80"].map(|bpm| SONG.replace("120", bpm));
+        for swaps in [true, false] {
+            can_swap(swaps);
+            let file = File::new("late", SONG);
+            let editor = std::rc::Rc::new(RefCell::new(None));
+            let save = |editor: &RefCell<Option<std::fs::File>>, text: &str| {
+                if let Some(mut song) = editor.take() {
+                    song.set_len(0).unwrap();
+                    song.write_all(text.as_bytes()).unwrap();
+                }
+            };
+            let (path, finds) = (file.path(), editor.clone());
+            let (text, writes) = (theirs.clone(), editor.clone());
+            MEANWHILE.with_borrow_mut(|all| {
+                all.push(Box::new(move || *finds.borrow_mut() = Some(std::fs::File::options().write(true).open(path).unwrap())));
+                all.push(Box::new(move || save(&writes, &text)));
+            });
+            let saved = write(&file.path(), SONG, &ours);
+            // (if nobody has looked twice, they write now)
+            save(&editor, &theirs);
+            assert_eq!(file.text(), theirs, "their save is gone, and here one hears {saved:?}");
+            assert_eq!(saved, Ok(false));
+            assert_eq!(std::fs::read_dir(&file.0).unwrap().count(), 1, "a file was left behind");
+        }
+    }
+
+    /// On Windows an editor that writes in the song's file at that moment is told that it can't.
+    #[cfg(windows)]
+    #[test]
+    fn nobody_can_write_in_the_song_between_our_look_and_our_save() {
+        let file = File::new("held", SONG);
+        let path = file.path();
+        let ours = SONG.replace("120", "90");
+        MEANWHILE.with_borrow_mut(|all| {
+            all.push(Box::new(move || {
+                let turned_away = std::fs::write(path, "theirs").map_err(|e| e.raw_os_error());
+                assert_eq!(turned_away, Err(Some(32)), "they could save, and ours goes over it");
+            }))
+        });
+        assert_eq!(write(&file.path(), SONG, &ours), Ok(true));
+        assert_eq!(file.text(), ours);
+        // and right afterwards they can again
+        std::fs::write(file.path(), "theirs").unwrap();
+        // while they have it open to write, we say so, and nothing is written
+        let theirs = std::fs::File::options().append(true).open(file.path()).unwrap();
+        assert!(write(&file.path(), "theirs", &ours).is_err());
+        drop(theirs);
+        assert_eq!(file.text(), "theirs");
+        assert_eq!(std::fs::read_dir(&file.0).unwrap().count(), 1, "a file was left behind");
+    }
+
     /// They save once more while their first save is on its way back into its place.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
@@ -1441,6 +1540,118 @@ mod tests {
         assert_eq!(texts, [saves[1].clone(), saves[0].clone()], "one of their saves is gone: {there:?}");
         assert!(said.is_err_and(|said| said.contains("desk.before.song")), "nobody hears where the other one is");
         assert!(desk.unsaved());
+    }
+
+    /// The program is killed after each step of a save, one after the other. Each time the song is
+    /// there and whole, and so are the edit and what somebody else has saved in that very moment.
+    #[test]
+    fn wherever_a_save_is_ended_the_song_is_there() {
+        const SONG_IS: &str = "PATINA_TEST_ENDED_SONG";
+        const HOW: &str = "PATINA_TEST_ENDED_HOW";
+        let theirs = ["90", "80"].map(|bpm| SONG.replace("120", bpm));
+        if let (Some(path), Ok(how)) = (std::env::var_os(SONG_IS), std::env::var(HOW)) {
+            // (in here we save, and are killed)
+            let how: Vec<u32> = how.split(' ').map(|n| n.parse().unwrap()).collect();
+            let path = PathBuf::from(path);
+            let mut desk = Desk::open(&path).unwrap();
+            assert!(desk.found());
+            can_swap(how[0] == 1);
+            CAN_LINK.set(how[1] == 1);
+            STEPS.set(how[3]);
+            for text in theirs.into_iter().take(how[2] as usize) {
+                let path = path.clone();
+                let save = move || {
+                    save_as_an_editor(&path, &text);
+                    println!("\nthey have saved");
+                };
+                MEANWHILE.with_borrow_mut(|all| all.push(Box::new(save)));
+            }
+            let said = desk.save();
+            assert_eq!(said == Ok(Saved::Yes), how[2] == 0, "{said:?}");
+            return;
+        }
+        let (an, edit) = (take(), Change::Set(0, &["pitch=G4"]));
+        let ours = rewrite(SONG, "lead", &an, &edit).unwrap();
+        let texts = [("old", SONG), ("new", ours.as_str()), ("their first", theirs[0].as_str()), ("their second", theirs[1].as_str())];
+        // a step that only this kind of disk has, whether files can change places there, and
+        // whether one can have two names
+        let disks = [
+            ("the two have changed places", 1, 1),
+            ("the song has a second name", 0, 1),
+            ("the new file has replaced the song", 0, 0),
+        ];
+        for (its_step, swaps, links) in disks {
+            if cfg!(windows) && links == 1 {
+                continue;
+            }
+            // (with one name only, what they save in that moment is lost, and that is known)
+            for saves in 0..=2 * links {
+                let mut steps: Vec<String> = Vec::new();
+                loop {
+                    let file = File::new("ended", SONG);
+                    let mut desk = Desk::open(&file.path()).unwrap();
+                    assert!(desk.change("lead", &an, &edit).unwrap());
+                    desk.leave().unwrap();
+                    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                        .args(["--exact", "tune::desk::tests::wherever_a_save_is_ended_the_song_is_there", "--nocapture"])
+                        .env(SONG_IS, file.path())
+                        .env(HOW, format!("{swaps} {links} {saves} {}", steps.len() + 1))
+                        .stdout(std::process::Stdio::piped())
+                        .spawn()
+                        .unwrap();
+                    let (mut ended, mut saved) = (None, 0);
+                    for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
+                        saved += (line == "they have saved") as usize;
+                        ended = line.strip_prefix("ended after: ").map(String::from);
+                        if ended.is_some() {
+                            child.kill().unwrap();
+                            break;
+                        }
+                    }
+                    let end = child.wait().unwrap();
+                    assert!(ended.is_some() || end.success(), "the save itself went wrong");
+
+                    let at = format!("{its_step}, {saves} saves of theirs, ended after {ended:?}");
+                    let there: Vec<(String, String)> = std::fs::read_dir(&file.0)
+                        .unwrap()
+                        .map(|file| file.unwrap())
+                        .map(|file| (file.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(file.path()).unwrap()))
+                        .collect();
+                    let song = there.iter().find(|file| file.0 == "desk.song");
+                    let song = song.unwrap_or_else(|| panic!("{at}: the song is gone. There is {there:?}"));
+                    let whose = texts.iter().find(|text| text.1 == song.1);
+                    let whose = whose.unwrap_or_else(|| panic!("{at}: the song isn't whole: {:?}", song.1)).0;
+                    let hidden: Vec<&str> = there.iter().map(|file| file.0.as_str()).filter(|name| name.starts_with('.')).collect();
+                    let mut only_hidden = 0;
+                    for text in &theirs[..saved] {
+                        let mut has = there.iter().filter(|file| file.1 == *text).peekable();
+                        assert!(has.peek().is_some(), "{at}: a save of theirs is gone. There is {there:?}");
+                        only_hidden += has.all(|file| file.0.starts_with('.')) as u32;
+                    }
+                    println!("ENDED {at}: the song is the {whose} one, hidden {hidden:?}, saves of theirs that are only there: {only_hidden}");
+                    assert!(ended.is_some() || hidden.is_empty(), "{at}: {hidden:?} was left behind");
+
+                    let mut desk = Desk::open(&file.path()).unwrap();
+                    assert!(desk.older() || desk.text().contains("pitch=G4"), "{at}: the edit is gone");
+                    // and somebody who opens it now and saves once takes nothing away either
+                    if !desk.unsaved() {
+                        assert!(desk.change("lead", &an, &Change::Set(1, &["pitch=C5"])).unwrap());
+                    }
+                    assert_eq!(desk.save(), Ok(Saved::Yes), "{at}");
+                    let now = read(&file.path()).unwrap_or_else(|e| panic!("{at}, and saved once more: {e}"));
+                    assert_eq!(now, desk.text(), "{at}, and saved once more");
+                    for (name, text) in there.iter().filter(|file| theirs.contains(&file.1) && file.0 != "desk.song") {
+                        assert_eq!(read(&file.0.join(name)).as_ref(), Ok(text), "{at}, and saved once more: a save of theirs is gone");
+                    }
+                    let Some(step) = ended else { break };
+                    steps.push(step);
+                }
+                if !steps.iter().any(|step| step == its_step) {
+                    assert_eq!(swaps, 1, "this way was never gone: {steps:?}");
+                    println!("NOT TESTED: files can't change places on this disk");
+                }
+            }
+        }
     }
 
     /// Somebody has marked the song as not to be changed. The edits wait beside it then.
