@@ -57,7 +57,7 @@ pub(super) fn broken(text: &str, at: usize) -> Option<Range<usize>> {
     let place = around(text, at..at);
     let word = &text[place.clone()];
     if word.is_empty() {
-        return None;
+        return odd_chord(text, place);
     }
     let before = text[..place.start].chars().next_back();
     let leans = before.filter(|c| ")}".contains(*c) || word.starts_with(MARKS));
@@ -70,8 +70,8 @@ pub(super) fn broken(text: &str, at: usize) -> Option<Range<usize>> {
     odd_chord(text, place)
 }
 
-/// The chord that this word belongs to, if it can't be one: a note in it glides and all of it
-/// does too, or nothing is in it that could have a length or a glide.
+/// The chord that this place belongs to, if it can't be one: something in it glides and all of it
+/// does too, there are only jumps in it, or nothing that could have a length or a glide.
 fn odd_chord(text: &str, word: Range<usize>) -> Option<Range<usize>> {
     let top = text[..word.start].rfind('\n').map_or(0, |i| i + 1);
     let end = text[word.end..].find('\n').map_or(text.len(), |i| word.end + i);
@@ -79,8 +79,9 @@ fn odd_chord(text: &str, word: Range<usize>) -> Option<Range<usize>> {
     opens.find_map(|open| {
         let close = open + 1 + text[open + 1..end].find(['[', ']'])?;
         let to = around(text, close..close).end;
-        let (notes, end) = (&text[open + 1..close], text[close..to].strip_prefix(']')?);
-        let odd = notes.contains('>') && end.contains('>') || notes.trim().is_empty() && end.starts_with(MARKS);
+        let (inner, end) = (&text[open + 1..close], text[close..to].strip_prefix(']')?);
+        let odd = inner.contains('>') && (end.contains('>') || !notes(inner))
+            || inner.trim().is_empty() && end.starts_with(MARKS);
         (word.start < to && odd).then_some(open..to)
     })
 }
@@ -98,7 +99,7 @@ pub(super) fn inside(text: &str, at: Range<usize>, old: &str) -> Range<usize> {
 
 /// Can this be a word of a song, behind this bracket or space? A note has one length, one
 /// velocity and one glide, a rest has no glide, a jump none of them, and in a chord there
-/// are only pitches. A bar line stands alone. (What follows a `=` is no note.)
+/// are only pitches and jumps. A bar line stands alone. (What follows a `=` is no note.)
 fn whole(before: Option<char>, word: &str) -> bool {
     let mut word = word.split('=').next().unwrap_or("");
     if before == Some(')') {
@@ -117,7 +118,7 @@ fn whole(before: Option<char>, word: &str) -> bool {
     if word.contains(['[', ']']) {
         let (note, end) = word.split_once(']').unwrap_or((word, ""));
         let note = note.strip_prefix('[').unwrap_or(note);
-        return !(note.contains(['[', ':', '@']) || note.starts_with('>') || is_rest(note))
+        return !(note.contains(['[', ':', '@']) || note.starts_with(">+") || note.starts_with(">-") || is_rest(note))
             && once(note)
             && (end.is_empty() || end.starts_with(MARKS) && !end.contains(['[', ']']) && once(end));
     }
@@ -611,6 +612,14 @@ pub(super) fn ends(note: &str) -> (usize, [Option<Range<usize>>; 3]) {
     (note.find(MARKS).unwrap_or(note.len()), ['>', ':', '@'].map(end))
 }
 
+/// The same for what is behind a chord, if this is the end of one: a glide before the bracket
+/// belongs to the last note in it.
+pub(super) fn ends_behind(note: &str) -> (usize, [Option<Range<usize>>; 3]) {
+    let start = note.rfind(']').map_or(0, |i| i + 1);
+    let (head, all) = ends(&note[start..]);
+    (start + head, all.map(|end| end.map(|end| start + end.start..start + end.end)))
+}
+
 /// The words of a line that changed. If most of it did, it's one change.
 fn in_a_line(at: usize, old: &str, new: &str, all: &mut Vec<Change>) {
     let mut found = by_words(at, old, new);
@@ -776,6 +785,26 @@ fn compare(a: &[&str], b: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nobody looks after a word that counts as broken already, so none may count that a song
+    /// can have. What the song reader says decides.
+    #[test]
+    fn only_what_no_song_can_have_is_broken() {
+        let can_be_read = |line: &str| crate::hand::Hand::read(&format!("bpm 120\ntrack a\n{line}\n"), None).is_ok();
+        let is_broken = |line: &str| {
+            let inside = |at: usize| line[..at].ends_with(letter) && line[at..].starts_with(letter);
+            (0..=line.len()).any(|at| !inside(at) && broken(line, at).is_some())
+        };
+        for line in
+            ["C4>G2:1@0.5 >8 R:2 |", "[C4 >4]", "[C4 >4]:2 E4", "[>8 C4 E2>7]@0.6", "[ C4 >4 ] >8", "[C4 E4]>G2:1"]
+        {
+            assert_eq!((can_be_read(line), is_broken(line)), (true, false), "{line}");
+        }
+        assert_eq!((can_be_read("[A2>7 ( >4)x2]"), is_broken("[A2>7 ( >4)x2]")), (true, false));
+        for line in ["[ >8]", "[>8   >8]", "[( >8)x2]", "[C4 >4]>G2", "[C4>E4 G4]>G2", "[ ]:1", "C4:1:2", "R>C4"] {
+            assert_eq!((can_be_read(line), is_broken(line)), (false, true), "{line}");
+        }
+    }
 
     /// Characters that nobody has changed are found again, each at its own place.
     #[test]

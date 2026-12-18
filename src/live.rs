@@ -521,7 +521,14 @@ impl Song {
         }
         // (an open bracket may be what they wrote)
         let closed = (0..2).all(|k| turns.iter().map(|turn| turn[k]).sum::<isize>() == 0);
-        if lost.is_empty() && !again::fits(&self.text, &all, closed) {
+        let arrows = pieces.iter().flat_map(|piece| {
+            let start = piece.new.start;
+            brings[piece.new.clone()].match_indices('>').map(move |(i, _)| start + i..piece.new.end)
+        });
+        let jumps = arrows.filter(|at| page::note_of(edit, at.start, &self.edits).is_none());
+        let jumps: Vec<&str> = jumps.map(|at| again::jump(&brings[at])).collect();
+        let fits = again::fits(&self.text, &all, closed) && again::keeps_arrows(&self.text, &all, &jumps);
+        if lost.is_empty() && !fits {
             all.clear();
             lost = pieces.iter().map(wanted).collect();
         }
