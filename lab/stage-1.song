@@ -1,0 +1,68 @@
+# Hold Still. Eight bars that go round, and one note that never changes.
+#
+# The E is struck three times a bar and stays an E, whatever happens. Everything
+# else decides what it is. Over the eight bars it turns from a knock on wood into
+# singing glass. Nobody has to touch it. Everybody can change it.
+
+bpm 112
+round 8 bars
+gate 0.95
+tail 4
+set reverb_wet=0.12 echo_beats=0.75 echo_feedback=0.45 echo_tone=3200 echo_pingpong=0.7
+
+synth still                     # the E: wood at 0, glass at 1
+  sing  = 0 0..1
+  wood  = sine(pitch)*exp(-t/110ms) + 0.35*sine(pitch/2)*exp(-t/160ms) + 0.4*sine(pitch*2.76)*exp(-t/30ms)
+        + 0.25*sine(pitch*5.4)*exp(-t/12ms) + 0.2*hiss()*exp(-t/2ms)
+  glass = sine(pitch*(1 + 0.003*sine(5hz)), 1.2*exp(-t/400ms)*sine(pitch*2))*env(30ms, 400ms, 0.7, 700ms)
+        + 0.14*sine(pitch*3)*exp(-t/250ms) + 0.07*sine(pitch*5)*exp(-t/120ms)
+  out   = mix(1.5*wood, 0.9*glass, sing)
+  release = 700ms
+
+synth hum                       # somebody humming, whose mouth opens on long notes
+  sway  = 1 + 0.007*sine(5.3hz)*smoothstep(250ms, 800ms, t)
+  at(place, how) = exp(-((f - place)/how)^2)
+  mouth = path(p, 350hz, 540hz, 380hz)
+  voice = harmonics(pitch*sway, (at(mouth, 260hz) + 0.5*at(1250hz, 260hz) + 0.35*at(2800hz, 500hz) + 0.04)/k^0.4)
+  out   = voice*env(50ms, 250ms, 0.8, 250ms) + 0.03*hiss(side)*exp(-t/60ms) | lowpass(6khz)
+  release = 250ms
+
+synth floor                     # a bass to stand on; `bite` opens its teeth
+  bite = 900hz 80hz..4khz
+  out  = sine(pitch) + 0.9*saw(pitch) | lowpass(bite*(1 + 4*exp(-t/90ms)), 0.25) | drive(2.4)
+  release = 70ms
+
+synth thud                      # a kick; it sits at 55 hz
+  out = drive(sine(pitch*(1 + 6*exp(-t/12ms) + 0.8*exp(-t/60ms)))*exp(-t/150ms), 2.2) + 0.15*hiss()*exp(-t/2ms)
+  release = 200ms
+
+synth snap                      # fingers in a stairwell; C4
+  hand = hiss(side)*(exp(-t/5ms) + 0.7*exp(-max(t - 11ms, 0)/60ms)*(t > 11ms))
+  out  = hand | bandpass(1700hz, 1.2) | drive(1.5)
+  release = 200ms
+
+synth tick                      # thin metal; C6, harder hits ring longer
+  out = vel*sum(5, square(pitch*(1 + 0.41*i)))*exp(-t/(20ms + 40ms*vel)) | highpass(7khz)
+  release = 60ms
+
+# From the bottom of the picture to the top.
+
+track thud synth=thud gain=2.2
+R:32
+
+track snap synth=snap gain=1.1 reverb_send=0.2
+R:32
+
+track tick synth=tick gain=0.45 pan=0.2
+R:32
+
+track floor synth=floor gain=1.9 duck=0.6 duck_from=thud duck_release=0.12
+R:32
+
+track still synth=still gain=2.1 stereo=1.4 echo_send=0.35 reverb_send=0.15
+(E5:1.5@0.8 E5:1.5@0.5 E5:1@0.65)x8
+automate still.sing
+0 R:8 1:24
+
+track hum synth=hum gain=1 eq_mid=-6 eq_mid_freq=680 eq_mid_q=3 reverb_send=0.25 echo_send=0.1
+R:4 C5:3 B4:1 | A4:4 | R:4 G4:3 C5:1 | R:4 D5:5 R:3
