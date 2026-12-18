@@ -745,38 +745,6 @@ fn a_song_that_is_moved_away_late_comes_back() {
     file.has_only(&["x.song"]);
 }
 
-/// A Patina from before there were journals was stopped here, or somebody saved in the file that it had
-/// moved aside. What nobody else has lies beside the song then, where everybody sees it, and what is in
-/// the song goes. If the song's file is missing it's there again, as it was to be or as it was.
-#[test]
-fn what_an_older_patina_left_is_not_lost() {
-    let (new, late) = (BASS.replace("D4", "F4"), BASS.replace("D4", "A2"));
-    let is = |text: &str| hash(text.as_bytes());
-    let was = |number: usize, says: &str| (format!(".x.song.{number}-{:016x}-{:016x}.was", is(BASS), is(&new)), says.to_string());
-    let tmp = |says: &str| (format!(".x.song.1-{:016x}.tmp", is(&new)), says.to_string());
-    let (has, none) = (Some(BASS), None);
-    for (song, left, text, beside) in [
-        (has, vec![was(1, BASS), was(2, &late)], BASS, vec![&late]),
-        (has, vec![was(1, BASS), tmp(&new)], BASS, vec![&new]),
-        (Some(new.as_str()), vec![was(1, BASS), tmp(&new)], &new, vec![]),
-        (has, vec![tmp("bpm 120\ntr")], BASS, vec![]),
-        (none, vec![was(1, BASS), tmp(&new)], &new, vec![]),
-        (none, vec![was(1, BASS), tmp("bpm 120\ntr")], BASS, vec![]),
-        (none, vec![was(1, BASS), was(2, &late)], &late, vec![]),
-    ] {
-        let what = format!("{song:?} {left:?}");
-        let file = File::new("older", BASS);
-        song.map_or_else(|| std::fs::remove_file(file.path()).unwrap(), |song| file.save(song));
-        left.iter().for_each(|(name, says)| std::fs::write(file.0.join(name), says).unwrap());
-        let house = House::open(&file.path(), None).unwrap();
-        assert_eq!((house.news(0).text.as_str(), file.text().as_str()), (text, text), "{what}");
-        let said = house.news(0).left;
-        assert_eq!(said.is_some(), song.is_none() || !beside.is_empty(), "{what}: {said:?}");
-        file.has_only(if beside.is_empty() { &["x.song"] } else { &["x.before.song", "x.song"] });
-        beside.iter().for_each(|text| assert_eq!(says(&file.0.join("x.before.song")), **text, "{what}"));
-    }
-}
-
 /// Newt saved where the file had stood before, and the program was killed. The next one heard that and
 /// one line more, and was killed as well before the old file had gone. To the one after that it's no
 /// news: Newt's later line stays, what somebody has changed since does too, and nobody is told of a

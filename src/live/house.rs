@@ -16,9 +16,9 @@
 // and only then looks at what has been saved since.
 
 use super::door::{Door, Knock};
-use super::journal::{Book, Stood, MANY};
+use super::journal::{Book, Stood};
 use super::sheet::{patiently, set_aside_before, Found, Sheet, BLINK};
-use super::{called, fence, hash, left, new_name, older, Aside, Change, Refused, Saved, Song, Stays, Went, LONGEST_LINE};
+use super::{called, fence, hash, left, new_name, Aside, Change, Refused, Saved, Song, Stays, Went, LONGEST_LINE};
 use crate::aside::{self, end_of};
 use crate::hand::{Hand, Splice};
 use parking_lot::{Mutex, MutexGuard};
@@ -1138,7 +1138,6 @@ impl Host {
         }
         // Nothing is written down yet
         let back = if own { None } else { aside::back(&path, |_| None) };
-        let back = back.or_else(|| older::clear_up(&path));
         let mut sheet = Sheet::open(&path, Vec::new());
         let found = sheet.first();
         let mut room = self.inner.room.lock();
@@ -1368,7 +1367,6 @@ impl Host {
         if is_read && self.book.is_whole() && room.song.unsaved().is_none() {
             self.book.end();
             self.book.flush();
-            self.book.shorten(&room.song, MANY);
         }
     }
 
@@ -1448,7 +1446,7 @@ fn find(song: &Path) -> std::io::Result<()> {
 
 /// The song isn't there for an instant, for it was stopped while it gave its place to the next text.
 pub(super) fn can_come_back(song: &Path) -> bool {
-    aside::beside(&end_of(song)).iter().any(|aside| aside.is != aside::Is::Coming) || older::is_there(song)
+    aside::beside(&end_of(song)).iter().any(|aside| aside.is != aside::Is::Coming)
 }
 
 /// Not the one that has the file, and not one with a cable.

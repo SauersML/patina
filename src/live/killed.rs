@@ -393,41 +393,6 @@ fn what_only_one_had_heard_before_a_kill_is_there_once() {
     }
 }
 
-/// A journal that has become too long begins anew. It says the same song and who wrote what in it. As
-/// long as lark hasn't been told that a line of lark's went it stays as it is.
-#[test]
-fn a_long_journal_begins_anew() {
-    let mut table = Table::new("long");
-    for n in 0..60 {
-        let (who, after) = (n % 3, ["# one\n", "# two\n", "# three\n"][n * 7 % 3]);
-        table.does(who, (after, &format!("{after}# m{n}\n")));
-        table.does((n + 1) % 3, (&format!("m{n}\n"), &format!("m{n} and more\n")));
-        table.meet(&[CROW, LARK, WREN]);
-    }
-    table.does(WREN, ("C4:1 D4", "C4:1 E4 G4:2"));
-    table.meet(&[WREN, CROW]);
-    let begins = |table: &mut Table| {
-        table.writes();
-        let (text, written) = (table.songs[CROW].text().to_string(), table.songs[CROW].written());
-        table.book.end();
-        table.book.flush();
-        table.book.shorten(&table.songs[CROW], 20);
-        table.kill();
-        table.open();
-        let song = &table.songs[CROW];
-        assert_eq!((song.text(), song.written()), (text.as_str(), written));
-        song.version()
-    };
-    let version = table.songs[CROW].version();
-    table.songs[CROW].told.insert("lark".to_string(), version);
-    table.does(CROW, ("# m1 and more\n", ""));
-    assert_eq!(begins(&mut table), version + 1, "lark doesn't know that this line went");
-    table.songs[CROW].told.insert("lark".to_string(), version + 1);
-    assert_eq!(begins(&mut table), 4);
-    assert_eq!(table.songs[CROW].told["lark"], 4);
-    table.clear();
-}
-
 /// Four write lines of comment, change them and take them out, the lines between them are late, and
 /// crow's program is killed at any moment, again and again. Each line that nobody has changed or
 /// taken out stands there once, and one that somebody has taken out stays out or is named.
