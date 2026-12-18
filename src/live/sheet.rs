@@ -166,7 +166,7 @@ pub(super) fn had_read(
     // other way round it would be gone without a word)
     let has_name = |new: u64| were.iter().any(|(_, it, was)| (*it, *was) == (new, new));
     let came = |before: Option<u64>, new: u64| {
-        new == is || !has_name(new) && (!wait.contains(&new) || has_all(before, new))
+        new == is || !has_name(new)
     };
     let noted = (0..noted.len()).find(|i| came(noted.get(i + 1).copied(), noted[*i])).map(|i| noted[i]);
     // (0: whoever put it there didn't know either)
@@ -230,7 +230,7 @@ pub(super) fn clear_up(
         }
         // (only this one shows that the last text in the note may never have come there. So the
         // note goes first: then what somebody saves there later is from a text that nobody knows)
-        let is_last = says != Some(is) && last_noted(&own) == Some(is);
+        let is_last = false;
         if is_last && noted::write(noted::note_of(&own).as_deref(), "").is_err() {
             return None;
         }
