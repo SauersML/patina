@@ -124,4 +124,16 @@ track glass synth=stormglass reverb_send=0.12
 >0 E1:31 >0.5 G3:30.5 >1.5 B2:29.5 >2.25 F#3:28.75 >24 C2:7
 ```
 
-Hold what you play. Each note strikes again every `lap` beats [4], so the riff goes round by itself. With every lap in which no key is struck, the strokes ring longer and tear apart, and after `laps` of them [4] it is a storm. You can still tell the notes in it: only what lies above their lowest overtones has turned to wind. The notes stay and time comes apart: of the rhythm only the lowest strokes are left, about 3 dB of them, so a riff without low notes keeps even less of it. Any new key brings time back, and with it the riff, at once, dry and in the middle. `storm` [0] up to 1 brings the weather by hand, `tone` [700 Hz] is how bright all of it is. A note takes about 3.5 % of a core. It is [`patches/stormglass.patch`](../patches/stormglass.patch), 40 lines to copy and change; demo: `songs/stormglass.song`.
+Hold what you play. Each note strikes again every `lap` beats [4], so the riff goes round by itself. With every lap in which no key is struck, the strokes ring longer and tear apart, and after `laps` of them [4] it is a storm. You can still tell the notes in it: only what lies above their lowest overtones has turned to wind. The notes stay and time comes apart: of the rhythm only the lowest strokes are left, about 3 dB of them, so a riff without low notes keeps even less of it. Any new key ends the storm at once, and the riff comes back as its second round: what strikes together with the key is dry and in the middle, and every stroke after it has the first step of the next storm in it, a quarter with `laps` at 4. `storm` [0] up to 1 brings the weather by hand, `tone` [700 Hz] is how bright all of it is. A note takes about 3.5 % of a core. It is [`patches/stormglass.patch`](../patches/stormglass.patch), 40 lines to copy and change; demo: `songs/stormglass.song`.
+
+To get the riff back nearly as it was, let `laps` jump to 32 at that key, not before it; the strokes then have only 0.03 of the storm in them. Or play the whole riff again.
+
+```song
+bpm 96
+track glass synth=stormglass
+>0 E1:31 >0.5 G3:30.5 >1.5 B2:29.5 >24 C2:7
+automate glass.laps
+4 >24 32
+```
+
+A track can hold a pitch only once, so each pitch strikes once a round. A riff that repeats a note needs a second track, and that one needs a key of its own to come back: every track counts from its own last key.
