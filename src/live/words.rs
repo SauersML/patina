@@ -679,6 +679,11 @@ pub(super) fn apart(old: &str, new: &str) -> usize {
     compare(&a, &b).into_iter().map(between).sum()
 }
 
+/// How many lines only one of the two has, or has in another place.
+pub(super) fn lines_apart(old: &str, new: &str) -> usize {
+    compare(&lines(old), &lines(new)).into_iter().map(|(x, y)| x.len() + y.len()).sum()
+}
+
 fn length(parts: &[&str]) -> usize {
     parts.iter().map(|s| s.len()).sum()
 }

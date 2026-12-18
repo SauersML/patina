@@ -56,7 +56,7 @@ it keeps recorded tracks, what had come there from the others, and the song's la
 had changed the same line, the first stands as always, and the other one is told. If that note is gone, or
 `x.lark.song` is from another computer, it can't tell what a save was meant to change. Then the file
 is put beside the song as `x.lark.before.song`, and the command says so, at every start until that
-file is gone. `patina join x.song --take x.lark.before.song` puts into the song what it doesn't have
+file is gone. The same if the note is older than the file. `patina join x.song --take x.lark.before.song` puts into the song what it doesn't have
 of it, and shows it. If it only says what the song has said before, nothing changes, and the command lists
 the lines it didn't have, so whoever had taken one out can do it again. If the note can't be
 written, nothing new comes into the file, though what is saved there is still heard. The command says
