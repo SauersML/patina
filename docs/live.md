@@ -93,7 +93,8 @@ If your x.song is from last week and the others have gone on without you, it bec
 is now, and what you had written in it comes in. That is so if it came here through Patina. If it
 came another way, or lies in another folder now, Patina can't tell what you have changed. If it has
 all that the others have written, it's the song from then on, and otherwise it stays beside the song
-as `x.before.song`. The same happens if an editor still has the old text open and saves it.
+as `x.before.song`. The same happens if an editor still has the old text open and saves it. The
+command says so, at every start until that file is gone.
 
 Without `--as` you are given the name of an animal. Patina never sends the name of your computer
 or of its user.

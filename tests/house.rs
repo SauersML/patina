@@ -1040,11 +1040,12 @@ fn what_was_saved_in_the_quiet_before_a_kill_comes_in() {
 }
 
 /// Something of Newt's was set aside, and the program was killed before anybody was told.
-/// The next Newt says so, however often one comes, as long as it's there.
+/// The next Newt says so, however often one comes, as long as it's there. So does whoever has the
+/// song's file next, of what lies beside that.
 #[test]
 fn what_was_set_aside_and_not_said_is_said_by_the_next() {
     let file = File::new("unsaid", BASS);
-    let _window = House::open(&file.path(), Some("ada")).unwrap();
+    let window = House::open(&file.path(), Some("ada")).unwrap();
     for name in ["x.newt.before.song", "x.newt.before-2.song", "x.newt.before.that.song", "x.before.song"] {
         std::fs::write(file.0.join(name), BASS).unwrap();
     }
@@ -1053,6 +1054,11 @@ fn what_was_set_aside_and_not_said_is_said_by_the_next() {
         wait("word of both", || newt.news(0).left.is_some_and(|said| said.contains("before-2.song")));
         let said = newt.news(0).left.unwrap();
         assert!(said.ends_with(" x.newt.before-2.song and x.newt.before.song"), "{said}");
+    }
+    drop(window);
+    for _ in 0..2 {
+        let next = House::open(&file.path(), Some("ada")).unwrap();
+        wait("word of the song's", || next.news(0).left.is_some_and(|said| said.ends_with(" It's in x.before.song")));
     }
 }
 

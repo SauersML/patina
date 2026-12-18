@@ -13,7 +13,7 @@
 // and what the song is the new `file` hears from there.
 
 use super::door::{Door, Knock};
-use super::sheet::{bring_back, can_come_back, clear_up, had_read, keep_beside, patiently, set_aside_before};
+use super::sheet::{bring_back, can_come_back, clear_up, end_of, had_read, keep_beside, patiently, set_aside_before};
 use super::sheet::{Sheet, BLINK, GONE};
 use super::{called, fence, hash, new_name, noted, since, Adopted, Aside, Change, Refused, Song, Stays, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
@@ -940,7 +940,7 @@ impl Host {
     /// file says.
     fn write_down(&mut self) -> Result<(), String> {
         let others = self.inner.room.lock().ways.len() > 1;
-        let (mut begin, mut far, mut found, mut beside) = (false, false, None, None);
+        let (mut begin, mut far, mut found) = (false, false, None);
         if let Paper::Its(beginning) = &mut self.paper {
             match Sheet::open(&self.song) {
                 Ok(sheet) => (found, beginning.gone) = (Some(sheet), None),
@@ -996,7 +996,7 @@ impl Host {
                         }
                         // (`look` finds it)
                         Adopted::New | Adopted::Another => sheet.unread(),
-                        Adopted::Unclear => beside = Some(keep_beside(&self.song, &text)?),
+                        Adopted::Unclear => drop(keep_beside(&self.song, &text)?),
                     }
                 }
                 sheet
@@ -1023,8 +1023,7 @@ impl Host {
         room.own = matches!(self.paper, Paper::Own(_));
         self.inner.send(&mut room);
         drop(room);
-        let mut still = if let Paper::Own(path) = &self.paper { set_aside_before(path) } else { Vec::new() };
-        still.extend(beside);
+        let still = set_aside_before(&end_of(if let Paper::Own(path) = &self.paper { path } else { &self.song }));
         self.paper = Paper::Open(sheet);
         self.inner.ring();
         still.iter().for_each(|there| self.say_where(there));
