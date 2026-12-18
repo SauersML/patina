@@ -1129,6 +1129,10 @@ impl Host {
         let mut room = self.inner.room.lock();
         if matches!(self.paper, Paper::Open(_)) && !room.own && is_last(&room) {
             since::leave(&self.song, room.song.began(), room.song.text(), &room.song.written());
+            // (its file is gone, and some of the song is in no other. So there is one again)
+            if let Some((version, text)) = room.song.unsaved().filter(|_| !self.song.exists()) {
+                let _ = Sheet::new(&self.song, &text, room.song.note(Some((version, &text))), None);
+            }
         }
         room.song.goodbye();
         self.inner.send(&mut room);
