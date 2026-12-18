@@ -22,6 +22,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
+      # (all takes run on this one computer, and those without avx512f drew fewer pictures a second)
+      - name: Is this computer quick enough
+        run: |
+          grep -m1 "model name" /proc/cpuinfo || true
+          grep -m1 "^flags" /proc/cpuinfo | grep -qw avx512f || { echo "no avx512f: refused"; exit 1; }
+          echo "avx512f is there"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
