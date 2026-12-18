@@ -1016,13 +1016,6 @@ impl GString {
         (self.tension * self.mu).sqrt()
     }
 
-    /// The model's decay rate of partial `k` (1-based) as it stands, 1/s.
-    pub fn decay_rate(&self, k: usize) -> f64 {
-        let i = k - 1;
-        let a2 = self.a2[i];
-        -0.5 * a2.ln() / self.dt
-    }
-
     /// The model's frequency of partial `k` (1-based) as it stands, Hz.
     pub fn partial_hz(&self, k: usize) -> f64 {
         self.wd[k - 1] / (2.0 * PI)
