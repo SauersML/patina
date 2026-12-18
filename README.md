@@ -1,5 +1,10 @@
 # 🎹 Patina: An Analog Synth Simulator 🎛️
 
+[![A song in Patina as one picture: six tracks as leather bands under each other, eight parts from Intro to Out, the lead's tune as ivory notes at the top](docs/song.webp)](docs/playing.md#the-whole-song-as-one-picture)
+
+This is a song, and it is a text file. Pull a note here and the file changes; save the
+file and the picture does.
+
 Patina is a synthesizer in Rust, modelled on analog circuits: a Moog-style ladder
 filter, a Juno-style chorus, a TR-909, tape. Play it on the keys, open it as a
 plug-in in Logic or another host, or write a song in a text file and render it.
@@ -11,6 +16,8 @@ plug-in in Logic or another host, or write a song in a text file and render it.
 sound at the top and play on Z to M and Q to ]. A Mac refuses the first start:
 [what to click](docs/install.md). For Logic or another DAW there are
 [plug-ins](docs/install.md#the-audio-unit-from-a-release).
+
+![Patina's window while a chord sounds: a big brass knob for the cutoff with the filter's curve inside it, three oscillators on the left, two envelopes on the right, a keyboard and drum pads below](docs/window.webp)
 
 ## 📜 A song is a text file
 
@@ -48,6 +55,8 @@ X11 desktop. Under Wayland, open it in a terminal, as below.)
 The song lies there as one picture. **Space** plays it and stops it, the mouse pulls its
 notes, and the wheel goes closer. The file is the song: what you pull is in it at once,
 and what you save in it with an editor lights up and is heard while the song plays on.
+Hold **Tab** and sing, and what you sang stands there as notes. That goes on Windows and
+Linux; the Mac app can't listen yet.
 
 There is more, in a terminal: open one in the folder that has the app and the song. Here
 and in the manual, `patina` stands for
@@ -63,18 +72,17 @@ patina first.song                       # open it
 patina first.song --keys bass           # play along on its bass
 patina first.song --render first.wav    # into a file
 patina listen first.song                # what a mixing engineer would notice
+patina patches                          # every sound for patch=, and what it is for
+patina patches kitchen-light --song     # one of them as a song, to go on from
 patina --params                         # every knob a song can turn
 patina --help                           # every command
 ```
 
-More songs are in [`songs/`](songs), each with notes at the top. Their sounds are in the
-app; some need a recording that isn't here, and Patina says which.
+More songs are in [`songs/`](songs), each with notes at the top; the one in the picture is
+[`the-long-way-home.song`](songs/the-long-way-home.song). Their sounds are in the app; some
+need a recording that isn't here, and Patina says which.
 
 ## 📚 The manual
-
-These pages are ahead of the download. Patina 0.1.1 doesn't have the library of patches yet,
-or a song as one picture, or singing into it. What it can do is in
-[its own manual](https://github.com/SauersML/patina/blob/v0.1.1/README.md#-the-manual).
 
 | page | |
 |---|---|
