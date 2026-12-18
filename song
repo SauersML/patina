@@ -54,6 +54,8 @@ track thud synth=thud gain=2.2
 track snap synth=snap gain=1.1 reverb_send=0.2
 (R:2 C4:2@0.8)x4
 (R:2 C4:1.25@0.85 C4:0.75@0.3)x3 | R:3.5 C4:0.25@0.35 C4:0.25@0.6
+automate snap.reverb_send       # the stairwell grows with the glass, and is gone at the turn
+0.08 R:8 0.5:19@smooth 0.08:1
 
 track tick synth=tick gain=0.45 pan=0.2
 # Bars 5 to 7 count in threes, along the echo of the E, and it leans another way.

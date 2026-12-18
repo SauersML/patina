@@ -33,3 +33,6 @@ yours stands, line 70: you were first, and what newt wrote there is set aside. W
   what it was for isn't there any more, newt wrote  F3:4
 newt: line 78 is now  R:4 C5:3 B4:1 A4:4 R:4 G4:3 C5:1 R:4 D5:4 R:4
 yours: lines 69-73 are in
+wren: lines 57-58 are now
+  57  automate snap.reverb_send       # the stairwell grows with the glass, and is gone at the turn
+  58  0.08 R:8 0.5:19@smooth 0.08:1
