@@ -3,7 +3,7 @@
 // is looked up, and what isn't so is refused.
 
 use super::page::{Chars, Edit, Old, Piece, What};
-use super::{Refused, Song, LATER, LONGEST_LINE};
+use super::{called, Refused, Song, LATER, LONGEST_LINE};
 use std::collections::{BTreeMap, HashMap};
 
 /// Nobody is reached over more than so many others: what is told in a circle
@@ -30,7 +30,17 @@ pub fn hash(bytes: &[u8]) -> u64 {
 /// two with different rules would end with two songs, and nobody would hear of it. Whoever
 /// changes what fits, or where it goes, raises this number: then the two don't meet, and
 /// both are told why.
-const RULES: &str = "3";
+const RULES: &str = "4";
+
+/// `otter.k3x9/12 lark.9q2a/4`
+fn numbered(mut words: Words) -> Result<BTreeMap<String, usize>, Refused> {
+    let mut all = BTreeMap::new();
+    while let Some(word) = words.word() {
+        let (who, n) = word.rsplit_once('/').filter(|(who, _)| is_name(who)).ok_or(Refused::Unclear)?;
+        all.insert(who.to_string(), n.parse().map_err(|_| Refused::Unclear)?);
+    }
+    Ok(all)
+}
 
 impl Song {
     /// Who I am, and what I have.
@@ -66,6 +76,8 @@ impl Song {
             "ready" => from.ready = true,
             "keep" => from.keeps = Some(self.edits.len()),
             "kept" => from.kept = true,
+            "shown" => self.has_shown(link, numbered(words)?),
+            "unseen" => self.unseen = numbered(words)?,
             "here" => {
                 let mut all = BTreeMap::new();
                 while let Some(word) = words.word() {
@@ -93,6 +105,23 @@ impl Song {
             _ => return Err(Refused::Unclear),
         }
         Ok(())
+    }
+
+    /// They have shown these to whoever sits there, and all that the same makers had made before.
+    fn has_shown(&mut self, link: usize, new: BTreeMap<String, usize>) {
+        let Some(link) = self.links.get_mut(&link) else { return };
+        for (who, n) in new {
+            let seen = link.seen.entry(who).or_default();
+            *seen = n.max(*seen);
+        }
+        let name = called(&link.who);
+        let mut all = self.told.get(name).copied().unwrap_or(1);
+        while self.edits.get(all).is_some_and(|edit| link.seen.get(&edit.who).is_some_and(|n| *n >= edit.n)) {
+            all += 1;
+        }
+        if all > 1 {
+            self.told.insert(name.to_string(), all);
+        }
     }
 
     /// An edit, as somebody said it on this link.
@@ -222,6 +251,15 @@ impl Song {
             if edit.count < LATER && edit.n > has.get(&*edit.who).map_or(0, |n| *n) {
                 lines.push(self.line(edit));
             }
+        }
+        // (what no program of theirs has shown them yet)
+        let mut new: BTreeMap<&str, usize> = BTreeMap::new();
+        for edit in self.told.get(called(who)).map_or(&[][..], |n| &self.edits[*n.min(&self.edits.len())..]) {
+            let n = new.entry(&edit.who).or_insert(edit.n);
+            *n = edit.n.min(*n);
+        }
+        if !new.is_empty() {
+            lines.push(new.iter().fold("unseen".to_string(), |line, (who, n)| format!("{line} {who}/{n}")));
         }
         lines.push("ready".to_string());
         let link = self.links.get_mut(&link).ok_or(Refused::Unclear)?;

@@ -7,8 +7,8 @@
 // it is said. Only when the song's file has everything is the other one deleted.
 
 use super::house::House;
-use super::sheet::end_of;
 use super::words::lacking;
+use crate::aside::end_of;
 use crate::hand::{Hand, Splice};
 use crate::sing::cli::put_in;
 use std::path::{Path, PathBuf};

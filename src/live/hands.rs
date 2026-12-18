@@ -2,8 +2,8 @@
 //! there before. Nobody's line is taken out by that. (Every order of the steps at the file
 //! itself is in house/orders.rs.)
 
-use super::{hash, Adopted, Song};
-use std::time::SystemTime;
+use super::journal::{Line, Stood};
+use super::{hash, Saved, Song};
 
 const SONG: &str = "bpm 120\ntrack bass\nC4:1 D4\n# one\n# two\n# three\n";
 
@@ -62,8 +62,8 @@ fn all_there(song: &Song, lines: &[&str]) {
 /// 3. The one that has the file goes, without crow's line. crow's place is next.
 ///
 /// So the file says what the song did in no version that the next one hears of.
-/// Gives back that one, the note, and what the file says.
-fn the_file_changes_hands() -> (Song, String, String) {
+/// Gives back that one, which knows what the first has written down, and what the file says.
+fn the_file_changes_hands() -> (Song, String) {
     let mut file = Song::open("file.aaaaa", SONG).unwrap();
     let (mut lark, mut crow) = (Song::join("lark.aaaaa"), Song::join("crow.aaaaa"));
     let mut to_lark = Way::between(&mut file, &mut lark);
@@ -75,7 +75,9 @@ fn the_file_changes_hands() -> (Song, String, String) {
     says(&mut lark, "# one\n", "# lark\n");
     to_lark.arrive(&mut file, &mut lark);
     let written = file.save().unwrap().to_string();
-    let note = file.note(None);
+    let mut lines = file.said_since(0);
+    let stood = Stood { is: hash(written.as_bytes()), when: 1 };
+    lines.extend([Line::By("k3f9a7".into()), Line::Came { version: file.version(), number: 1, stood, seen: 1 }]);
     says(&mut crow, "# two\n", "# crow\n");
     to_crow.set_out(&mut file, &mut crow);
     let larks = std::mem::take(&mut to_crow.to[1]).join("\n");
@@ -84,18 +86,18 @@ fn the_file_changes_hands() -> (Song, String, String) {
     all_there(&crow, &["# lark\n", "# crow\n"]);
     assert_eq!(written, with(SONG, "# one\n", "# lark\n"));
 
-    let mut next = Song::join("file.bbbbb");
+    let mut next = Song::recalled("file.bbbbb", lines).unwrap().0;
+    assert_eq!(next.text(), written);
     Way::between(&mut next, &mut crow).arrive(&mut next, &mut crow);
     assert_eq!(next.text(), crow.text());
-    (next, note, written)
+    (next, written)
 }
 
 /// Somebody has read the file while nobody had it, and saves it later.
 #[test]
 fn who_read_the_file_before_it_changed_hands_takes_nothing_out() {
-    let (mut next, note, written) = the_file_changes_hands();
-    let stood = next.recall(&note)[0];
-    assert_eq!(next.adopt(&written, stood), Adopted::Behind);
+    let (mut next, written) = the_file_changes_hands();
+    next.stands(written.clone());
     next.save().unwrap();
     next.outside(&with(&written, "# three\n", "# editor\n")).unwrap();
     all_there(&next, &["# crow\n", "# lark\n", "# editor\n"]);
@@ -104,11 +106,8 @@ fn who_read_the_file_before_it_changed_hands_takes_nothing_out() {
 /// Somebody has saved it before the next one looks.
 #[test]
 fn who_saved_the_file_before_it_changed_hands_takes_nothing_out() {
-    let (mut next, note, written) = the_file_changes_hands();
-    let stood = next.recall(&note)[0];
-    let saved = with(&written, "# three\n", "# editor\n");
-    assert_eq!(next.adopt(&saved, stood), Adopted::New);
-    next.outside(&saved).unwrap();
+    let (mut next, written) = the_file_changes_hands();
+    next.takes(&with(&written, "# three\n", "# editor\n"), Saved { when: 2, cut: true, ..Saved::default() }).unwrap();
     all_there(&next, &["# crow\n", "# lark\n", "# editor\n"]);
 }
 
@@ -120,7 +119,8 @@ fn who_had_the_old_file_open_takes_nothing_out_of_the_new_one() {
     says(&mut song, "# one\n", "# crow\n");
     let mut own = Song::join("lark.bbbbb");
     Way::between(&mut song, &mut own).arrive(&mut song, &mut own);
-    own.save_anew(SystemTime::now());
+    own.may_have_come();
+    own.save().unwrap();
     own.outside(&with(SONG, "# three\n", "# editor\n")).unwrap();
     all_there(&own, &["# crow\n", "# editor\n"]);
 }
@@ -136,7 +136,7 @@ fn who_saves_twice_while_others_write_takes_nothing_out() {
     let read = song.save().unwrap().to_string();
     says(&mut song, "# two\n", "# lark\n");
     song.save().unwrap();
-    song.outside_before(&with(SONG, "# three\n", "# editor\n"), hash(SONG.as_bytes())).unwrap();
+    song.outside_before(&with(SONG, "# three\n", "# editor\n"), 1).unwrap();
     song.outside(&with(&read, "# three\n", "# again\n")).unwrap();
     all_there(&song, &["# crow\n", "# lark\n", "# editor\n", "# again\n"]);
 }
@@ -186,10 +186,10 @@ fn of_two_in_one_line_neither_takes_back_what_it_has_not_read() {
 fn who_empties_the_file_and_writes_later_takes_nothing_out() {
     for in_the_old_one in [false, true] {
         let mut song = others_write("# one\n", "# one\n# lark\n");
-        song.ask("", false).unwrap().unwrap();
+        song.ask("").unwrap().unwrap();
         song.save().unwrap();
         let text = with(SONG, "# three\n", "# editor\n");
-        let made = if in_the_old_one { song.outside_before(&text, hash(b"")) } else { song.outside(&text) };
+        let made = if in_the_old_one { song.outside_before(&text, 2) } else { song.outside(&text) };
         made.unwrap().unwrap();
         all_there(&song, &["# lark\n", "# editor\n"]);
     }

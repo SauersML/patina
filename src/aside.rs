@@ -422,22 +422,36 @@ pub(crate) fn place(file: &Path, path: &Path) -> io::Result<()> {
 /// somebody saves just then.
 #[cfg(test)]
 pub(crate) mod trial {
-    use super::folder;
+    use super::{name, seen};
     #[cfg(not(windows))]
     use super::{FREE, SWAP};
+    use crate::live::hash;
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
     type Then = Box<dyn FnMut(usize) + Send>;
 
     struct Disk {
-        folder: PathBuf,
+        file: PathBuf,
         cannot: &'static [u32],
         done: usize,
         then: Option<Then>,
     }
 
+    impl Disk {
+        /// What lies beside this file and is about it has its name in the other's, and its journal
+        /// has a hash for a name (journal.rs).
+        fn is_about(&self, path: &Path) -> bool {
+            let is = name(path);
+            let is_beside = is.contains(&name(&self.file)) || is.starts_with(&seen(&self.file).0);
+            let journal = || format!("{:016x}.", hash(self.file.as_os_str().as_encoded_bytes()));
+            path.parent() == self.file.parent() && is_beside || is.starts_with(&journal())
+        }
+    }
+
     static DISKS: Mutex<Vec<Disk>> = Mutex::new(Vec::new());
+    static ENDED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
     /// The ways in which a new file can come in the place of an old one, by what the disk can't do.
     #[cfg(not(windows))]
@@ -445,15 +459,43 @@ pub(crate) mod trial {
     #[cfg(windows)]
     pub const WAYS: [&[u32]; 1] = [&[]];
 
-    /// From now on this comes after every step in this folder, with its number.
-    pub fn after_every_step(folder: &Path, cannot: &'static [u32], then: impl FnMut(usize) + Send + 'static) {
+    /// From now on this comes after every step on the disk that is about this file, with its number.
+    pub fn after_every_step(file: &Path, cannot: &'static [u32], then: impl FnMut(usize) + Send + 'static) {
         let mut all = DISKS.lock().unwrap();
-        all.retain(|disk| disk.folder != folder);
-        all.push(Disk { folder: folder.to_path_buf(), cannot, done: 0, then: Some(Box::new(then)) });
+        all.retain(|disk| disk.file != file);
+        all.push(Disk { file: file.to_path_buf(), cannot, done: 0, then: Some(Box::new(then)) });
+    }
+
+    /// Whoever has this file is stopped after so many steps from now on.
+    pub fn ends(file: &Path, cannot: &'static [u32], last: usize) {
+        ENDED.lock().unwrap().retain(|ended| ended != file);
+        let it = file.to_path_buf();
+        after_every_step(file, cannot, move |done| {
+            if done == last {
+                ENDED.lock().unwrap().push(it.clone());
+                panic!("stopped, as it should be, after {done} steps");
+            }
+        });
+    }
+
+    pub fn has_ended(file: &Path) -> bool {
+        ENDED.lock().unwrap().iter().any(|ended| ended == file)
+    }
+
+    /// Delete this folder, and forget these files. (On some disks a file that has just gone is still
+    /// there for an instant.)
+    pub fn clear(folder: &Path) {
+        DISKS.lock().unwrap().retain(|disk| disk.file.parent() != Some(folder));
+        ENDED.lock().unwrap().retain(|file| file.parent() != Some(folder));
+        let since = Instant::now();
+        while let Err(why) = std::fs::remove_dir_all(folder) {
+            assert!(since.elapsed() < Duration::from_secs(5), "{why}: {}", folder.display());
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     pub fn has_done(path: &Path) {
-        let find = |all: &mut Vec<Disk>| all.iter().position(|disk| disk.folder == folder(path));
+        let find = |all: &mut Vec<Disk>| all.iter().position(|disk| disk.is_about(path));
         let mut all = DISKS.lock().unwrap();
         let Some(at) = find(&mut all) else { return };
         all[at].done += 1;
@@ -463,14 +505,14 @@ pub(crate) mod trial {
         let Some(mut then) = then else { return };
         then(done);
         let mut all = DISKS.lock().unwrap();
-        if let Some(at) = find(&mut all) {
-            all[at].then = Some(then);
+        if let Some(disk) = find(&mut all).map(|at| &mut all[at]).filter(|disk| disk.then.is_none()) {
+            disk.then = Some(then);
         }
     }
 
     pub fn can(path: &Path, how: u32) -> std::io::Result<()> {
         let all = DISKS.lock().unwrap();
-        let cannot = all.iter().any(|disk| disk.folder == folder(path) && disk.cannot.contains(&how));
+        let cannot = all.iter().any(|disk| disk.is_about(path) && disk.cannot.contains(&how));
         if cannot {
             Err(std::io::ErrorKind::Unsupported.into())
         } else {
@@ -516,7 +558,7 @@ mod tests {
                     let song = folder.join("x.song");
                     fs::write(&song, "old\n").unwrap();
                     let (theirs, there) = (folder.join("theirs"), song.clone());
-                    after_every_step(&folder, cannot, move |done| {
+                    after_every_step(&song, cannot, move |done| {
                         if done == last && puts {
                             fs::write(&theirs, "theirs\n").unwrap();
                             fs::rename(&theirs, &there).unwrap();
@@ -556,8 +598,10 @@ mod tests {
                 let folder = empty(&format!("stops-{way}-{last}"));
                 let song = folder.join("x.song");
                 fs::write(&song, "old\n").unwrap();
-                after_every_step(&folder, cannot, move |done| assert!(done != last, "stopped, as it should be"));
+                after_every_step(&song, cannot, move |done| assert!(done != last, "stopped, as it should be"));
                 let stopped = catch_unwind(AssertUnwindSafe(|| Places::new().put(&song, b"new\n"))).is_err();
+                // (whoever comes next isn't stopped)
+                after_every_step(&song, cannot, |_| {});
                 let at = format!("way {way}, after {last}: {:?}", names(&folder));
                 missing += usize::from(!song.exists());
                 let back = back(&song, |_| None);

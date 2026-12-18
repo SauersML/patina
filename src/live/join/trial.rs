@@ -2,9 +2,9 @@
 //! nobody had been stopped: every line that somebody saved is in the song, once, or whoever wrote it
 //! has been told in full that it went. And at every moment there is a song in the folder.
 
-use super::super::sheet::tests::{clear, ends, has_ended, WAYS};
-use super::super::{house::House, noted};
+use super::super::{house::House, journal};
 use super::{Told, YOURS};
+use crate::aside::trial::{self, ends, has_ended, WAYS};
 use crate::hand::Splice;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -98,6 +98,7 @@ impl Person {
             let news = house.news(told.version);
             let text = news.text.clone();
             self.said.extend(told.tell(news));
+            house.shown(told.version);
             self.seen.extend(text.lines().map(|line| (line.to_string(), self.said.len())));
         }
     }
@@ -149,10 +150,24 @@ fn save(path: &Path, text: &str) {
     std::fs::rename(&new, path).unwrap();
 }
 
+/// What has been written down about this file.
+fn written(path: &Path) -> String {
+    text(&journal::of(path).unwrap())
+}
+
+/// The folder goes, and what was written down about its files.
+fn clear(dir: &Path) {
+    for file in ["x.song", "x.lark.song"].map(|name| journal::of(&dir.join(name)).unwrap()) {
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(file.with_extension("patina-lock"));
+    }
+    trial::clear(dir);
+}
+
 /// Is this line whole in any file of the folder, or written down?
 fn is_on_the_disk(path: &Path, line: &str) -> bool {
     let mut files = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten();
-    noted::find(path).contains(line) || files.any(|file| text(&file.path()).lines().any(|there| there == line))
+    written(path).contains(line) || files.any(|file| text(&file.path()).lines().any(|there| there == line))
 }
 
 /// What had made way and lies there under a name that everybody sees.
@@ -197,11 +212,11 @@ fn plays(story: Story, cannot: &'static [u32], last: Option<(usize, usize)>) -> 
         lark.comes(&song).unwrap();
     }
     let path = if story.stops == Stops::Larks { &own } else { &song };
-    wait("the first text", || text(path) == BASS && !noted::find(path).is_empty());
+    wait("the first text", || text(path) == BASS && written(path).contains(" came "));
 
     // What somebody has saved, and who it was
     let mut lines: Vec<(&str, &str)> = Vec::new();
-    ends(path, cannot, last.map_or(usize::MAX, |last| last.0), None);
+    ends(path, cannot, last.map_or(usize::MAX, |last| last.0));
     match story.does {
         Does::Types => {
             ada.types("track bass\n", "# ada\n");
@@ -264,7 +279,7 @@ fn plays(story: Story, cannot: &'static [u32], last: Option<(usize, usize)>) -> 
     let mut stopped = last.is_some();
     if last.is_some_and(|last| last.1 > 0) {
         // (whoever is there now has the file, or comes for it)
-        ends(path, cannot, last.unwrap().1, None);
+        ends(path, cannot, last.unwrap().1);
         restart(story, &song, &mut ada, &mut lark);
         if !is_over(Instant::now()) {
             drop((ada, lark));

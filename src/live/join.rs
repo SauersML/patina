@@ -12,11 +12,10 @@
 // other end goes to stdout, and what they say comes from stdin.
 
 use super::effect::{self, Hands};
-use super::house::{House, News};
-use super::noted::UNNOTED;
-use super::sheet::can_come_back;
+use super::house::{can_come_back, House, News, FILE};
+use super::journal::UNWRITTEN;
 use super::wish::{wishes, About, Wish};
-use super::{called, left, new_name, Aside, Change};
+use super::{called, left, new_name, Aside, Change, Went};
 use crate::hand::{Hand, Splice};
 use crate::look::{tracks, Track};
 use std::collections::{BTreeMap, BTreeSet};
@@ -114,14 +113,14 @@ fn cable(song: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Some may write only in the song's folder. Without a note nothing comes into their file, so
-/// this says how they get one.
+/// Some may write only in the song's folder. If nothing can be written down nothing comes into their
+/// file, so this says how they get another place for that.
 fn with_a_way(why: String, song: &Path, name: Option<&str>) -> String {
-    if !why.contains(UNNOTED) {
+    if !why.contains(UNWRITTEN) {
         return why;
     }
     let who = name.map_or(String::new(), |name| format!(" --as {name}"));
-    let how = format!("PATINA_CACHE=/a/folder/you/may/write patina join {}{who}", song.display());
+    let how = format!("PATINA_STATE=/a/folder/you/may/write patina join {}{who}", song.display());
     format!("{why}. To give it another folder for that, start `{how}`")
 }
 
@@ -147,6 +146,7 @@ fn join(song: &Path, name: Option<&str>) -> Result<(), String> {
     said.say("What the others do appears in it, so read it again before you write. `patina songs` explains the notes.");
     said.say(WISHES);
     told.tell(house.news(version)).iter().for_each(|line| said.say(line));
+    house.shown(told.version);
     while !STOP.load(Ordering::Relaxed) {
         if rang.recv_timeout(NOW_AND_THEN).is_ok() {
             std::thread::sleep(TOGETHER);
@@ -159,8 +159,10 @@ fn join(song: &Path, name: Option<&str>) -> Result<(), String> {
                 news = house.news(told.version);
             }
             told.tell(news).iter().for_each(|line| said.say(line));
+            house.shown(told.version);
         }
     }
+    house.leave().iter().for_each(|line| said.say(line));
     Ok(())
 }
 
@@ -285,7 +287,8 @@ struct Told<'a> {
     trouble: Option<String>,
     left: Option<String>,
     stale: usize,
-    unheard: Vec<(String, String)>,
+    /// What went while no program of mine was there.
+    went: Vec<Went>,
     saves: usize,
     /// It was said that nobody else is here.
     alone: bool,
@@ -315,12 +318,12 @@ impl<'a> Told<'a> {
             song: song.to_string(),
             folder,
             here: news.here.iter().cloned().collect(),
-            aside: news.aside.iter().map(|aside| aside.edit).collect(),
+            aside: news.aside.iter().map(|aside| aside.edit).filter(|edit| !news.unseen.contains(edit)).collect(),
             broken: None,
             trouble: None,
             left: None,
             stale: news.stale,
-            unheard: Vec::new(),
+            went: news.went.clone(),
             saves: news.saves,
             alone: false,
             loud: false,
@@ -388,6 +391,8 @@ impl<'a> Told<'a> {
         if others && news.broken.is_some() && news.broken == self.broken {
             say.push(LATER.to_string());
         }
+        let went = std::mem::take(&mut self.went);
+        say.extend(went.iter().chain(&news.went).map(|went| self.lost(went)));
         say.extend(self.stays(&news.missed, text));
         if !answered && news.changes.iter().any(|change| change.yours) {
             say.push(format!("{YOURS}it came in, and somebody has changed it again since"));
@@ -468,10 +473,6 @@ impl<'a> Told<'a> {
             say.extend(news.left.clone());
             self.left = news.left;
         }
-        if news.unheard != self.unheard {
-            say.extend(self.missing(text, &news.unheard, &news.me));
-            self.unheard = news.unheard;
-        }
 
         let unanswered = news.saves > self.saves && !answered;
         self.saves = news.saves;
@@ -489,7 +490,7 @@ impl<'a> Told<'a> {
             let better = || "that is all right again".to_string();
             let song = self.folder.unwrap_or(Path::new("")).join(&self.song);
             let way = |why: String| {
-                let is_note = why.contains(UNNOTED);
+                let is_note = why.contains(UNWRITTEN);
                 let why = if is_note { format!("{why}. {UNTIL}") } else { why };
                 with_a_way(why, &song, Some(called(&news.me)))
             };
@@ -507,26 +508,14 @@ impl<'a> Told<'a> {
         say
     }
 
-    /// What my own file didn't say when my last program was killed, if it's still in the song.
-    fn missing(&self, text: &str, unheard: &[(String, String)], me: &str) -> Option<String> {
-        let row = |(who, line): &(String, String)| {
-            let n = 1 + text.lines().position(|it| it.trim_end() == line)?;
-            let who = match called(who) {
-                "" => "somebody",
-                name if name == called(me) => "you",
-                _ => self.name(who),
-            };
-            Some(format!("\n  {n} {who}  {}", short(line)))
-        };
-        let mut rows: Vec<String> = unheard.iter().filter_map(row).collect();
-        let more = rows.len().saturating_sub(LINES);
-        rows.truncate(LINES);
-        if more > 0 {
-            rows.push(format!("\n  and {more} more lines, see your file"));
-        }
-        let why = "when your last program was killed your file didn't say this, and it's in the song";
-        let again = "If you had changed it or taken it out, do that once more";
-        (!rows.is_empty()).then(|| format!("{why}:{}\n{again}", rows.concat()))
+    /// A line went that I had written, or somebody who has no name, so everybody hears it. All of it, for
+    /// it may be nowhere else.
+    fn lost(&self, went: &Went) -> String {
+        let is_mine = went.whose.iter().any(|who| called(who) != FILE);
+        let whose = if is_mine { "yours".to_string() } else { format!("saved in {}", self.song) };
+        let who = self.name(&went.by);
+        let now = went.now.as_ref().map_or("taken it out".to_string(), |now| format!("saved `{}` there", now.trim()));
+        format!("line {} was `{}`, {whose}; {who} has {now}", went.line, went.was.trim())
     }
 
     /// My save lacks what somebody else has changed, though I had been told of it. An old
@@ -706,7 +695,8 @@ fn set_aside(text: &str, aside: &Aside, who: &str, yours: bool, first: bool) -> 
         return Some(format!("{why}. {who} wanted to take something back"));
     }
     let all = wanted(text, &aside.puts);
-    let most = if yours { all.len() } else { PLACES };
+    // (whoever saves in the song's own file has no name, so nobody else would know)
+    let most = if yours || called(&aside.who) == FILE { all.len() } else { PLACES };
     let mut rows = String::new();
     for (n, now, new) in all.iter().take(most) {
         let or_nothing = |lines: &str| if lines.trim().is_empty() { "(nothing)".to_string() } else { lines.to_string() };
@@ -835,7 +825,8 @@ mod tests {
             trouble: None,
             left: None,
             stale: 0,
-            unheard: Vec::new(),
+            went: song.went(&(since.max(1)..song.version()).collect::<Vec<_>>()),
+            unseen: Vec::new(),
             saves: 0,
             missed: (0, Vec::new()),
             is_there: true,
@@ -1203,7 +1194,7 @@ mod tests {
         let mut wren = Song::join("wren.2");
         talk(&mut lark, &mut wren);
         let mut told = [&lark, &wren].map(|song| Told::new(&news(song, 0, &[]), "x.song", None));
-        lark.ask("", false).unwrap();
+        lark.ask("").unwrap();
         talk(&mut lark, &mut wren);
         let what = "wrote takes the whole song away, so the song stays";
         let said = told[0].tell(news(&lark, told[0].version, &[]));
@@ -1211,27 +1202,66 @@ mod tests {
         assert_eq!(told[1].tell(news(&wren, told[1].version, &[])), [format!("set aside: what lark {what}")]);
     }
 
-    /// Whoever comes back after a kill hears once what their file didn't say, with what each
-    /// line is now. What isn't there any more isn't said.
+    /// A line of one's own that somebody else has changed or taken out is said once and in full, however
+    /// long it is, and what stands there now. Whoever did that knows it, and so does everybody else.
     #[test]
-    fn what_was_missing_after_a_kill_is_said() {
+    fn who_wrote_a_line_hears_all_of_it_when_it_goes() {
+        let long = format!("# {}\n", "so many words ".repeat(40));
         let mut lark = Song::open("lark.1", BASS).unwrap();
         let mut wren = Song::join("wren.2");
         talk(&mut lark, &mut wren);
-        change(&mut lark, "bpm 120\n", "bpm 120\n# lark\n");
-        change(&mut wren, "D4\n", "D4\n# wren\n");
+        change(&mut lark, "bpm 120\n", &format!("bpm 97\n{long}"));
         talk(&mut lark, &mut wren);
-        let mut told = Told::new(&news(&lark, 0, &[]), "x.song", None);
-        let mut now = news(&lark, told.version, &[]);
-        now.unheard = lark.lacks(BASS);
-        now.unheard.push(("wren.1".to_string(), "# gone".to_string()));
-        let said = told.tell(News { unheard: now.unheard.clone(), ..news(&lark, told.version, &[]) });
-        assert_eq!(said.len(), 1, "{said:?}");
-        let rows: Vec<&str> = said[0].lines().skip(1).collect();
-        let again = "If you had changed it or taken it out, do that once more";
-        assert_eq!(rows, ["  2 you  # lark", "  5 wren  # wren", again]);
-        assert!(told.tell(now).is_empty());
-        assert!(lark.lacks(lark.text()).is_empty());
+        let mut told = [&lark, &wren].map(|song| Told::new(&news(song, 0, HERE), "x.song", None));
+        change(&mut wren, &long, "");
+        change(&mut wren, "bpm 97", "bpm 143");
+        talk(&mut lark, &mut wren);
+        let says = |told: &mut Told, song: &Song| -> Vec<String> {
+            let said = told.tell(news(song, told.version, HERE));
+            said.into_iter().filter(|it| it.contains(" was `")).collect()
+        };
+        let mine = says(&mut told[0], &lark);
+        let taken = format!("line 2 was `{}`, yours; wren has taken it out", long.trim());
+        assert_eq!(mine, ["line 1 was `bpm 97`, yours; wren has saved `bpm 143` there".to_string(), taken]);
+        assert!(says(&mut told[0], &lark).is_empty() && says(&mut told[1], &wren).is_empty());
+    }
+
+    /// Whoever was away hears what went meanwhile, and what they had seen going isn't said again.
+    #[test]
+    fn who_was_away_hears_what_went() {
+        let mut file = Song::open("file.1", BASS).unwrap();
+        let talks = |a: &mut Song, b: &mut Song| {
+            let links = [a.connect(), b.connect()];
+            let go_on = move |a: &mut Song, b: &mut Song| loop {
+                let (from_a, from_b) = (a.lines(links[0]), b.lines(links[1]));
+                if from_a.is_empty() && from_b.is_empty() {
+                    break;
+                }
+                a.hear(links[0], &from_b.join("\n")).unwrap();
+                b.hear(links[1], &from_a.join("\n")).unwrap();
+            };
+            go_on(a, b);
+            go_on
+        };
+        let mut lark = Song::join("lark.2");
+        let go_on = talks(&mut file, &mut lark);
+        assert!(lark.unseen().is_empty(), "nobody has written down anything about lark");
+        change(&mut lark, "bpm 120\n", "bpm 120\n# one\n# two\n");
+        go_on(&mut file, &mut lark);
+        lark.shown(Some(1), 0, lark.version());
+        go_on(&mut file, &mut lark);
+        change(&mut file, "# one\n", "");
+        go_on(&mut file, &mut lark);
+        assert_eq!(lark.went(&lark.unseen()).len(), 1);
+        lark.shown(Some(1), 0, lark.version());
+        lark.goodbye();
+        go_on(&mut file, &mut lark);
+        change(&mut file, "# two\n", "# three\n");
+        let mut later = Song::join("lark.3");
+        talks(&mut file, &mut later);
+        let went = later.went(&later.unseen());
+        let was: Vec<_> = went.iter().map(|went| (went.was.as_str(), went.now.as_deref())).collect();
+        assert_eq!(was, [("# two", Some("# three"))]);
     }
 
     /// A line that went is said where it was, not after all the others.

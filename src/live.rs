@@ -10,13 +10,14 @@
 //
 // What they say to each other is text, a line a message:
 //
-//   patina 3 otter.k3x9 has 27 9f3c2a11d0e45b67 lark.9q2a/4
+//   patina 4 otter.k3x9 has 27 9f3c2a11d0e45b67 lark.9q2a/4
 //   song "bpm 120\ntrack bass\nC4:1 D4\n"
 //   edit 5 otter.k3x9/1 | start@19 "C4" => "E4" | after start@26 "\n" before end => "R:2\n"
 //   edit 6 lark.9q2a/5 | otter.k3x9/1@0 "E4" => "F4"
 //   back 7 lark.9q2a/6 of lark.9q2a/5
 //   ready
 //   here wren.x7f2/1
+//   shown lark.9q2a/6
 //   bye
 //
 // The first says who I am and what I have: a song of 27 bytes with that
@@ -33,6 +34,12 @@
 // connect again. The window, an agent and a friend far away all do the same
 // (live/house.rs). `here` says who else can be reached that way, and over how
 // many others.
+//
+// Whoever sits before a program may be away for a week, and what goes meanwhile is told when they
+// come back. So a program says what it has `shown` them, and the one that has the song's file
+// writes that down. When they come again it says from which edit on nothing was shown: `unseen
+// otter.k3x9/3`. And with `keep` somebody asks to hear once all that they have said is in the
+// song's file. The answer is `kept`.
 //
 // Only the one at the other end is known for sure. What lark passes on as
 // wren's is wren's by lark's word. But an edit under my own name that I
@@ -52,12 +59,10 @@ mod lines;
 mod page;
 mod past;
 mod sheet;
-mod since;
 pub mod wish;
 mod words;
 
 pub use lines::hash;
-
 use crate::hand::Splice;
 use page::{said, Chars, Edit, Fate, Old, Page, Piece, What, Why};
 use past::{Knew, Past, Text};
@@ -172,6 +177,20 @@ pub struct Stays {
     pub at: Vec<Range<usize>>,
 }
 
+/// A line that somebody had written, and that isn't there any more as it was.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Went {
+    /// All of it.
+    pub was: String,
+    /// Who had written in it.
+    pub whose: Vec<String>,
+    /// Who has changed it, or taken it out.
+    pub by: String,
+    /// Where that was, and what stands there now. None: nothing came in its place.
+    pub line: usize,
+    pub now: Option<String>,
+}
+
 /// How somebody has saved a text.
 #[derive(Clone, Copy, Default)]
 struct Saved {
@@ -215,6 +234,8 @@ struct Link {
     /// It wants to hear once the song's file has all of this version. And it has told me that.
     keeps: Option<usize>,
     kept: bool,
+    /// Of each maker, how many edits it has shown to whoever sits there.
+    seen: BTreeMap<String, usize>,
 }
 
 pub struct Song {
@@ -246,6 +267,10 @@ pub struct Song {
     passed: Vec<usize>,
     /// What others had changed, and the text that came in last from the file didn't know.
     missed: Vec<usize>,
+    /// How many edits the programs of each of these people have shown them so far.
+    told: BTreeMap<String, usize>,
+    /// Of each maker the first edit that no program of mine had shown when I came.
+    unseen: BTreeMap<String, usize>,
 }
 
 /// A name nobody else has: `otter` becomes something like `otter.k3x9a`.
@@ -325,6 +350,8 @@ impl Song {
             links: BTreeMap::new(),
             linked: 0,
             passed: Vec::new(),
+            told: BTreeMap::new(),
+            unseen: BTreeMap::new(),
             missed: Vec::new(),
         }
     }
@@ -574,6 +601,13 @@ impl Song {
         Ok(took.made)
     }
 
+    /// The same for one that was saved in the old file which had made way for the text that came there
+    /// as number `put` (each `save` is one).
+    pub fn outside_before(&mut self, file: &str, put: u64) -> Result<Option<usize>, Refused> {
+        let how = Saved { when: nanos(SystemTime::now()), aside: Some(put), ..Saved::default() };
+        self.takes(file, how).map(|took| took.made)
+    }
+
     /// Somebody has saved this.
     fn takes(&mut self, file: &str, how: Saved) -> Result<Took, Refused> {
         if file.len() > LONGEST_SONG {
@@ -651,6 +685,23 @@ impl Song {
             let page = if is_all { None } else { Some(self.page_from(&base, knew, |_| true)) };
             self.past.says(i, &page.as_ref().unwrap_or(&base.1).text(&self.edits));
         }
+    }
+
+    /// What it said after so many edits.
+    fn text_in(&self, version: usize) -> String {
+        self.page_in(version, &[]).text(&self.edits)
+    }
+
+    /// Is this known from the file, or the song itself?
+    fn has_said(&mut self, text: &str) -> bool {
+        self.recall_texts();
+        text == self.text || self.past.same(text).is_some()
+    }
+
+    /// Can this be the same song, or is it another one?
+    fn is_one_with(&self, text: &str) -> bool {
+        let (same, ours, theirs) = past::heard_in_both(&self.text, text);
+        text == self.text || same * 8 > ours + theirs
     }
 
     /// The text it began with.
@@ -811,6 +862,11 @@ impl Song {
         mixed
     }
 
+    /// The file says this, and nothing new comes of it.
+    fn stands(&mut self, text: String) {
+        self.file = text;
+    }
+
     /// The versions that are quick to go back to.
     fn lately(&self) -> std::ops::RangeInclusive<usize> {
         let known = self.order[..self.early.0].iter().max().map_or(1, |last| last + 1);
@@ -885,6 +941,160 @@ impl Song {
     /// Or they had it and took it back: from the file nobody can tell.
     pub fn missed(&self) -> &[usize] {
         &self.missed
+    }
+
+    /// What no program of mine has shown yet, as far as anybody has written that down.
+    fn unseen(&self) -> Vec<usize> {
+        let mine = self.told.get(called(&self.me));
+        let is_new = |i: &usize| match mine {
+            Some(n) => i >= n,
+            None => self.unseen.get(self.who(*i)).is_some_and(|n| self.edits[*i].n >= *n),
+        };
+        (1..self.edits.len()).filter(is_new).collect()
+    }
+
+    /// Whoever sits here has been shown the edits up to this version, and those up to `before` are
+    /// known to the one at the other end of this link, who writes that down.
+    fn shown(&mut self, link: Option<usize>, before: usize, version: usize) {
+        self.told.insert(called(&self.me).to_string(), version);
+        self.unseen.clear();
+        let mut new: BTreeMap<&str, usize> = BTreeMap::new();
+        for edit in &self.edits[before.max(1).min(version)..version.min(self.edits.len())] {
+            let n = new.entry(&edit.who).or_default();
+            *n = edit.n.max(*n);
+        }
+        let says: String = new.iter().map(|(who, n)| format!(" {who}/{n}")).collect();
+        if let Some(link) = link.and_then(|link| self.links.get_mut(&link)).filter(|_| !says.is_empty()) {
+            link.lines.push(format!("shown{says}"));
+        }
+    }
+
+    /// The lines that went with these edits (the first comes first), or came with them and went again.
+    /// Only mine, and those of whoever writes in the song's own file and has no name. What I have done
+    /// myself I know.
+    pub(crate) fn went(&self, new: &[usize]) -> Vec<Went> {
+        let is_mine = |who: &str| [called(&self.me), house::FILE].contains(&called(who));
+        // Which characters each of them has taken out
+        let mut takes: Vec<(usize, Chars)> = Vec::new();
+        for edit in new.iter().copied().filter(|edit| called(self.who(*edit)) != called(&self.me)) {
+            let Some(Fate::Stands { root, back }) = self.page.1.fate.get(edit).copied().flatten() else { continue };
+            let gone = self.edits[root].both(root).into_iter().skip(usize::from(back)).step_by(2).flatten();
+            takes.extend(gone.filter(|chars| is_mine(self.whose(chars.by))).map(|chars| (edit, chars)));
+        }
+        if takes.is_empty() {
+            return Vec::new();
+        }
+        let mut here = BTreeMap::new();
+        for (at, c) in self.page.1.standing(0..self.text.len()) {
+            here.insert((c.by, c.from), (c.to, at));
+        }
+        let now_at = |by: usize, byte: usize| {
+            let ((of, from), (to, at)) = here.range(..=(by, byte)).next_back()?;
+            (*of == by && byte < *to).then(|| at + byte - from)
+        };
+        let line_at = |text: &str, at: usize| {
+            let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+            start..text[at..].find('\n').map_or(text.len(), |i| at + i)
+        };
+        // What had been shown, and what was there for a while since
+        let is_new = |i: usize| new.binary_search(&i).is_ok();
+        let short = new.iter().filter(|edit| takes.iter().any(|(by, chars)| chars.by == **edit && by != *edit));
+        let pages = short.map(|last| self.page_with(|i| i <= *last || !is_new(i), |_| true));
+        let mut all: Vec<Went> = Vec::new();
+        for page in std::iter::once(self.page_with(|i| !is_new(i), |_| true)).chain(pages) {
+            let text = page.text(&self.edits);
+            let parts = page.standing(0..text.len());
+            let mut lines: BTreeMap<usize, (usize, usize, usize)> = BTreeMap::new();
+            for (at, c) in &parts {
+                for (edit, gone) in takes.iter().filter(|(_, t)| t.by == c.by && t.from < c.to && c.from < t.to) {
+                    let bytes = gone.from.max(c.from)..gone.to.min(c.to);
+                    let went = bytes.filter(|byte| !text.as_bytes()[at + byte - c.from].is_ascii_whitespace());
+                    for byte in went.filter(|byte| now_at(c.by, *byte).is_none()) {
+                        let mut is = at + byte - c.from;
+                        while !text.is_char_boundary(is) {
+                            is -= 1;
+                        }
+                        lines.entry(line_at(&text, is).start).or_insert((*edit, c.by, byte));
+                    }
+                }
+            }
+            for (start, (edit, by, byte)) in lines {
+                let line = line_at(&text, start);
+                let was = text[line.clone()].trim_end();
+                let count = |text: &str| text.lines().filter(|line| line.trim_end() == was).count();
+                let is_there = count(&self.text) >= count(&text);
+                if is_there || all.iter().any(|went| went.was == was && went.by == self.who(edit)) {
+                    continue;
+                }
+                let of_it: Vec<_> = parts.iter().filter(|(at, c)| *at < line.end && line.start < at + c.to - c.from).collect();
+                let mut whose: Vec<String> = of_it.iter().map(|(_, c)| self.whose(c.by).to_string()).collect();
+                whose.retain(|who| is_mine(who));
+                whose.dedup();
+                // Some of it still stands, or something came in its place
+                let rest = of_it.iter().find_map(|(at, c)| {
+                    let bytes = (*at).max(line.start)..(at + c.to - c.from).min(line.end);
+                    let mut bytes = bytes.filter(|i| !text.as_bytes()[*i].is_ascii_whitespace());
+                    bytes.find_map(|i| now_at(c.by, c.from + i - at))
+                });
+                let now = rest.or_else(|| self.instead(edit, by, byte));
+                let place = self.page.1.place(&[Chars { by, from: byte, to: byte + 1 }], &self.edits);
+                let place = now.or(place.map(|(at, _)| at.start)).unwrap_or(0);
+                let n = 1 + self.text.as_bytes()[..place].iter().filter(|b| **b == b'\n').count();
+                let now = now.map(|_| self.text.lines().nth(n - 1).unwrap_or("").trim_end().to_string());
+                all.push(Went { was: was.to_string(), whose, by: self.who(edit).to_string(), line: n, now });
+            }
+        }
+        all
+    }
+
+    /// Where the text is that this edit has put in the place of that character. None: it has only
+    /// taken it out, or that is gone too.
+    fn instead(&self, edit: usize, by: usize, byte: usize) -> Option<usize> {
+        let both = self.edits[self.root(edit)?].both(self.root(edit)?);
+        let has = |chars: &[Chars]| chars.iter().any(|c| c.by == by && (c.from..c.to).contains(&byte));
+        let new = both.chunks(2).find_map(|pair| match (has(&pair[0]), has(&pair[1])) {
+            (true, _) => Some(&pair[1]),
+            (_, true) => Some(&pair[0]),
+            _ => None,
+        })?;
+        let (at, _) = self.page.1.place(new, &self.edits).filter(|_| !said(new, &self.edits).trim().is_empty())?;
+        let says = self.text.get(at.clone()).filter(|says| !says.trim().is_empty())?;
+        Some(at.start + says.len() - says.trim_start().len())
+    }
+
+    /// Lines that came with this save, right beside one that it didn't know and that is nearly the
+    /// same: they may be one and the same, changed twice, or by somebody who had seen the other one
+    /// before anybody could know that.
+    fn twins(&self, took: &Took) -> Vec<usize> {
+        let Some(made) = took.made else { return Vec::new() };
+        let knew = |edit: usize| edit < took.knew.0 || took.knew.1.contains(&edit);
+        let mut lines: Vec<(&str, bool, bool)> = self.text.lines().map(|line| (line, false, false)).collect();
+        let (mut n, mut at) = (0, 0);
+        for (part, edit) in self.writers(0..self.text.len()) {
+            for (i, b) in self.text.as_bytes()[at..part.end].iter().enumerate() {
+                if at + i >= part.start && !b.is_ascii_whitespace() {
+                    lines[n].1 |= edit == made;
+                    lines[n].2 |= edit != made && !knew(edit);
+                }
+                n += usize::from(*b == b'\n');
+            }
+            at = part.end;
+        }
+        let words = |line: &str| -> Vec<String> {
+            let words = line.split(|c: char| c.is_whitespace()).filter(|word| word.contains(char::is_alphanumeric));
+            words.map(str::to_string).collect()
+        };
+        let is_near = |a: &str, b: &str| {
+            let (a, mut b) = (words(a), words(b));
+            let most = a.len().max(b.len());
+            let same = a.iter().filter(|word| b.iter().position(|it| it == *word).map(|i| b.swap_remove(i)).is_some());
+            2 * same.count() >= most && most > 0
+        };
+        let is_one = |i: &usize| {
+            let (a, b) = (lines[i - 1], lines[*i]);
+            (a.1 && b.2 && !b.1 || b.1 && a.2 && !a.1) && is_near(a.0, b.0)
+        };
+        (1..lines.len()).filter(is_one).collect()
     }
 
     /// An edit as every song of the same people knows it: its maker, and its number among
@@ -1085,7 +1295,7 @@ impl Song {
     }
 
     /// Ask the one at the other end to say when the song's file has all that I have told so far.
-    fn keep(&mut self, link: usize) {
+    fn asks_to_keep(&mut self, link: usize) {
         if let Some(link) = self.links.get_mut(&link) {
             (link.kept, link.lines) = (false, [std::mem::take(&mut link.lines), vec!["keep".to_string()]].concat());
         }

@@ -28,12 +28,14 @@ use super::lines::{hash, is_edit, Words};
 use super::past::Knew;
 use super::{Refused, Song, Took, LATER};
 use crate::aside::{did, end_of, flush_names, Aside};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// How it is said that nothing can be written here.
+pub(super) const UNWRITTEN: &str = "can't be written down";
 /// So long somebody may still have a journal who was killed or is just leaving.
 const LEAVES: Duration = Duration::from_millis(500);
 
@@ -164,9 +166,16 @@ fn read(mut words: Words) -> Option<Read> {
     Some(Read { aside, stood, knew, other, once, made, text })
 }
 
+/// So many changes the song's file has to have before the one may go in which this was saved.
+fn needs(took: &Took) -> usize {
+    took.made.map_or(took.knew.0, |made| made + 1)
+}
+
 /// What a journal says beside the song.
 #[derive(Default)]
 pub(super) struct Known {
+    /// How many changes of the song it had when it was read.
+    pub version: usize,
     /// The marks of all who have had this file.
     pub marks: Vec<String>,
     /// The files whose text is in it, and how many changes have to be in the song's file before
@@ -174,8 +183,6 @@ pub(super) struct Known {
     pub files: HashMap<Stood, usize>,
     /// What was seen in the file last: after how many changes, and when.
     pub last: Option<(usize, Stood, u64)>,
-    /// How much each has been shown.
-    pub told: HashMap<String, usize>,
     /// Everybody had left.
     pub is_over: bool,
 }
@@ -204,7 +211,7 @@ impl Known {
                 let made = read.made.map(|line| song.recall(&line)).transpose()?;
                 let aside = read.aside.and_then(|(mark, number)| self.put(&mark, number));
                 let took = Took { knew: read.knew, made, other: read.other, once: read.once };
-                self.files.insert(read.stood, made.map_or(0, |made| made + 1));
+                self.files.insert(read.stood, needs(&took));
                 song.takes_in(read.text.as_deref(), read.stood.is, &took, read.stood.when, aside);
             }
             Line::Came { version, number, stood, seen } => {
@@ -213,7 +220,7 @@ impl Known {
                 self.last = Some((version, stood, seen));
                 song.has_come(version, None, seen);
             }
-            Line::Told { who, version } => drop(self.told.insert(who, version)),
+            Line::Told { who, version } => drop(song.told.insert(who, version)),
             Line::Bye => {}
         }
         Ok(())
@@ -231,9 +238,10 @@ impl Song {
         }
         song.settle();
         let is_it = |(version, stood, _): &(usize, Stood, u64)| {
-            hash(song.page_in(*version, &[]).text(&song.edits).as_bytes()) == stood.is
+            hash(song.text_in(*version).as_bytes()) == stood.is
         };
         known.last.as_ref().is_none_or(is_it).then_some(())?;
+        known.version = song.edits.len();
         Some((song, known))
     }
 
@@ -245,7 +253,9 @@ impl Song {
     }
 }
 
-/// What is written down as long as a file is ours, and what was.
+/// What is written down as long as a file is ours, and what was. Each of these only says what has to
+/// be written, and `flush` does it.
+#[derive(Default)]
 pub(super) struct Book {
     journal: Option<Journal>,
     /// Why nothing can be written down.
@@ -254,12 +264,14 @@ pub(super) struct Book {
     /// So many changes of the song are in it, and these had no count then.
     written: usize,
     unsent: Vec<usize>,
+    /// And so much has been shown to each.
+    told: BTreeMap<String, usize>,
 }
 
 impl Book {
     /// The journal of this file, and the song as `me` knows it from there.
     pub fn open(me: &str, file: &Path) -> (Song, Self) {
-        let mut book = Self { journal: None, why: None, known: Known::default(), written: 0, unsent: Vec::new() };
+        let mut book = Self::default();
         let since = Instant::now();
         let opened = loop {
             match Journal::open(file) {
@@ -270,34 +282,46 @@ impl Book {
                 done => break done,
             }
         };
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
         let (journal, lines) = match opened {
             Ok(opened) => opened,
             Err(e) => {
                 let is_taken = e.kind() == ErrorKind::WouldBlock;
-                let why = if is_taken { "another program has it open".to_string() } else { e.to_string() };
-                book.why = Some(format!("what is done to {name} can't be written down: {why}"));
+                let why = if is_taken { "another program has the journal open".to_string() } else { e.to_string() };
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                book.why = Some(format!("what is done to {name} {UNWRITTEN}: {why}"));
                 return (Song::join(me), book);
             }
         };
         let is_new = lines.is_empty();
         book.journal = Some(journal);
         let Some((mut song, known)) = Song::recalled(me, lines) else {
-            if !is_new {
-                book.journal = book.journal.and_then(Journal::set_aside);
-            }
-            return (Song::join(me), book);
+            return if is_new { (Song::join(me), book) } else { book.anew(me) };
         };
-        (book.known, book.written) = (known, song.edits.len());
+        (book.known, book.written, book.told) = (known, song.edits.len(), song.told.clone());
         // (nobody has heard these, and whoever made them is gone)
         let counted: Vec<_> = song.count_all().into_iter().map(|i| Line::Said(song.line(&song.edits[i]))).collect();
         book.add(&counted);
         (song, book)
     }
 
-    /// Nothing is in it yet.
+    /// Everybody has another song. This one's journal gets another name, and a new one begins.
+    pub fn anew(self, me: &str) -> (Song, Self) {
+        let mut book = Self { why: self.why, ..Self::default() };
+        match self.journal.map(Journal::set_aside).transpose() {
+            Ok(journal) => book.journal = journal,
+            Err(e) => book.why = Some(format!("what is done to the song {UNWRITTEN}: {e}")),
+        }
+        (Song::join(me), book)
+    }
+
+    /// Nothing was in it.
     pub fn is_new(&self) -> bool {
-        self.written == 0
+        self.known.version == 0
+    }
+
+    /// All that has been done is on the disk.
+    pub fn is_whole(&self) -> bool {
+        self.journal.as_ref().is_some_and(|journal| journal.late.is_empty()) && self.why.is_none()
     }
 
     /// A program with this mark has the file from now on.
@@ -309,14 +333,20 @@ impl Book {
         self.add(&[Line::By(mark.to_string())]);
     }
 
-    /// All that has come into the song since is in it. (In one go, for the disk takes its time.)
+    /// All that has come into the song since.
     pub fn record(&mut self, song: &Song) {
         let mut new = song.said_since(self.written);
         let sent = |i: &usize| song.edits[*i].count < LATER;
         new.extend(self.unsent.iter().filter(|i| sent(i)).map(|i| Line::Said(song.line(&song.edits[*i]))));
         self.unsent.retain(|i| !sent(i));
-        self.unsent.extend((self.written..song.edits.len()).filter(|i| !sent(i)));
+        self.unsent.extend((self.written.max(1)..song.edits.len()).filter(|i| !sent(i)));
         self.written = song.edits.len();
+        for (who, version) in song.told.iter().filter(|(who, version)| self.told.get(*who) != Some(*version)) {
+            new.push(Line::Told { who: who.clone(), version: *version });
+        }
+        if self.told != song.told {
+            self.told.clone_from(&song.told);
+        }
         self.add(&new);
     }
 
@@ -336,7 +366,7 @@ impl Book {
         };
         self.unsent.extend(took.made.filter(|made| song.edits[*made].count == LATER));
         self.written = song.edits.len();
-        self.known.files.insert(stood, took.made.map_or(0, |made| made + 1));
+        self.known.files.insert(stood, needs(took));
         self.add(&[Line::Read(read)]);
     }
 
@@ -353,20 +383,32 @@ impl Book {
         self.add(&[Line::Bye]);
     }
 
-    /// Also if there is nothing new: what couldn't be written before is tried again.
     fn add(&mut self, lines: &[Line]) {
-        let Some(journal) = &mut self.journal else { return };
-        if lines.is_empty() && journal.late.is_empty() {
-            return;
-        }
-        let says = |e: io::Error| format!("what is done to the song can't be written down in {}: {e}", journal.path.display());
-        self.why = journal.add(lines).err().map(says);
+        self.journal.iter_mut().for_each(|journal| journal.late += &whole(lines));
     }
 
-    /// May this file go? Its text has to be here, and in the song's file all that it brought.
-    pub fn has(&self, stood: &Stood) -> bool {
+    /// Is there anything that isn't on the disk yet?
+    pub fn is_late(&self) -> bool {
+        self.journal.as_ref().is_some_and(|journal| !journal.late.is_empty())
+    }
+
+    /// Now it is, or `why` says why not. Then it's tried again the next time.
+    pub fn flush(&mut self) {
+        let Some(journal) = &mut self.journal else { return };
+        let says = |e: io::Error| format!("what is done to the song {UNWRITTEN}: {}: {e}", journal.path.display());
+        self.why = journal.add(&[]).map_err(says).err();
+    }
+
+    /// Is this file's text in here?
+    pub fn knows(&self, stood: &Stood) -> bool {
+        self.known.files.contains_key(stood)
+    }
+
+    /// And has the song's file all that it brought? Not if that needs more than the first `most`
+    /// changes.
+    pub fn has(&self, stood: &Stood, most: usize) -> bool {
         let last = self.known.last.as_ref().map_or(0, |(version, ..)| *version);
-        self.known.files.get(stood).is_some_and(|needs| *needs <= last)
+        self.known.files.get(stood).is_some_and(|needs| *needs <= last.min(most))
     }
 
     /// Of those that made way for a new text, which one was the last?
@@ -387,6 +429,9 @@ pub(super) struct Journal {
 
 /// Where Patina keeps what it needs itself: `PATINA_STATE`, or where the system wants that.
 fn folder() -> Option<PathBuf> {
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join(format!("patina-state-{}", std::process::id())));
+    }
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     var("PATINA_STATE").or_else(|| {
         Some(if cfg!(target_os = "macos") {
@@ -469,13 +514,12 @@ impl Journal {
         Ok(())
     }
 
-    /// It's from another version of Patina, so nobody can read it. It gets another name, and a new
-    /// one begins.
-    fn set_aside(self) -> Option<Self> {
-        fs::rename(&self.path, self.path.with_extension("patina-old")).ok()?;
-        let file = options().open(&self.path).ok()?;
+    /// It gets another name, and a new one begins.
+    fn set_aside(self) -> io::Result<Self> {
+        fs::rename(&self.path, self.path.with_extension("patina-old"))?;
+        let file = options().open(&self.path)?;
         flush_names(&self.path);
-        Some(Self { file, ..self })
+        Ok(Self { file, late: String::new(), ..self })
     }
 
     /// How long it is, in bytes.
@@ -574,12 +618,12 @@ mod tests {
 
     /// The disk is full, or it says so after it has written: the next line comes after this one.
     #[test]
-    #[cfg(target_os = "linux")]
     fn what_could_not_be_written_comes_first_the_next_time() {
         let path = empty("full");
         let (mut journal, _) = Journal::at(path.clone()).unwrap();
         let [one, two] = [some()[0].clone(), some()[1].clone()];
-        let there = std::mem::replace(&mut journal.file, File::options().append(true).open("/dev/full").unwrap());
+        // (one that is only open to be read takes nothing)
+        let there = std::mem::replace(&mut journal.file, File::open(&path).unwrap());
         assert!(journal.add(std::slice::from_ref(&one)).is_err() && !journal.late.is_empty());
         journal.file = there;
         // (and this much of it had come there)
