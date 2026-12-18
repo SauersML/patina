@@ -119,8 +119,9 @@ pub(crate) fn did<T>(_path: &Path, done: io::Result<T>) -> io::Result<T> {
     done
 }
 
-/// A file that wasn't there before, with this text on the disk or not at all.
-fn begin(path: &Path, text: &[u8]) -> io::Result<()> {
+/// A file that wasn't there before, with this text on the disk or not at all. Gives back when it
+/// was written, as the disk says.
+fn begin(path: &Path, text: &[u8]) -> io::Result<SystemTime> {
     /// "This can't be flushed": EINVAL, and ENOTSUP on a Mac and on Linux.
     const CANNOT: [i32; 3] = [22, 45, 95];
     let mut file = did(path, File::options().write(true).create_new(true).open(path))?;
@@ -129,7 +130,7 @@ fn begin(path: &Path, text: &[u8]) -> io::Result<()> {
         done => did(path, done),
     });
     // (half a song would be taken for one that somebody has cut)
-    done.inspect_err(|_| drop(fs::remove_file(path)))
+    done.and_then(|()| file.metadata()?.modified()).inspect_err(|_| drop(fs::remove_file(path)))
 }
 
 /// The names in this file's folder are on the disk too. (On Windows a program can't ask for that.)
@@ -185,31 +186,57 @@ impl Places {
     }
 
     /// This text takes the file's place, or comes where there is none. Gives back where the old
-    /// file is now, if it has moved, and whether the new one has come. (`AlreadyExists`: somebody
-    /// has put another one there meanwhile. That stays, and the old one lies aside all the same.)
-    pub fn put(&mut self, path: &Path, text: &[u8]) -> (Option<PathBuf>, io::Result<()>) {
+    /// file is now, if it has moved, and when the new one was written, if it has come.
+    /// (`AlreadyExists`: somebody has put another one there meanwhile. That stays, and the old one
+    /// lies aside all the same.)
+    pub fn put(&mut self, path: &Path, text: &[u8]) -> (Option<PathBuf>, io::Result<SystemTime>) {
         self.number += 1;
         let new = self.hidden(path, "tmp");
         let there = fs::metadata(path);
-        let written = begin(&new, text).and_then(|()| match &there {
+        let written = begin(&new, text).and_then(|when| match &there {
             // (a new file could come there all the same: that's up to the folder)
             Ok(old) if old.permissions().readonly() => {
                 Err(io::Error::new(ErrorKind::PermissionDenied, "it's read-only, so it stays as it is"))
             }
-            Ok(old) => fs::set_permissions(&new, old.permissions()),
-            Err(_) => Ok(()),
+            Ok(old) => fs::set_permissions(&new, old.permissions()).map(|()| when),
+            Err(_) => Ok(when),
         });
-        let (old, done) = match written {
-            Ok(()) if there.is_ok() => self.change(&new, path),
-            Ok(()) => (None, come(&new, path)),
-            Err(e) => (None, Err(e)),
+        let (old, done) = match &written {
+            Ok(_) if there.is_ok() => self.change(&new, path),
+            Ok(_) => (None, come(&new, path)),
+            Err(_) => (None, Ok(())),
         };
-        if done.is_ok() {
+        if done.is_ok() && written.is_ok() {
             flush_names(path);
         } else {
             let _ = fs::remove_file(&new);
         }
-        (old, done)
+        (old, done.and(written))
+    }
+
+    /// The same for a file that lies aside: it takes this one's place again.
+    pub fn put_back(&mut self, old: &Path, path: &Path) -> (Option<PathBuf>, io::Result<()>) {
+        self.number += 1;
+        if path.exists() {
+            self.change(old, path)
+        } else {
+            (None, come(old, path))
+        }
+    }
+
+    /// The file gives its place to none. This is where it is now.
+    pub fn away(&mut self, path: &Path) -> io::Result<PathBuf> {
+        self.number += 1;
+        let old = self.hidden(path, "was");
+        goes(path, &old).map(|()| old)
+    }
+
+    /// The time, by the clock of this disk.
+    pub fn now(&self, path: &Path) -> io::Result<SystemTime> {
+        let clock = path.with_file_name(format!(".{}.{}-0.tmp", name(path), self.mark));
+        let now = File::create(&clock).and_then(|file| file.metadata()?.modified());
+        let _ = fs::remove_file(&clock);
+        now
     }
 
     fn hidden(&self, path: &Path, end: &str) -> PathBuf {
@@ -290,9 +317,13 @@ pub(crate) fn back(path: &Path, last: impl Fn(&[Aside]) -> Option<usize>) -> Opt
 /// Those go of which this says that they may. Gives back what stays.
 pub(crate) fn clear(path: &Path, may_go: impl Fn(&Aside) -> bool) -> Vec<Aside> {
     let mut all = beside(path);
-    // (on Windows somebody may still have it for themselves)
-    all.retain(|aside| !may_go(aside) || did(&aside.path, fs::remove_file(&aside.path)).is_err());
+    // (on Windows somebody may still have it for themselves, and then it stays)
+    all.retain(|aside| !may_go(aside) || !remove(&aside.path));
     all
+}
+
+pub(crate) fn remove(path: &Path) -> bool {
+    did(path, fs::remove_file(path)).is_ok()
 }
 
 /// `RENAME_SWAP` on a Mac, `RENAME_EXCHANGE` on Linux: the two change places.
@@ -348,7 +379,7 @@ fn rename(_: &Path, _: &Path, _: u32) -> io::Result<()> {
 
 /// A file gets this name, unless there is one already.
 #[cfg(windows)]
-fn place(file: &Path, path: &Path) -> io::Result<()> {
+pub(crate) fn place(file: &Path, path: &Path) -> io::Result<()> {
     #[link(name = "kernel32")]
     extern "system" {
         fn MoveFileExW(file: *const u16, to: *const u16, flags: u32) -> i32;
@@ -362,7 +393,7 @@ fn place(file: &Path, path: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn place(file: &Path, path: &Path) -> io::Result<()> {
+pub(crate) fn place(file: &Path, path: &Path) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let which = |path: &Path| fs::metadata(path).ok().map(|file| (file.dev(), file.ino()));
     let ours = which(file);
