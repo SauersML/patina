@@ -362,10 +362,19 @@ impl Table {
     /// program may look at only seconds later, so what comes then is late and not lost.
     fn settle_at_last(&mut self) -> String {
         let before = self.settle();
-        let (start, quiet) = (Instant::now(), Duration::from_secs(5));
+        let start = Instant::now();
+        // (a hidden one is a file that gave its place, and somebody still has to read it)
+        let hidden = |table: &Self| table.left().iter().filter(|(name, _)| name.starts_with('.')).count();
+        while hidden(self) > 0 && start.elapsed() < Duration::from_secs(20) {
+            self.rest(50);
+        }
+        let quiet = Duration::from_secs(5);
         let text = self.settle_for(quiet);
         if text != before {
-            println!("the last of it came late by {:.2} s", (start.elapsed() - quiet).as_secs_f64());
+            println!("the last of it came late, within {:.2} s", (start.elapsed() - quiet).as_secs_f64());
+        }
+        if hidden(self) > 0 {
+            println!("{} hidden files are still there", hidden(self));
         }
         text
     }
