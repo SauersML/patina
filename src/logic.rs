@@ -45,10 +45,7 @@ const NEAR: f32 = 0.01;
 
 /// A circuit under every track: the song has one, and no track owns it.
 fn is_room(p: Param) -> bool {
-    let name = p.name();
-    let parts = ["reverb_", "echo", "spring", "chorus_", "tape_", "comp_", "limit", "clip"];
-    matches!(name, "volume" | "output" | "width" | "fuzz" | "noise")
-        || (!p.is_strip() && parts.iter().any(|part| name.starts_with(part)))
+    matches!(p.home(), Home::Mix | Home::Comp)
 }
 
 /// What lies over the whole mix when a song turns it without naming a track.
@@ -59,9 +56,7 @@ fn is_over_all(p: Param) -> bool {
 /// A knob of the kits, the voice box, the tape deck or an instrument. Whatever has one comes as a recording, and `dry`
 /// leaves the knob where the song has it: in Logic it would be turned twice.
 fn is_recorded(p: Param) -> bool {
-    let kits = ["bd_", "sd_", "rs_", "cp_", "hh_", "ch_", "oh_", "tm_", "lt_", "mt_", "ht_", "dr_", "br_"];
-    let others = ["vox_", "smp_", "str_", "gtr_", "vln_", "pno_", "modal_", "plt_", "add_", "excite_"];
-    kits.iter().chain(&others).any(|part| p.name().starts_with(part))
+    matches!(p.home(), Home::Drum | Home::Vox | Home::Tape) || p.is_instrument() || p == Param::DrumKeys
 }
 
 /// A track's way into the room.
@@ -1173,13 +1168,14 @@ automate pad.cutoff
     #[test]
     fn what_a_recording_has_is_not_left_out() {
         let song = "bpm 120\nset hh_tune=0.2 drive=0.3\ntrack pad patch=init\nC4:4\ntrack drums kit=909\nBD:1 CH:1\n\
-                    automate sd_tune\n0.2 R:1 0.8:1\nautomate resonance\n1 R:1 2:1\nautomate mod_wheel\n0 R:1 1:1\n";
+                    track beast growl\nC2:4\nautomate grl_open\n0.2 R:1 0.8:1\nautomate sd_tune\n0.2 R:1 0.8:1\nautomate resonance\n1 R:1 2:1\nautomate mod_wheel\n0 R:1 1:1\n";
         let mut song = crate::song::parse_song_text(song).unwrap();
         let json = folder(&song, "test", None, None).unwrap().json;
         let (_, left_out) = json.rsplit_once(r#""leftOut": "#).unwrap();
         for (knob, named) in [
             ("hh_tune", false),
             ("sd_tune", false),
+            ("grl_open", false),
             (r#""drive"#, false),
             ("resonance", false),
             ("mod_wheel 0, moves", true),
@@ -1188,7 +1184,7 @@ automate pad.cutoff
         }
         dry(&mut song);
         let kept = Score::of(&song, 4 * 960).moves(0);
-        for p in [Param::HhTune, Param::SdTune] {
+        for p in [Param::HhTune, Param::SdTune, Param::GrlOpen] {
             assert!(kept.iter().any(|m| m.param == p), "the recordings have lost {}", p.name());
         }
     }
