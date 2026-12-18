@@ -996,7 +996,7 @@ fn come(new: &Path, path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::{bring_back, change_places, clear_up, coming, give_way, had_read, hash, make_way, named, now, patiently};
+    use super::{bring_back, clear_up, coming, give_way, had_read, hash, make_way, named, now, patiently};
     use super::{place, put_away, stands, take_place, Sheet, BLINK, STAYS, TICK};
     use crate::hand::Splice;
     use crate::live::house::House;
@@ -1014,12 +1014,16 @@ pub(super) mod tests {
     /// The songs that change in two steps on every disk, with a second in between.
     static HELD: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
+    /// Those that do so without waiting in between.
+    static TWO_STEPS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
     fn is_held(path: &Path) -> bool {
         HELD.lock().unwrap().iter().any(|held| held == path)
     }
 
     pub(super) fn swap_or_hold(new: &Path, path: &Path, was: &Path) -> std::io::Result<()> {
-        if is_held(path) || BETWEEN.with_borrow(|between| between.is_some()) {
+        let in_two = TWO_STEPS.lock().unwrap().iter().any(|song| song == path);
+        if in_two || is_held(path) || BETWEEN.with_borrow(|between| between.is_some()) {
             return Err(std::io::ErrorKind::Unsupported.into());
         }
         super::swap(new, path, was)
@@ -1063,19 +1067,46 @@ pub(super) mod tests {
         }
     }
 
-    /// A folder with this song, unless two files can't change places on this disk.
-    fn folder(name: &str, text: &str) -> Option<(PathBuf, PathBuf)> {
-        let dir = std::env::temp_dir().join(format!("patina-{name}-{}", std::process::id()));
+    /// What this disk can do, once for all tests. (Not with `eprintln`: what a green test says
+    /// that way nobody sees)
+    fn say(what: String) {
+        static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let mut said = SAID.lock().unwrap();
+        if !said.contains(&what) {
+            std::io::Write::write_all(&mut std::io::stderr(), format!("{what}\n").as_bytes()).unwrap();
+            said.push(what);
+        }
+    }
+
+    /// A folder with this song, which changes in one step or in `two`. None: this disk can't.
+    fn folder(name: &str, text: &str, two: bool) -> Option<(PathBuf, PathBuf)> {
+        let way = if two { "in two steps" } else { "in one step" };
+        let dir = std::env::temp_dir().join(format!("patina-{name}-{two}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
         let [path, new, was] = ["x.song", "new", "was"].map(|name| dir.join(name));
         [&path, &new].into_iter().for_each(|file| std::fs::write(file, text).unwrap());
-        if change_places(&new, &path, &was, &Default::default()).is_err() {
-            eprintln!("NOT TESTED: on this disk two files can't change places");
+        let done = match two {
+            true => give_way(&new, &path, &was).and_then(|()| take_place(&new, &path, &was)),
+            false => super::swap(&new, &path, &was),
+        };
+        if let Err(why) = done {
+            say(format!("NOT TESTED: a file that changes {way}, for this disk can't: {}", why.kind()));
+            assert_eq!((std::fs::read_to_string(&path).unwrap().as_str(), was.exists()), (text, false));
             std::fs::remove_dir_all(&dir).unwrap();
             return None;
         }
+        say(format!("tested: a file that changes {way}"));
         std::fs::remove_file(was).unwrap();
+        if two {
+            TWO_STEPS.lock().unwrap().push(path.clone());
+        }
         Some((dir, path))
+    }
+
+    /// One for each way that this disk has.
+    fn both_ways(name: &'static str, text: &'static str) -> impl Iterator<Item = (PathBuf, PathBuf)> {
+        [false, true].into_iter().filter_map(move |two| folder(name, text, two))
     }
 
     fn put(sheet: &mut Sheet, text: &str) {
@@ -1137,18 +1168,19 @@ pub(super) mod tests {
     /// it writes.
     #[test]
     fn who_has_the_file_open_when_something_new_comes_is_heard() {
-        let Some((dir, path)) = folder("open", "bpm 120\n") else { return };
-        let (mut sheet, _) = Sheet::open(&path).unwrap();
-        let mut editor = std::fs::File::options().write(true).open(&path).unwrap();
-        put(&mut sheet, "bpm 121\n");
-        assert!(sheet.look().is_none());
-        std::io::Write::write_all(&mut editor, b"bpm 122\n").unwrap();
-        drop(editor);
-        assert_eq!(heard(&mut sheet), (Ok("bpm 122\n".to_string()), Some(hash(b"bpm 120\n"))));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "bpm 121\n");
-        until_the_old_ones_go(&mut sheet);
-        assert_eq!(names(&dir), ["x.song"]);
-        std::fs::remove_dir_all(&dir).unwrap();
+        for (dir, path) in both_ways("open", "bpm 120\n") {
+            let (mut sheet, _) = Sheet::open(&path).unwrap();
+            let mut editor = std::fs::File::options().write(true).open(&path).unwrap();
+            put(&mut sheet, "bpm 121\n");
+            assert!(sheet.look().is_none());
+            std::io::Write::write_all(&mut editor, b"bpm 122\n").unwrap();
+            drop(editor);
+            assert_eq!(heard(&mut sheet), (Ok("bpm 122\n".to_string()), Some(hash(b"bpm 120\n"))));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "bpm 121\n");
+            until_the_old_ones_go(&mut sheet);
+            assert_eq!(names(&dir), ["x.song"]);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// Newt and Crow were killed a while ago and haven't come back. What says nothing new
@@ -1206,32 +1238,33 @@ pub(super) mod tests {
     /// and once. If the song doesn't remember what had been read there, it gets a name.
     #[test]
     fn what_is_written_where_the_file_stood_is_read_by_the_next() {
-        let Some((dir, path)) = folder("next", "bpm 120\n") else { return };
-        let (mut gone, _) = Sheet::open(&path).unwrap();
-        let mut editor = std::fs::File::options().write(true).open(&path).unwrap();
-        put(&mut gone, "bpm 121\n");
-        put(&mut gone, "bpm 123\n");
-        drop(gone);
-        std::io::Write::write_all(&mut editor, b"bpm 122\n").unwrap();
-        drop(editor);
-        std::fs::write(coming(&path, 1, b"bpm 123\n"), "bp").unwrap();
-        std::fs::write(dir.join(".x.song.save.tmp"), "an editor's").unwrap();
+        for (dir, path) in both_ways("next", "bpm 120\n") {
+            let (mut gone, _) = Sheet::open(&path).unwrap();
+            let mut editor = std::fs::File::options().write(true).open(&path).unwrap();
+            put(&mut gone, "bpm 121\n");
+            put(&mut gone, "bpm 123\n");
+            drop(gone);
+            std::io::Write::write_all(&mut editor, b"bpm 122\n").unwrap();
+            drop(editor);
+            std::fs::write(coming(&path, 1, b"bpm 123\n"), "bp").unwrap();
+            std::fs::write(dir.join(".x.song.save.tmp"), "an editor's").unwrap();
 
-        let (mut next, text) = Sheet::open(&path).unwrap();
-        next.inherit();
-        assert_eq!(text, "bpm 123\n");
-        assert_eq!(heard(&mut next), (Ok("bpm 122\n".to_string()), Some(hash(b"bpm 120\n"))));
-        let since = Instant::now();
-        while since.elapsed() < Duration::from_millis(100) {
-            assert_eq!(next.look(), None);
-            std::thread::sleep(Duration::from_millis(5));
+            let (mut next, text) = Sheet::open(&path).unwrap();
+            next.inherit();
+            assert_eq!(text, "bpm 123\n");
+            assert_eq!(heard(&mut next), (Ok("bpm 122\n".to_string()), Some(hash(b"bpm 120\n"))));
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_millis(100) {
+                assert_eq!(next.look(), None);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let to = next.set_aside().unwrap();
+            assert_eq!(std::fs::read_to_string(to).unwrap(), "bpm 122\n");
+            // (the other old one said nothing new)
+            until_the_old_ones_go(&mut next);
+            assert_eq!(names(&dir), [".x.song.save.tmp", "x.before.song", "x.song"]);
+            std::fs::remove_dir_all(&dir).unwrap();
         }
-        let to = next.set_aside().unwrap();
-        assert_eq!(std::fs::read_to_string(to).unwrap(), "bpm 122\n");
-        // (the other old one said nothing new)
-        until_the_old_ones_go(&mut next);
-        assert_eq!(names(&dir), [".x.song.save.tmp", "x.before.song", "x.song"]);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// What was found in an old file is only in this program until the song's file has it,
@@ -1264,21 +1297,17 @@ pub(super) mod tests {
     #[test]
     fn what_is_saved_between_the_two_steps_stays() {
         for theirs in [None, Some("bpm 122\n"), Some("")] {
-            let Some((dir, path)) = folder("two-steps", "bpm 120\n") else { return };
+            let Some((dir, path)) = folder("two-steps", "bpm 120\n", true) else { return };
             let [new, was] = ["new", "was"].map(|name| dir.join(name));
             let read = |file: &Path| std::fs::read_to_string(file).unwrap();
             std::fs::write(&new, "bpm 121\n").unwrap();
-            if give_way(&new, &path, &was).is_err() {
-                assert_eq!((read(&path).as_str(), was.exists()), ("bpm 120\n", false), "nothing has happened");
-                eprintln!("NOT TESTED: on this disk a file has only one name");
-            } else {
-                assert!(!path.exists() && read(&was) == "bpm 120\n");
-                theirs.into_iter().for_each(|text| std::fs::write(&path, text).unwrap());
-                let done = take_place(&new, &path, &was).map_err(|e| e.kind());
-                let there = theirs.map_or(Ok(()), |_| Err(std::io::ErrorKind::AlreadyExists));
-                assert_eq!((done, read(&path).as_str()), (there, theirs.unwrap_or("bpm 121\n")));
-                assert_eq!((read(&was).as_str(), new.exists()), ("bpm 120\n", theirs.is_some()));
-            }
+            give_way(&new, &path, &was).unwrap();
+            assert!(!path.exists() && read(&was) == "bpm 120\n");
+            theirs.into_iter().for_each(|text| std::fs::write(&path, text).unwrap());
+            let done = take_place(&new, &path, &was).map_err(|e| e.kind());
+            let there = theirs.map_or(Ok(()), |_| Err(std::io::ErrorKind::AlreadyExists));
+            assert_eq!((done, read(&path).as_str()), (there, theirs.unwrap_or("bpm 121\n")));
+            assert_eq!((read(&was).as_str(), new.exists()), ("bpm 120\n", theirs.is_some()));
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
@@ -1289,18 +1318,14 @@ pub(super) mod tests {
     #[test]
     fn a_second_step_that_failed_is_made_later() {
         for (theirs, is_lost) in [(None, false), (Some("bpm 99\n"), false), (None, true)] {
-            let Some((dir, path)) = folder("half", "bpm 120\n") else { return };
-            let path = std::fs::canonicalize(path).unwrap();
+            let Some((dir, path)) = folder("half", "bpm 120\n", true) else { return };
             let (mut sheet, _) = Sheet::open(&path).unwrap();
             put(&mut sheet, "bpm 119\n");
             put(&mut sheet, "bpm 120\n");
             let name = (hash(b"bpm 120\n"), hash(b"bpm 121\n"));
             let (new, was) = (dir.join("new"), sheet.was(&path, name));
             std::fs::write(&new, "bpm 121\n").unwrap();
-            if give_way(&new, &path, &was).is_err() {
-                eprintln!("NOT TESTED: on this disk a file has only one name");
-                return std::fs::remove_dir_all(&dir).unwrap();
-            }
+            give_way(&new, &path, &was).unwrap();
             std::fs::remove_file(&new).unwrap();
             sheet.gave_way(was.clone(), "bpm 121\n", Instant::now());
             sheet.half = true;
@@ -1332,8 +1357,7 @@ pub(super) mod tests {
     /// comes in once.
     #[test]
     fn who_opens_the_song_between_the_two_steps_leaves_the_file_alone() {
-        let Some((dir, path)) = folder("held", "bpm 120\ntrack bass\nC4:1 D4\n") else { return };
-        let path = std::fs::canonicalize(path).unwrap();
+        let Some((dir, path)) = folder("held", "bpm 120\ntrack bass\nC4:1 D4\n", true) else { return };
         let wait = |what: &str, is_so: &dyn Fn() -> bool| {
             let since = Instant::now();
             while !is_so() {
@@ -1482,27 +1506,28 @@ pub(super) mod tests {
     /// is in no song's file. If we are gone by then, the next one still finds it.
     #[test]
     fn what_gives_way_to_what_cannot_be_read_stays() {
-        let Some((dir, path)) = folder("odd", "bpm 120\n") else { return };
-        let (mut sheet, _) = Sheet::open(&path).unwrap();
-        put(&mut sheet, "bpm 121\n");
-        std::fs::write(&path, "bpm what\n").unwrap();
-        put(&mut sheet, "bpm 122\n");
-        let had = hash(b"bpm 121\n");
-        assert_eq!(heard(&mut sheet), (Ok("bpm what\n".to_string()), Some(had)));
-        assert!(sheet.put_back("bpm what\n"));
-        let since = Instant::now();
-        while since.elapsed() < STAYS + Duration::from_secs(1) {
-            assert!(!sheet.look().is_some_and(|(_, stood)| stood.is_some()), "an old one says something new");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        drop(sheet);
+        for (dir, path) in both_ways("odd", "bpm 120\n") {
+            let (mut sheet, _) = Sheet::open(&path).unwrap();
+            put(&mut sheet, "bpm 121\n");
+            std::fs::write(&path, "bpm what\n").unwrap();
+            put(&mut sheet, "bpm 122\n");
+            let had = hash(b"bpm 121\n");
+            assert_eq!(heard(&mut sheet), (Ok("bpm what\n".to_string()), Some(had)));
+            assert!(sheet.put_back("bpm what\n"));
+            let since = Instant::now();
+            while since.elapsed() < STAYS + Duration::from_secs(1) {
+                assert!(!sheet.look().is_some_and(|(_, stood)| stood.is_some()), "an old one says something new");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            drop(sheet);
 
-        let (mut next, text) = Sheet::open(&path).unwrap();
-        next.inherit();
-        assert_eq!((text.as_str(), heard(&mut next)), ("bpm what\n", (Ok("bpm 122\n".to_string()), Some(had))));
-        until_the_old_ones_go(&mut next);
-        assert_eq!(names(&dir), ["x.song"]);
-        std::fs::remove_dir_all(&dir).unwrap();
+            let (mut next, text) = Sheet::open(&path).unwrap();
+            next.inherit();
+            assert_eq!((text.as_str(), heard(&mut next)), ("bpm what\n", (Ok("bpm 122\n".to_string()), Some(had))));
+            until_the_old_ones_go(&mut next);
+            assert_eq!(names(&dir), ["x.song"]);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// We are stopped between the two steps, as the song's file gets a new text, or as an
@@ -1510,8 +1535,7 @@ pub(super) mod tests {
     #[test]
     fn who_is_stopped_between_the_two_steps_loses_nothing() {
         for comes_back in [false, true] {
-            let Some((dir, path)) = folder("stopped", "bpm 120\n") else { return };
-            let path = std::fs::canonicalize(path).unwrap();
+            let Some((dir, path)) = folder("stopped", "bpm 120\n", true) else { return };
             let (mut sheet, _) = Sheet::open(&path).unwrap();
             put(&mut sheet, "bpm 121\n");
             if comes_back {
@@ -1640,7 +1664,8 @@ pub(super) mod tests {
     /// The editor takes its `first` steps, then comes our change, and then the rest. If ours
     /// is in two steps, the editor gets as far as `then` between them.
     fn is_heard_once(n: usize, how: &'static str, steps: usize, first: usize, then: Option<usize>) {
-        let Some((dir, path)) = folder(&format!("order-{n}"), "old, and longer than theirs\n") else { return };
+        let old = "old, and longer than theirs\n";
+        let Some((dir, path)) = folder(&format!("order-{n}"), old, then.is_some()) else { return };
         std::fs::write(dir.join("theirs"), "theirs\n").unwrap();
         let (mut sheet, _) = Sheet::open(&path).unwrap();
         let editor = Rc::new(RefCell::new(Editor { how, dir: dir.clone(), file: None, done: 0 }));
@@ -1694,7 +1719,7 @@ pub(super) mod tests {
     /// nothing came of it.
     #[test]
     fn a_save_that_goes_on_has_not_come_to_nothing() {
-        let Some((dir, path)) = folder("goes-on", "bpm 120\n") else { return };
+        let Some((dir, path)) = both_ways("goes-on", "bpm 120\n").next() else { return };
         let (mut sheet, mut text) = Sheet::open(&path).unwrap();
         let since = Instant::now();
         while since.elapsed() < TICK + BLINK {
@@ -1713,51 +1738,52 @@ pub(super) mod tests {
     #[test]
     fn a_save_at_the_very_moment_something_new_is_written_is_not_lost() {
         const MANY: usize = 300;
-        let Some((dir, path)) = folder("moment", "") else { return };
-        let new = dir.join("new");
-        std::fs::write(&path, "bpm 120\ntrack bass\nC4:1 D4\n# the end\n").unwrap();
-        let house = House::open(&path, None).unwrap();
-        let wait = |what: &str, is_so: &dyn Fn() -> bool| {
-            let since = Instant::now();
-            while !is_so() {
-                assert!(since.elapsed() < Duration::from_secs(10), "{what}: it never came");
-                std::thread::sleep(Duration::from_millis(2));
-            }
-        };
-        // (on Windows the file is somebody else's for an instant)
-        let read = || patiently(|| std::fs::read_to_string(&path)).unwrap();
-        std::thread::scope(|all| {
-            all.spawn(|| {
-                for n in 0..MANY {
-                    let splice = Splice { at: 0, old: String::new(), new: format!("# hand {n}\n") };
-                    house.edit(house.news(0).version, &[splice]).unwrap().unwrap();
-                    std::thread::sleep(Duration::from_micros(n as u64 * 7919 % 17_000));
+        for (dir, path) in both_ways("moment", "") {
+            let new = dir.join("new");
+            std::fs::write(&path, "bpm 120\ntrack bass\nC4:1 D4\n# the end\n").unwrap();
+            let house = House::open(&path, None).unwrap();
+            let wait = |what: &str, is_so: &dyn Fn() -> bool| {
+                let since = Instant::now();
+                while !is_so() {
+                    assert!(since.elapsed() < Duration::from_secs(10), "{what}: it never came");
+                    std::thread::sleep(Duration::from_millis(2));
                 }
-            });
-            all.spawn(|| {
-                for n in 0..MANY {
-                    let text = read();
-                    assert!(text.ends_with("# the end\n"), "half a file: {text}");
-                    let text = text.replace("# the end\n", &format!("# editor {n}\n# the end\n"));
-                    if n % 2 == 0 {
-                        patiently(|| std::fs::write(&path, &text)).unwrap();
-                    } else {
-                        std::fs::write(&new, text).unwrap();
-                        patiently(|| std::fs::rename(&new, &path)).unwrap();
+            };
+            // (on Windows the file is somebody else's for an instant)
+            let read = || patiently(|| std::fs::read_to_string(&path)).unwrap();
+            std::thread::scope(|all| {
+                all.spawn(|| {
+                    for n in 0..MANY {
+                        let splice = Splice { at: 0, old: String::new(), new: format!("# hand {n}\n") };
+                        house.edit(house.news(0).version, &[splice]).unwrap().unwrap();
+                        std::thread::sleep(Duration::from_micros(n as u64 * 7919 % 17_000));
                     }
-                    // (the next save has to know this one: an editor that is faster
-                    // than a look has it in its own text, but here it reads anew)
-                    wait("the editor's line", &|| house.news(0).text.contains(&format!("# editor {n}\n")));
-                    std::thread::sleep(Duration::from_micros(n as u64 * 104_729 % 9_000));
-                }
+                });
+                all.spawn(|| {
+                    for n in 0..MANY {
+                        let text = read();
+                        assert!(text.ends_with("# the end\n"), "half a file: {text}");
+                        let text = text.replace("# the end\n", &format!("# editor {n}\n# the end\n"));
+                        if n % 2 == 0 {
+                            patiently(|| std::fs::write(&path, &text)).unwrap();
+                        } else {
+                            std::fs::write(&new, text).unwrap();
+                            patiently(|| std::fs::rename(&new, &path)).unwrap();
+                        }
+                        // (the next save has to know this one: an editor that is faster
+                        // than a look has it in its own text, but here it reads anew)
+                        wait("the editor's line", &|| house.news(0).text.contains(&format!("# editor {n}\n")));
+                        std::thread::sleep(Duration::from_micros(n as u64 * 104_729 % 9_000));
+                    }
+                });
             });
-        });
-        let news = house.news(0);
-        let count = |what: &str| news.text.lines().filter(|line| line.starts_with(what)).count();
-        assert_eq!((count("# hand"), count("# editor")), (MANY, MANY), "{}", news.text);
-        assert!(news.aside.is_empty());
-        wait("all of it in the file", &|| read() == news.text);
-        drop(house);
-        std::fs::remove_dir_all(&dir).unwrap();
+            let news = house.news(0);
+            let count = |what: &str| news.text.lines().filter(|line| line.starts_with(what)).count();
+            assert_eq!((count("# hand"), count("# editor")), (MANY, MANY), "{}", news.text);
+            assert!(news.aside.is_empty());
+            wait("all of it in the file", &|| read() == news.text);
+            drop(house);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }
