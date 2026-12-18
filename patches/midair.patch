@@ -1,0 +1,23 @@
+synth midair                  # a pluck that stops in mid-air while its key is held
+  stop   = 1 0..1             # how hard time brakes: 0 not at all, 1 to a standstill
+  long   = 140ms 50ms..500ms  # how long the pluck is; it stops about halfway down
+  shine  = 0.5 0..1           # how bright
+  colour = 0 0..1             # which overtones stay: 0 only octaves and fifths, 1 all
+  speed = gate > 0 ? 1 - stop*(1 - exp(-t/long)) : 1
+  clock = smooth(t > 0 ? 1000*speed : 0, 1000s)*1s/long
+  open  = smooth(1 - speed, 30ms)
+  spin  = max(speed, smooth(speed, 3.5*long))
+  creep = 0.04 + 0.06*rand(1)
+  wheel = smooth(t > 0 ? 1000*(25*spin + creep) : 0, 1000s)
+  since(ahead) = fract(wheel - k/12 + ahead)
+  lit(ahead) = min(40*since(ahead), 1)*exp(-5*since(ahead))
+  odd   = k%5 == 0 || k%7 == 0 || k%11 == 0 || k%13 == 0 || k%17 == 0 || k%19 == 0 || k%23 == 0
+  stays = 1 - odd*open*(1 - colour)
+  dull  = f/(1500hz + 5000hz*shine)*(0.4 + 1.3*clock)*(1.5 - 0.5*vel)*(1 + pitch/1000hz)
+  fall  = exp(-(clock/1.9)^2)*(1 + 0.6*exp(-t/6ms))
+  low   = harmonics(pitch, k == 1 ? 1 : k == 2 ? 0.6 : 0)
+  high  = sum(2, harmonics(pitch*(1 + open*(0.0012*side + 0.0024*(i - 1.5))),
+          (k > 2)*k^-0.4*stays*lit(open*(0.03*side + 0.45*(i - 1)))*exp(-dull)))
+  out   = (0.75*low + (0.36 + 0.14*open)*high/(1 + pitch/1500hz))*fall*(0.35 + 0.65*vel)
+  attack = 1ms
+  release = 1.5s
