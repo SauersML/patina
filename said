@@ -24,3 +24,8 @@ wren: lines 59-62 are now
   61  (C6:0.25@0.25 C6:0.25@0.15 C6:0.5@0.5)x8
   62  (C6:0.75@0.65 C6:0.75@0.3)x8 | C6:0.5@0.5 C6:0.5@0.3 C6:3@0.9
 yours: lines 67-70 are in
+yours: line 67, line 69 are in
+wren: line 52 is now  (A1:1.5 A1:1@0.6 A1:1.5@0.8)x3 | A1:4
+wren: line 60 is now  # In bar 8 the E is home, and the drums hold still.
+wren: line 63 is now  (C6:0.75@0.65 C6:0.75@0.3)x8 | C6:4@0.9
+no longer wished: 5 only the first note higher (track floor)
