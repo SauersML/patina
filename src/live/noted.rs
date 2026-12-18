@@ -89,6 +89,12 @@ impl Song {
         out + &self.may_be_unheard()
     }
 
+    /// How many edits of mine have got their count and may be on their way.
+    pub fn sent(&self) -> usize {
+        let own = self.makers.get(&self.me).map_or(&[][..], Vec::as_slice);
+        own.len() - own.iter().rev().take_while(|i| self.edits[**i].count == LATER).count()
+    }
+
     /// The last edits I have made and sent, for nobody says whether they have come. (What hasn't
     /// got its count yet nobody can have heard. It's in the text, and that is enough)
     fn may_be_unheard(&self) -> String {

@@ -671,7 +671,15 @@ impl Host {
         let since = Instant::now();
         let mut room = self.inner.room.lock();
         let (home, cable) = (room.home == Some(link), room.cable == Some(link));
+        let sent = room.song.sent();
         let heard = room.song.hear(link, &lines);
+        // (somebody is there now who hears what was done alone. With the same count it's the same
+        // edit, whoever tells it, so the note has that first)
+        if let Paper::Open(sheet) = &mut self.paper {
+            if room.song.sent() > sent {
+                sheet.note(Some(room.song.note(None)));
+            }
+        }
         match heard {
             // (they may go on talking after we have hung up: the first reason stays)
             _ if cable && room.ended.is_some() => {}

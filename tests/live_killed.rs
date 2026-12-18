@@ -580,6 +580,49 @@ fn two_changes_of_a_line_meet_though_one_was_never_heard() {
     }
 }
 
+/// crow has saved something, before lark was there or after, and only lark has heard of it when
+/// crow's program is killed. The next one says it from the note, and lark tells it too, before that
+/// or later. Everybody has it once, and what crow saved since.
+#[test]
+fn what_only_one_had_heard_before_a_kill_is_there_once() {
+    for (was_alone, is_lark_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut three = Three::new(SONG);
+        let mut alone = Song::join("crow.ccccc");
+        let ends = [three.file.connect(), alone.connect()];
+        talk(&mut three.file, &mut alone, ends);
+        alone.save();
+        (three.file.leave(ends[0]), alone.leave(ends[1]));
+        let file = with(SONG, "# two\n", "# crow\n");
+        if was_alone {
+            alone.outside(&file).unwrap().unwrap();
+        }
+        let lark = &mut three.songs[LARK];
+        let ends = [lark.connect(), alone.connect()];
+        talk(lark, &mut alone, ends);
+        if !was_alone {
+            alone.outside(&file).unwrap().unwrap();
+            talk(lark, &mut alone, ends);
+        }
+        assert!(lark.text() == file && three.file.text() == SONG);
+        let note = alone.note(None);
+
+        if is_lark_first {
+            three.meet(&EVERYBODY);
+        }
+        let mut next = Song::join("crow.bbbbb");
+        let ends = [three.file.connect(), next.connect()];
+        talk(&mut three.file, &mut next, ends);
+        assert!(finds(&mut next, &note, &with(&file, "# one\n", "# more\n")));
+        talk(&mut three.file, &mut next, ends);
+        three.meet(&EVERYBODY);
+        talk(&mut three.file, &mut next, ends);
+        for song in three.songs.iter().chain([&three.file, &next]) {
+            all_there(song, &["# crow\n", "# more\n"]);
+            assert_eq!((song.text(), song.aside().len()), (next.text(), 0), "{was_alone} {is_lark_first}");
+        }
+    }
+}
+
 /// crow saves something, and the program is killed before anybody hears of that. The note tells
 /// of an edit that nobody knows, so what stood there before is what crow had read.
 #[test]
