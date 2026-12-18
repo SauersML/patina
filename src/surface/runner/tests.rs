@@ -137,6 +137,7 @@ fn going_back_leaves_what_others_have_changed_since() {
     player.drag(at, up);
     let at = player.note(18.0, 69.0).center();
     player.drag(at, up);
+    file.can_be_read();
     let theirs = file.text().replace("B4:1", "C5:1");
     file.write(&theirs);
     player.look();
