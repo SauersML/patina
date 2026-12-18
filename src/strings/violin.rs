@@ -1,7 +1,7 @@
 // src/strings/violin.rs
 //
 // Physically modelled acoustic violin (`track NAME violin`, or
-// `violin=strad|guarneri|chamber`) built on the shared `src/strings/` library:
+// `violin=strad|guarneri|chamber`), put together from the files beside this one:
 //   - 4 Thomastik Dominant 135 fretless modal strings (0=E5, 1=A4, 2=D4, 3=G3)
 //   - Strictly passive StandingBridge (bridge-hill formant, soundpost asymmetry, mute)
 //   - Orthotropic Stradivarius / Guarneri / Chamber AcousticBody with stereo mics
@@ -14,10 +14,10 @@
 
 use super::bank::StringBank;
 use super::body::{AcousticBody, BodySpec, MicArray};
-use super::bridge::{BridgeCoupling, StandingBridge, StandingBridgeSpec};
-use super::excite::{BowParams, Finger, Touch};
+use super::bridge::{StandingBridge, StandingBridgeSpec};
+use super::excite::{BowParams, PluckSpec, Touch};
 use super::string::ModalString;
-use super::{violin_dominant_strings, HumanSeed, MicPattern, Mics, BODY_SIZE};
+use super::{violin_dominant_strings, HumanSeed, Mics, BODY_SIZE};
 use crate::song::Param;
 use std::f64::consts::PI;
 
@@ -61,11 +61,11 @@ impl VlnPreset {
         }
     }
 
-    pub fn body_spec(self) -> BodySpec<VIOLIN_STRINGS> {
+    pub fn body_spec(self) -> BodySpec {
         match self {
-            VlnPreset::Strad => BodySpec::<VIOLIN_STRINGS>::violin_strad(),
-            VlnPreset::Guarneri => BodySpec::<VIOLIN_STRINGS>::violin_guarneri(),
-            VlnPreset::Chamber => BodySpec::<VIOLIN_STRINGS>::violin_chamber(),
+            VlnPreset::Strad => BodySpec::violin_strad(),
+            VlnPreset::Guarneri => BodySpec::violin_guarneri(),
+            VlnPreset::Chamber => BodySpec::violin_chamber(),
         }
     }
 
@@ -110,10 +110,8 @@ impl ViolinSpec {
         if !(BODY_SIZE.0..=BODY_SIZE.1).contains(&size) {
             return Err(format!("body_size={size}: {}-{}", BODY_SIZE.0, BODY_SIZE.1));
         }
-        let spec = preset.body_spec();
-        let geo = spec.geo.scaled(size);
-        let sources = geo.sources(spec.radiation);
-        MicArray::new(&sources, *mics, [MicPattern::Omni; 2], 48_000.0).map(|_| ())
+        let sources = preset.body_spec().geo.scaled(size).sources();
+        MicArray::new(&sources, *mics, 48_000.0).map(|_| ())
     }
 }
 
@@ -318,7 +316,7 @@ pub struct ViolinInstrument {
     dt: f64,
     spec: ViolinSpec,
     p: VlnParams,
-    bank: StringBank<VIOLIN_STRINGS>,
+    bank: StringBank,
 
     /// True once `vln_bow` has been explicitly set or automated by the song.
     bow_automated: bool,
@@ -383,27 +381,13 @@ impl ViolinInstrument {
         let track_seed = (spec.human.track as u32) ^ ((spec.human.track >> 32) as u32);
 
         let strings: [ModalString; VIOLIN_STRINGS] = std::array::from_fn(|i| {
-            let mut s = ModalString::new_fretless(phys[i], VIOLIN_SCALE, spec.tuning[i], sr_f);
             let bow_seed = track_seed.wrapping_add(0x5808u32.wrapping_mul(i as u32 + 1));
-            s.attach_bow(BowParams::default(), bow_seed);
-            s.lift_bow();
-            s
+            ModalString::new(phys[i], VIOLIN_SCALE, spec.tuning[i], sr_f, BowParams::default(), bow_seed)
         });
 
-        let body_spec = spec.preset.body_spec();
-        let body = AcousticBody::new(
-            &body_spec,
-            sr_f,
-            spec.body_size,
-            spec.mics,
-            [MicPattern::Omni; 2],
-        );
-        let bridge = BridgeCoupling::StandingBridge(StandingBridge::new(
-            spec.preset.bridge_spec(),
-            sr_f,
-            spec.body_size,
-        ));
-        let bank = StringBank::new(strings, bridge, body);
+        let bridge = StandingBridge::new(spec.preset.bridge_spec(), sr_f, spec.body_size);
+        let body = AcousticBody::new(&spec.preset.body_spec(), sr_f, spec.body_size, spec.mics, bridge.feet());
+        let bank = StringBank { strings, bridge, body };
         let p = VlnParams::default();
         let h_phase = ((spec.human.track.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40) as f64)
             / ((1u64 << 24) as f64)
@@ -484,9 +468,7 @@ impl ViolinInstrument {
             }
             Param::VlnMute => {
                 self.p.mute = v;
-                if let BridgeCoupling::StandingBridge(sb) = &mut self.bank.bridge {
-                    sb.set_mute(v as f64);
-                }
+                self.bank.bridge.set_mute(v as f64);
             }
             Param::VlnLoss => {
                 self.p.loss = v;
@@ -683,8 +665,7 @@ impl ViolinInstrument {
                 }
                 let len = self.bank.strings[si].length();
                 let x = (0.22 * len).clamp(0.02, 0.45 * len);
-                let spec = Finger::pizzicato(x, (*vel as f64).clamp(0.05, 1.0), false);
-                self.bank.strings[si].pluck(spec);
+                self.bank.strings[si].pluck(PluckSpec::pizzicato(x, (*vel as f64).clamp(0.05, 1.0)));
             }
             VlnEvent::Vib { s, depth } => {
                 if *s == 255 {
