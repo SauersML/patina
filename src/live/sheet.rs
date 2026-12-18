@@ -158,8 +158,7 @@ pub(super) fn had_read(path: &Path, is: u64, remembers: impl Fn(u64) -> bool, no
     // free. Then the closer one of the two was read, and `outside_before` finds that)
     let has_way = |new: u64| !cfg!(windows) && were.iter().any(|(_, it, was)| *it == new && *was != new);
     let has_name = |new: u64| were.iter().any(|(_, it, was)| (*it, *was) == (new, new));
-    let never_came = |new: u64| new != is && !has_way(new) && (wait.contains(&new) || has_name(new));
-    // (0: whoever put it there didn't know either)
+    let never_came = |new: u64| wait.contains(&new) || has_name(new) || has_way(0);\n    // (0: whoever put it there didn't know either)
     match were.iter().rev().find(|(stood, new, _)| *stood != 0 && *new != 0) {
         // (two that say the same: that is read once, and only what comes later is new)
         Some((stood, _, was)) if *was == is && *stood != is => is,
