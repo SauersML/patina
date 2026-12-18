@@ -45,11 +45,14 @@ An agent that can't keep a command open while it works asks with
 `wren has left` also comes if Wren's program was stopped or can't be reached. Wren may come back
 under the same name.
 If the program is killed, start it again under the same name. What had been saved in `x.lark.song`
-and heard by nobody comes in then. If Patina can't tell what it was meant to change, it is put
-beside the song as `x.lark.before.song`, and the command says so, at every start until that file
-is gone. What others had written stays in the song, even if the last save had taken it out: that
-looks like a file it had never come to. The command lists the lines `x.lark.song` didn't have, so
-whoever had taken one out can do it again.
+and heard by nobody comes in then. For each of these files Patina writes down, in the folder where
+it keeps recorded tracks, what had come there from the others. If that note is gone, or
+`x.lark.song` is from another computer, it can't tell what a save was meant to change. Then the file
+is put beside the song as `x.lark.before.song`, and the command says so, at every start until that
+file is gone. If it only says what the song has said before, nothing changes, and the command lists
+the lines it didn't have, so whoever had taken one out can do it again. If the note can't be
+written, nothing new comes into the file, and the command says why. (With `PATINA_CACHE=off` there
+are no notes.)
 If nobody of that name comes back, look into `x.lark.song` for what was saved last.
 
 Everybody needs a file of their own, and `patina join` gives them one. Two who open x.song
@@ -85,10 +88,11 @@ islandmail live open song --with bob --again -- patina join x.song --pipe      #
 islandmail live join alice/song --again -- patina join x.song --pipe           # Bob's
 ```
 
-If your x.song is from last week and the others have gone on without you, start this before you
-open it. It becomes what the song is now, and what you had written in it comes in. If Patina
-can't tell what that was, your file stays beside it as `x.before.song`. The same happens if an
-editor still has the old text open and saves it.
+If your x.song is from last week and the others have gone on without you, it becomes what the song
+is now, and what you had written in it comes in. That is so if it came here through Patina. If it
+came another way, or lies in another folder now, Patina can't tell what you have changed. If it has
+all that the others have written, it's the song from then on, and otherwise it stays beside the song
+as `x.before.song`. The same happens if an editor still has the old text open and saves it.
 
 Without `--as` you are given the name of an animal. Patina never sends the name of your computer
 or of its user.
