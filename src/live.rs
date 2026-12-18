@@ -664,7 +664,9 @@ impl Song {
             // (what was only asked isn't in the song, so nobody is taken to have read it)
             let counts = Some(made).filter(|made| !self.edits[*made].asks);
             let put = aside.map_or(self.put, |aside| aside.saturating_sub(1));
-            self.past.add(Text { made: counts, aside, ..Text::new((version, also), when, put) }, file);
+            let mut text = Text::new((version, also), when, put);
+            (text.made, text.aside) = (counts, aside);
+            self.past.add(text, file);
         }
         // (where the file lay aside the same text may lie twice, so it's no second save)
         if aside.is_none() {
