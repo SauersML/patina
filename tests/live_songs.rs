@@ -951,24 +951,6 @@ fn a_text_that_was_never_in_the_file_is_no_old_copy() {
     assert_eq!(room.songs[0].aside().iter().map(|a| a.edit).collect::<Vec<_>>(), [edit]);
 }
 
-/// Newt's file is as far from what Newt had read as from what Ada has made of it since, for
-/// both have changed the same note. It counts as made from the older one, so Newt takes
-/// nothing of Ada's back without a word.
-#[test]
-fn whoever_wrote_from_one_of_two_had_read_the_older() {
-    let mut room = Room::new(vec![open("newt.1", BASS), open("ada.1", BASS)], 1);
-    room.meet();
-    change(&mut room.songs[0], "D4", "A2");
-    room.meet();
-    let read = room.songs[1].text().to_string();
-    change(&mut room.songs[1], "C4", "E4");
-    let now = room.songs[1].text().to_string();
-    let mut made_from = |name: &str, file: &str| room.songs[1].read_by(name, file);
-    assert_eq!(made_from("newt", &read.replace("C4", "F4")), Some(hash(read.as_bytes())));
-    assert_eq!(made_from("newt", &now.replace("120", "90")), Some(hash(now.as_bytes())));
-    assert_eq!(made_from("crow", &read), None);
-}
-
 /// The hand's note wasn't in the file yet when somebody wrote there. So they can't
 /// have read it: both took the same note, and one of them is told.
 #[test]
@@ -1015,8 +997,7 @@ fn a_new_line_that_nobody_can_have_read_stays_beside_the_next() {
                 song.outside(&file)
             }
             "adopted" => {
-                let placed = song.place(&file);
-                assert_eq!(song.adopt(&file, placed), Adopted::New);
+                assert_eq!(song.adopt(&file, hash(BASS.as_bytes())), Adopted::New);
                 song.outside(&file)
             }
             "new" => {
@@ -1167,20 +1148,21 @@ fn what_was_saved_late_twice_comes_in_once_for_the_next_one_too() {
 }
 
 /// Whoever had the song's file was killed. Lark changes a line, and somebody who still has
-/// the file open takes it out there, as it was before. The next one can't tell that from the
-/// text, but Lark's line stays, and the other one hears why.
+/// the file open takes it out there, as it was before. Lark's line stays, and the other one
+/// hears why.
 #[test]
 fn what_the_songs_file_never_had_is_not_taken_out_there() {
     let text = format!("{BASS}# one\n");
     let mut room = Room::new(vec![open("file.1", &text), open("lark.1", &text)], 1);
     room.meet();
+    let note = room.songs[0].note(None);
     room.cut(0);
     change(&mut room.songs[1], "# one", "# two");
     room.songs[0] = Song::join("file.2");
     room.meet();
     let next = &mut room.songs[0];
-    let placed = next.place(BASS);
-    assert_eq!(next.adopt(BASS, placed), Adopted::New);
+    let stood = next.recall(&note);
+    assert_eq!(next.adopt(BASS, stood[0]), Adopted::New);
     next.outside(BASS).unwrap().unwrap();
     assert_eq!(next.text(), format!("{BASS}# two\n"));
     assert_eq!(next.aside().iter().map(|aside| aside.by.as_str()).collect::<Vec<_>>(), ["lark.1"]);
@@ -1225,13 +1207,20 @@ fn scribble(song: &mut Song, mark: usize, at: usize) -> [String; 2] {
 /// order in which it came. The next Newt hears the song in everyone's order. What the file
 /// lacks nobody has taken out, and what Newt has saved in it comes in, once. So does what
 /// Newt's program had read, but not told anybody yet.
-///
-/// Known, and not in these 300: of 3000 rounds, 1107, 1209 and 1644 end with one line there
-/// twice. Newt had changed so much beside it that the file looks as if that line was Newt's own.
-/// Nothing is lost. In two of them it came in with others that are new. Those stay together: one
-/// by one, a new track would come in without its notes if there are the same ones above it.
 #[test]
 fn what_a_killed_program_had_not_heard_stays() {
+    newt_is_killed(false);
+}
+
+/// The same if Newt's program is killed before it has written the song down once more. So the
+/// file is older than what Newt has done last, and the others have heard that. Or it says one
+/// more that Newt has saved since, in that older file. All that stays.
+#[test]
+fn what_was_heard_before_a_kill_and_not_written_down_stays() {
+    newt_is_killed(true);
+}
+
+fn newt_is_killed(is_older: bool) {
     let (mut told, mut whole, mut bad) = (0, 0, Vec::new());
     for n in 0..300 {
         let names = ["file.1", "newt.1", "wren.1", "lark.1"];
@@ -1244,8 +1233,10 @@ fn what_a_killed_program_had_not_heard_stays() {
             mark += 1;
             scribble(&mut room.songs[who], mark, at)
         };
-        let mut newts = Vec::new();
-        for _ in 0..8 + n % 30 {
+        let (mut newts, mut file) = (Vec::new(), BASS.to_string());
+        let steps = 8 + n % 30;
+        let last = if is_older { steps - 1 - room.below(4) as u32 } else { steps };
+        for step in 0..steps {
             let who = room.below(4);
             let wrote = write(&mut room, who);
             if who == 1 {
@@ -1255,7 +1246,16 @@ fn what_a_killed_program_had_not_heard_stays() {
                 let (w, from, most) = (room.below(wires), room.below(2), 1 + room.below(3));
                 room.carry(w, from, most);
             }
+            if step <= last {
+                file = room.songs[1].save().map_or(file, str::to_string);
+            }
         }
+        if is_older && n % 5 < 2 {
+            file.push_str("# saved\n");
+            room.songs[1].outside(&file).unwrap().unwrap();
+            newts.push([String::new(), "# saved\n".to_string()]);
+        }
+        let note = room.songs[1].note(None);
         // All that Newt has done is heard, or not, and then the program is gone
         for w in (0..wires).filter(|w| room.wires[*w].ends.contains(&1)).collect::<Vec<_>>() {
             let from = usize::from(room.wires[w].ends[1] == 1);
@@ -1264,7 +1264,6 @@ fn what_a_killed_program_had_not_heard_stays() {
             }
             room.cut(w);
         }
-        let mut file = room.songs[1].text().to_string();
         room.songs[1] = Song::join("newt.2");
         for _ in 0..n % 4 {
             write(&mut room, 2);
@@ -1277,12 +1276,9 @@ fn what_a_killed_program_had_not_heard_stays() {
         }
         let newt = &mut room.songs[1];
         let unheard = newts.split_off((1..newt.version()).filter(|edit| newt.who(*edit) == "newt.1").count());
-        if newt.remembers(hash(file.as_bytes())) {
-            continue;
-        }
-        let Some(stood) = newt.read_by("newt", &file) else { continue };
+        let stood = newt.recall(&note)[0];
         newt.save().unwrap();
-        newt.outside_left(&file, stood).unwrap();
+        newt.outside_before(&file, stood).unwrap();
         told += 1;
         let lines = |text: &str| text.split_inclusive('\n').map(str::to_string).collect::<Vec<_>>();
         // (a save that didn't fit in one place is set aside with all it has)
@@ -1298,16 +1294,16 @@ fn what_a_killed_program_had_not_heard_stays() {
         let lost: Vec<String> = old.chain(new.cloned()).filter(|line| !there.contains(line)).collect();
         // (and nothing that somebody has taken out stands there again)
         let was = lines(&now);
-        let back: Vec<_> = there.iter().filter(|line| !was.contains(line) && !wrote().any(|new| new == *line)).collect();
+        let is_back = |line: &&String| !was.contains(line) && !wrote().any(|new| new == *line);
+        let back: Vec<_> = there.iter().filter(is_back).collect();
         let twice = there.iter().any(|line| line.starts_with('#') && there.iter().filter(|it| *it == line).count() > 1);
         if !lost.is_empty() || !back.is_empty() || twice {
             let short = |text: &str| text.replace('\n', "|").replace("# ", "");
             let (file, now, is) = (short(&file), short(&now), short(newt.text()));
-            bad.push(format!("{n}: lost {lost:?}, back {back:?}, the file {file} the song {now} and then {is} set aside {aside:?}"));
+            let what = format!("the file {file} the song {now} and then {is} set aside {aside:?}");
+            bad.push(format!("{n}: lost {lost:?}, back {back:?}, {what}"));
         }
     }
-    println!("{told} files said something that nobody remembered, {whole} of them were set aside");
-    assert!(told > 100, "only {told} files said something new");
     assert!(whole * 20 < told, "{whole} of {told} were set aside");
     bad.sort_by_key(String::len);
     assert!(bad.is_empty(), "{} of {told}, the shortest:\n{}", bad.len(), bad[..bad.len().min(3)].join("\n"));

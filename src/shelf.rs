@@ -54,6 +54,9 @@ pub(crate) struct Going {
 }
 
 impl Shelf {
+    /// What the texts in somebody's file held (live/noted.rs).
+    pub const READ: &str = "patina-read";
+
     pub fn open() -> Option<Self> {
         let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
         let dir = match var("PATINA_CACHE") {
@@ -74,6 +77,11 @@ impl Shelf {
     /// Where that is written down for this song.
     pub fn note(&self, song: u64) -> PathBuf {
         self.0.join(format!("{song:016x}.{LEFT}"))
+    }
+
+    /// The same for what had been read in this file.
+    pub fn read(&self, file: u64) -> PathBuf {
+        self.0.join(format!("{file:016x}.{}", Self::READ))
     }
 
     /// `frames` samples of instrument `index`: from here, or on their way.
@@ -102,7 +110,8 @@ impl Shelf {
         let mut files: Vec<(SystemTime, u64, PathBuf)> = all
             .filter_map(|e| {
                 let (path, about) = (e.as_ref().ok()?.path(), e.as_ref().ok()?.metadata().ok()?);
-                let is_ours = [ENDING, LEFT].iter().any(|ending| path.extension().is_some_and(|it| it == *ending));
+                let ending = path.extension().unwrap_or_default();
+                let is_ours = [ENDING, LEFT, Self::READ].iter().any(|it| ending == *it);
                 is_ours.then_some((about.modified().ok()?, about.len(), path))
             })
             .collect();

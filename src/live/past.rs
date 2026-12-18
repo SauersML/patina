@@ -99,8 +99,8 @@ impl Past {
         Some((knew, self.text(&text)))
     }
 
-    pub fn has(&self, stood: u64) -> bool {
-        self.texts.iter().any(|(_, text)| hash(self.text(text).as_bytes()) == stood)
+    pub fn hashes(&self) -> impl Iterator<Item = u64> + '_ {
+        self.texts.iter().map(|(_, text)| hash(self.text(text).as_bytes()))
     }
 
     /// The same without all that was added after the text with this hash. None: there is

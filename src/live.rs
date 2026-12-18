@@ -45,24 +45,25 @@ pub(crate) mod fence;
 pub mod house;
 pub mod join;
 mod lines;
+mod noted;
 mod page;
 mod past;
 mod sheet;
 mod since;
-mod unheard;
 pub mod wish;
 mod words;
 
 pub use lines::hash;
+pub use noted::note_of;
 
 use crate::hand::Splice;
+use noted::Noted;
 use page::{said, Chars, Edit, Fate, Old, Page, Piece, What, Why};
 use past::{Knew, Past};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 use std::time::SystemTime;
-use unheard::Unheard;
 pub(crate) use words::Kept;
 
 /// The longest song, in bytes. All of Patina's own are below 0.25 MB.
@@ -180,13 +181,6 @@ pub enum Adopted {
     Another,
 }
 
-/// What `place` has found: the text from which somebody made what the song's file says, and
-/// whether that is sure.
-pub struct Placed {
-    read: Option<(Knew, String)>,
-    is_sure: bool,
-}
-
 /// Somebody at the other end.
 #[derive(Default)]
 struct Link {
@@ -227,6 +221,10 @@ pub struct Song {
     late: Option<(u64, Past)>,
     /// What the file said when nobody could place it, or was last made of that.
     unclear: Option<String>,
+    /// The last texts that stood in the file, for whoever comes after us (live/noted.rs).
+    noted: Vec<Noted>,
+    /// And the note that lay there when the song began with that file.
+    began_with: String,
     links: BTreeMap<usize, Link>,
     linked: usize,
     /// Own edits that `undo` has said others changed.
@@ -304,6 +302,8 @@ impl Song {
             past: Past::default(),
             late: None,
             unclear: None,
+            noted: Vec::new(),
+            began_with: String::new(),
             links: BTreeMap::new(),
             linked: 0,
             passed: Vec::new(),
@@ -511,6 +511,7 @@ impl Song {
     /// The file says this now, as the song did in this version.
     pub fn saved(&mut self, version: usize, text: String) {
         self.past.add((version, Vec::new()), &text);
+        self.notes(Noted::new((version, Vec::new()), &text, false), false);
         self.file = text;
     }
 
@@ -564,35 +565,23 @@ impl Song {
     /// read a later one, only what has been written there since. But whoever writes in the
     /// file next has, and doesn't know of this yet.
     pub fn outside_before(&mut self, file: &str, stood: u64) -> Result<Option<usize>, Refused> {
-        self.found_before(file, stood, false)
-    }
-
-    /// The same for what was left there by a program that was killed. Its song may have
-    /// known less than ours did by then.
-    pub fn outside_left(&mut self, file: &str, stood: u64) -> Result<Option<usize>, Refused> {
-        self.found_before(file, stood, true)
-    }
-
-    fn found_before(&mut self, file: &str, stood: u64, left: bool) -> Result<Option<usize>, Refused> {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
         }
         let mut past = match self.late.take() {
             Some((what, past)) if what == stood => past,
-            _ => match self.past.up_to(stood).or_else(|| self.recalled().up_to(stood)) {
+            _ => match self.had_read(stood) {
                 Some(past) => self.with_what_came(past, file),
                 None => return Ok(None),
             },
         };
-        if left {
-            past = Unheard::by(self, called(&self.me)).less(past, file);
-        }
         let mut made = Ok(None);
         let (mut knew, text) = past.closest(file).unzip();
         // (whoever had the file before us may have heard it already)
         if text.map_or(true, |text| text != file) {
-            let now = std::mem::replace(&mut self.past, past.clone());
+            let (now, noted) = (std::mem::replace(&mut self.past, past.clone()), self.noted.clone());
             made = self.found(file, None);
+            self.noted = noted;
             let read = std::mem::replace(&mut self.past, now);
             if let (Ok(Some(_)), Some(new)) = (&made, read.last()) {
                 past.add(new.clone(), file);
@@ -603,6 +592,7 @@ impl Song {
         // then goes on from there. (What the file says now stays the last of them.)
         if let Some(knew) = knew.filter(|_| made.is_ok()) {
             let now = self.past.pop();
+            self.notes(Noted::new(knew.clone(), file, false), true);
             self.past.add(knew, file);
             now.into_iter().for_each(|(knew, text)| self.past.add(knew, &text));
         }
@@ -642,7 +632,18 @@ impl Song {
     /// Does the song remember the text with this `hash`? Without it nobody can tell
     /// what somebody has changed who had read that one.
     pub fn remembers(&self, stood: u64) -> bool {
-        self.past.has(stood) || self.recalled().has(stood)
+        self.known().contains(&stood)
+    }
+
+    /// The hashes of all texts from which it can tell that.
+    fn known(&self) -> HashSet<u64> {
+        self.past.hashes().chain(self.all_noted()).chain(self.recalled().hashes()).collect()
+    }
+
+    /// What somebody can have read in the file while the text with this `hash` stood there last.
+    fn had_read(&self, stood: u64) -> Option<Past> {
+        let known = self.past.up_to(stood).or_else(|| self.noted_up_to(stood));
+        known.or_else(|| self.recalled().up_to(stood))
     }
 
     /// Does the file leave nothing of the song, or next to nothing? An editor that has
@@ -688,29 +689,6 @@ impl Song {
         Ok(Some(made))
     }
 
-    /// Somebody called this has written `file` from a text that nobody knows any more, for
-    /// their program was killed. It may be one that the song never said (live/unheard.rs). So
-    /// this is the song without what the file doesn't show: from a text that is too old they
-    /// only seem to bring what the song has already, but from one that is too new they would
-    /// take something back. This gives its hash, for `outside_left`. None: they have changed
-    /// nothing lately, or perhaps they had missed more than this goes back to.
-    pub fn read_by(&mut self, name: &str, file: &str) -> Option<u64> {
-        if !self.lately().any(|version| called(self.who(version - 1)) == name) {
-            return None;
-        }
-        let unheard = Unheard::by(self, name);
-        let past = unheard.less(self.all_of_it(), file);
-        if !unheard.is_sure(&past, file) {
-            return None;
-        }
-        let (knew, text) = past.closest(file)?;
-        let mut read = Past::default();
-        read.add(knew, &text);
-        let stood = hash(text.as_bytes());
-        self.late = Some((stood, read));
-        Some(stood)
-    }
-
     /// The lines of the song that this text hasn't got, each with who wrote there last. (What
     /// it began with is nobody's.)
     pub fn lacks(&self, file: &str) -> Vec<(String, String)> {
@@ -738,6 +716,7 @@ impl Song {
         if let Some(made) = made {
             also.push(made);
             self.past = Past::default();
+            self.notes(Noted::new((version, also.clone()), file, true), false);
             self.past.add((version, also), file);
         }
         Ok(made)
@@ -840,57 +819,43 @@ impl Song {
         past
     }
 
-    /// The song as it is now, and nothing else. Whoever may have had a later edit without an
-    /// earlier one is found from here: from an older text the later one would look new.
-    fn all_of_it(&self) -> Past {
-        let mut past = Past::default();
-        past.add((self.version(), Vec::new()), &self.text);
-        past
-    }
-
     /// The file says this, as the song did a while ago. (`unsaved` has something to
     /// write then.)
     pub fn is_behind(&mut self, file: &str) {
         self.past = self.recalled();
         // (whoever writes there next has read this last, and nothing later)
         if let Some((knew, _)) = self.past.closest(file).filter(|(_, text)| text == file) {
+            self.notes(Noted::new(knew.clone(), file, false), false);
             self.past.add(knew, file);
         }
         self.file = file.to_string();
     }
 
-    /// The song as it is now, for `place`.
-    pub fn copy(&self) -> Self {
-        let (edits, order, makers) = (self.edits.clone(), self.order.clone(), self.makers.clone());
-        let (page, early, text) = (self.page.clone(), self.early.clone(), self.text.clone());
-        Self { edits, order, makers, page, early, text, ..Self::join(&self.me) }
-    }
-
-    /// The song's file, found by somebody who hasn't written it, and the song hasn't said
-    /// this lately. It may be from last week. In a long song that takes seconds, so do it with
-    /// a copy: others may have to wait for the song itself.
-    pub fn place(&self, file: &str) -> Placed {
-        let (read, is_sure) = unheard::read_in_the_file(self, file);
-        Placed { read: read.closest(file), is_sure }
-    }
-
-    /// Take over that file. Unless something new is in it, `unsaved` has the song to write
-    /// there.
-    pub fn adopt(&mut self, file: &str, Placed { read, is_sure }: Placed) -> Adopted {
-        self.past = self.recalled();
-        // (whoever has the file open goes on from there)
-        read.iter().for_each(|(knew, text)| self.past.add(knew.clone(), text));
-        let what = match read {
-            _ if self.past.closest(file).is_none() => Adopted::Another,
-            Some((_, text)) if text == file => Adopted::Behind,
-            _ if is_sure => Adopted::New,
-            _ => Adopted::Unclear,
-        };
-        self.file = if what == Adopted::Behind { file.to_string() } else { String::new() };
-        if what == Adopted::Unclear {
-            self.is_unclear(file);
+    /// The song's file, found by somebody who hasn't written it, and the song hasn't said this
+    /// lately. It may be from last week. The text with the hash `stood` was the last that is
+    /// known to have stood there (0: there is none). Take over that file. Unless something new
+    /// is in it, `unsaved` has the song to write there.
+    pub fn adopt(&mut self, file: &str, stood: u64) -> Adopted {
+        let read = self.had_read(stood);
+        let is_known = read.is_some();
+        self.past = read.unwrap_or_else(|| self.recalled());
+        self.file = String::new();
+        match self.past.closest(file) {
+            None => Adopted::Another,
+            Some((knew, text)) if text == file => {
+                // (whoever has the file open goes on from there)
+                self.past = self.recalled();
+                self.past.add(knew.clone(), file);
+                self.notes(Noted::new(knew, file, false), false);
+                self.file = file.to_string();
+                Adopted::Behind
+            }
+            Some(_) if is_known => Adopted::New,
+            Some(_) => {
+                self.is_unclear(file);
+                Adopted::Unclear
+            }
         }
-        what
     }
 
     /// Is this made of a file that nobody could place? Somebody may still have that open, and

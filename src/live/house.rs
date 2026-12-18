@@ -13,9 +13,9 @@
 // and what the song is the new `file` hears from there.
 
 use super::door::{Door, Knock};
-use super::sheet::{bring_back, can_come_back, clear_up, keep_beside, make_way, patiently, set_aside_before};
+use super::sheet::{bring_back, can_come_back, clear_up, had_read, keep_beside, make_way, patiently, set_aside_before};
 use super::sheet::{Sheet, BLINK, GONE};
-use super::{called, fence, new_name, since, Adopted, Aside, Change, Refused, Song, Stays, LONGEST_LINE};
+use super::{called, fence, hash, new_name, noted, since, Adopted, Aside, Change, Refused, Song, Stays, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -732,18 +732,14 @@ impl Host {
         }
         let late = self.late.take().map(|(text, stood)| (Ok(text), Some(stood)));
         if let Some((text, mut stood)) = late.or_else(|| sheet.look()) {
-            if let (Ok(text), Some(what)) = (&text, stood) {
-                let mut room = self.inner.room.lock();
-                let song = &mut room.song;
+            if let (Ok(text), Some(_)) = (&text, stood) {
+                let room = self.inner.room.lock();
+                let song = &room.song;
                 // (it never got into the file, but the song has it from who made it)
-                if sheet.is_own() && song.has_said(text) {
+                if sheet.is_own() && (song.has_said(text) || song.has_noted(text)) {
                     return;
                 }
-                if !song.remembers(what) {
-                    // (perhaps it knows what somebody can have read who was killed)
-                    let me = called(song.me()).to_string();
-                    stood = if sheet.is_left() { song.read_by(&me, text) } else { None };
-                }
+                stood = stood.filter(|what| song.remembers(*what));
                 drop(room);
                 if stood.is_none() {
                     return self.set_aside();
@@ -809,6 +805,8 @@ impl Host {
                 room.broken.clone_from(&was);
             }
             let is_told = !is_saved && was.is_some() && was == room.broken;
+            // (if we end before the others have heard of it, nobody will know that edit)
+            sheet.note(room.song.note(None));
             self.inner.send(&mut room);
             drop(room);
             if !is_told {
@@ -826,6 +824,7 @@ impl Host {
             return;
         }
         let unsaved = room.song.unsaved();
+        let unsaved = unsaved.map(|(version, text)| (version, room.song.note(Some((version, &text))), text));
         let before = self.before.take();
         if let Some(before) = &before {
             room.unheard = room.song.lacks(before);
@@ -834,12 +833,12 @@ impl Host {
         if before.is_some() {
             self.inner.ring();
         }
-        let Some((version, text)) = unsaved else {
+        let Some((version, note, text)) = unsaved else {
             sheet.is_written();
             return self.trouble(None);
         };
         // (what can't be written now is tried again at the next look)
-        let done = sheet.write(&text);
+        let done = sheet.write(&text, note);
         if done == Ok(true) {
             self.inner.room.lock().song.came(version, text, sheet.came());
         }
@@ -943,6 +942,12 @@ impl Host {
         }
         let mut room = self.inner.room.lock();
         let has = room.song.version() > 0;
+        let begins = |song: &mut Song, path: &Path| {
+            let (version, text) = (song.version(), song.text().to_string());
+            let sheet = Sheet::new(path, &text, song.note(Some((version, &text))))?;
+            song.came(version, text, sheet.came());
+            Ok::<_, String>(sheet)
+        };
         let mut sheet = match &self.paper {
             Paper::Nowhere | Paper::Open(_) => return Ok(()),
             Paper::Its(_) if !has && begin => {
@@ -953,6 +958,7 @@ impl Host {
                     return Ok(());
                 };
                 room.song.start(&text).map_err(|why| format!("{}: {why}", self.song.display()))?;
+                room.song.began_with(noted::find(&self.song));
                 room.note = since::come(&self.song).unwrap_or_default();
                 room.has_come_back(&self.song, "");
                 sheet
@@ -960,18 +966,17 @@ impl Host {
             _ if !has || !room.song.is_told() => return Ok(()),
             Paper::Its(beginning) if found.is_some() => {
                 let Some((mut sheet, text)) = found else { return Ok(()) };
-                if beginning.old.as_ref() == Some(&text) || room.song.has_said(&text) {
-                    room.song.is_behind(&text);
-                } else if beginning.since.elapsed() < KNOWS_MORE {
+                let has_said = beginning.old.as_ref() == Some(&text) || room.song.has_said(&text);
+                if !has_said && beginning.since.elapsed() < KNOWS_MORE {
                     return Ok(());
+                }
+                let noted = room.song.recall(&noted::find(&self.song));
+                if has_said {
+                    room.song.is_behind(&text);
                 } else {
-                    // (in a long song that takes a while, and the window waits for the room at
-                    // every picture)
-                    let song = room.song.copy();
-                    drop(room);
-                    let placed = song.place(&text);
-                    room = self.inner.room.lock();
-                    match room.song.adopt(&text, placed) {
+                    let song = &room.song;
+                    let stood = had_read(&self.song, hash(text.as_bytes()), |text| song.remembers(text), &noted);
+                    match room.song.adopt(&text, stood) {
                         Adopted::Behind => {}
                         Adopted::Another if far => {
                             let why = "is another song than the one that comes through the cable. Give it another name";
@@ -985,23 +990,23 @@ impl Host {
                 sheet
             }
             Paper::Its(_) => {
-                let sheet = Sheet::new(&self.song, room.song.text())?;
-                room.song.save_at(sheet.came());
-                sheet
+                room.song.recall(&noted::find(&self.song));
+                begins(&mut room.song, &self.song)?
             }
             Paper::Own(path) => {
+                let noted = room.song.recall(&noted::find(path));
                 if path.exists() {
-                    self.before = std::fs::read_to_string(path).ok();
+                    // (if it's written down what had come there, what it lacks is no question)
+                    self.before = std::fs::read_to_string(path).ok().filter(|_| noted.is_empty());
                     let song = &room.song;
-                    make_way(path, song.text(), |text| song.remembers(text))
+                    make_way(path, song.text(), |text| song.remembers(text), &noted)
                         .map_err(|e| format!("{}: {e}", path.display()))?;
                 }
-                let sheet = Sheet::new(path, room.song.text())?;
-                room.song.save_at(sheet.came());
-                sheet
+                begins(&mut room.song, path)?
             }
         };
         sheet.inherit();
+        sheet.note(room.song.note(None));
         room.own = matches!(self.paper, Paper::Own(_));
         self.inner.send(&mut room);
         drop(room);
@@ -1156,8 +1161,6 @@ fn take(
         song.edit(song.version(), &[all])?
     } else if asks {
         song.ask(&text, stood.is_some())?
-    } else if let Some(stood) = stood.filter(|_| left) {
-        song.outside_left(&text, stood)?
     } else if let Some(stood) = stood {
         song.outside_before(&text, stood)?
     } else {
