@@ -1,0 +1,41 @@
+name: the wire
+
+# A lab branch only, never on main: the second machine of the film, for the night. Lark's and Wren's end of the wire.
+on:
+  push:
+    branches: [lab/the-wire]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: the-second-machine
+  cancel-in-progress: true
+
+jobs:
+  night:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CARRY_REMOTE: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}
+      PATINA_FROM: https://github.com/SauersML/patina
+      PATINA_BRANCH: 561decfc609981fcf2fbbec31db6c84d9a81efdb
+      UNTIL: "1797569100"
+      END: "1797569100"
+      HEARD: "0"
+      SCRIPTS_BRANCH: lab/the-wire-scripts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: false
+      - run: python3 -m venv venv && venv/bin/pip -q install cryptography
+      - env:
+          AGENTS: ${{ secrets.WIRE_AGENTS }}
+        run: umask 077 && printf %s "$AGENTS" > b
+      - run: bash lab_wire/night.sh b
