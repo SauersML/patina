@@ -8,6 +8,8 @@ that is saved at the very moment somebody else's change arrives can still vanish
 word. In our hardest trial, six of them with about twenty saves a second, that was none on
 Linux, fewer than one save in a hundred on a Mac and on Windows, and up to four in a hundred
 on network drives. So look once at the end whether what you saved is there.
+If two change the same line, and the program of one of them is killed before anybody has heard
+of that, the other one's line can go without a word.
 On network drives, on Windows and on some other disks the song's file is gone for an instant
 each time Patina writes it. An editor that opens it just then finds nothing; open it again.
 On a disk that can neither swap two files nor say that a name is taken, a save at the same
