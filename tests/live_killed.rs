@@ -791,3 +791,25 @@ fn who_read_the_file_long_before_a_kill_takes_nothing_out() {
         }
     }
 }
+
+#[test]
+fn measure_a_long_absence() {
+    for (lines, edits) in [(300, 100), (300, 1000), (1000, 1000), (1000, 3000)] {
+        let mut three = Three::new(&(SONG.to_string() + &"C4:1 D4 E4 F4 G4 A4\n".repeat(lines)));
+        let note = killed(&mut three.songs[CROW]);
+        let left = with(three.songs[CROW].text(), "# three\n", "# crow\n");
+        for n in 0..edits {
+            says(&mut three.songs[LARK], "# one\n", &format!("# {n}\n"));
+        }
+        let mut next = three.next("crow.bbbbb");
+        let began = std::time::Instant::now();
+        let stood = next.recall(&note)[0];
+        let recalled = began.elapsed();
+        let later = with(next.text(), "# one\n", "# crow\n");
+        for (what, file) in [("its own", &left), ("a later", &later)] {
+            let began = std::time::Instant::now();
+            let goes_on = next.goes_on_from(file, stood);
+            println!("error: {lines} lines, {edits} edits: recall {recalled:?}, {what} {:?} {goes_on}", began.elapsed());
+        }
+    }
+}
