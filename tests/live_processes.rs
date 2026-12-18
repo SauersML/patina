@@ -181,6 +181,8 @@ struct Table {
     went: String,
     /// Everyone who was killed or left, and when.
     kills: Vec<(&'static str, Instant)>,
+    /// What lay beside the song right after somebody was killed.
+    beside: Vec<(Instant, String)>,
     /// Every program, also those that are gone: whose it was, when it came, what it has said.
     said: Vec<(&'static str, Instant, Arc<Mutex<Said>>)>,
     when: Instant,
@@ -201,6 +203,7 @@ impl Table {
     fn kill(&mut self, i: usize) {
         self.people[i].program.take().unwrap().kill();
         let name = self.people[i].name;
+        self.beside.push((Instant::now(), beside(&self.people[i].song)));
         (self.went, self.when) = (format!("{name} was killed"), Instant::now());
         self.kills.push((name, Instant::now()));
     }
@@ -502,6 +505,24 @@ impl Table {
     }
 }
 
+/// The hidden files beside a song. One that has two names was just getting its place, on a disk
+/// where that takes two steps.
+fn beside(song: &Path) -> String {
+    #[cfg(unix)]
+    let has_two = |file: &Path| std::fs::metadata(file).is_ok_and(|it| std::os::unix::fs::MetadataExt::nlink(&it) > 1);
+    #[cfg(not(unix))]
+    let has_two = |_: &Path| false;
+    let files = std::fs::read_dir(song.with_file_name("")).into_iter().flatten().flatten();
+    let said = |file: std::fs::DirEntry| {
+        let name = file.file_name().to_string_lossy().into_owned();
+        let two = has_two(&file.path());
+        (two || name.starts_with('.')).then(|| name + if two { " (two names)" } else { "" })
+    };
+    let mut names: Vec<String> = files.filter_map(said).collect();
+    names.sort();
+    if names.is_empty() { "nothing hidden".to_string() } else { names.join(", ") }
+}
+
 /// A round that fails says all that happened, in order, and what every file says at the end.
 impl Drop for Table {
     fn drop(&mut self) {
@@ -516,6 +537,7 @@ impl Drop for Table {
             all.extend(said.when.iter().zip(said.lines()).map(|(when, line)| (*when, format!("{who} is told: {line}"))));
         }
         all.extend(self.kills.iter().map(|(who, when)| (*when, format!("{who} is gone"))));
+        all.extend(self.beside.iter().map(|(when, names)| (*when, format!("beside the song: {names}"))));
         for Save { who, gone, new, at, read } in &self.saves {
             all.push((*at, format!("{who} saves {gone:?} => {new:?}, and had read it {:?} before", *at - *read)));
         }
@@ -557,6 +579,7 @@ fn table(song: &Path, far: &Path, people: Vec<Person>, n: usize) -> Table {
         rng,
         went: String::new(),
         kills: Vec::new(),
+        beside: Vec::new(),
         said,
         when: Instant::now(),
     }
