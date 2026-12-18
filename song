@@ -48,10 +48,10 @@ synth tick                      # thin metal; C6, harder hits ring longer
 # From the bottom of the picture to the top.
 
 track thud synth=thud gain=2.2
-R:32
+(A1:2.5 A1:1.5@0.7)x8
 
 track snap synth=snap gain=1.1 reverb_send=0.2
-R:32
+(R:2 C4:2@0.8)x8
 
 track tick synth=tick gain=0.45 pan=0.2
 R:32
