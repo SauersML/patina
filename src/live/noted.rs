@@ -122,27 +122,33 @@ impl Song {
     /// made that was gone before anybody heard of it. Then everybody hears of it now, or if that
     /// can't be it's the text without that.)
     pub fn recall(&mut self, note: &str) -> Vec<u64> {
-        let all = self.find_noted(note);
-        let known = self.edits.len();
-        // (only if it's the note of this song)
-        if !self.noted.is_empty() {
-            note.lines().filter(|line| is_edit(line)).for_each(|line| drop(self.hear_edit(line, 0)));
+        // (the edits are the last song's, and perhaps this is one of those before it)
+        let (before, last) = note.rsplit_once("\n\n").unwrap_or(("", note));
+        let (mut found, known) = (self.find_noted(last), self.edits.len());
+        if !found.0.is_empty() {
+            last.lines().filter(|line| is_edit(line)).for_each(|line| drop(self.hear_edit(line, 0)));
         }
-        if self.edits.len() == known {
-            return all;
+        if self.edits.len() > known {
+            self.settle();
+            found = self.find_noted(last);
         }
-        self.settle();
-        self.find_noted(note)
+        let songs = before.split("\n\n").map(|song| self.find_noted(song)).chain([found]);
+        let (noted, all): (Vec<_>, Vec<_>) = songs.unzip();
+        self.noted = noted.concat();
+        let known = self.known();
+        all.concat().into_iter().rev().filter(|is| known.contains(is)).collect()
     }
 
-    fn find_noted(&mut self, note: &str) -> Vec<u64> {
+    /// What the note tells of one song: the texts from which one can go on, if it's this one, and
+    /// the hashes of all.
+    fn find_noted(&self, song: &str) -> (Vec<Noted>, Vec<u64>) {
         let (mut had, mut all) = (BTreeMap::new(), Vec::new());
-        self.noted = note.lines().filter_map(|line| self.noted_in(line, &mut had, &mut all)).collect();
+        let mut noted: Vec<_> = song.lines().filter_map(|line| self.noted_in(line, &mut had, &mut all)).collect();
         // (one page that is in all of them, for the way from the start is long)
-        let done = self.order.iter().take_while(|i| self.noted.iter().all(|noted| noted.knows(**i))).count();
+        let done = self.order.iter().take_while(|i| noted.iter().all(|noted| noted.knows(**i))).count();
         let mut base = (done, Page::default());
         self.order[..done].iter().for_each(|i| base.1.apply(*i, &self.edits));
-        let (mut noted, mut is_ours) = (std::mem::take(&mut self.noted), false);
+        let mut is_ours = false;
         noted.retain_mut(|noted| {
             let text = self.page_from(&base, |i| noted.knows(i), |_| true).text(&self.edits);
             // (or it was another song)
@@ -151,11 +157,9 @@ impl Song {
             noted.text = Some(text);
             is_it || !noted.lost.is_empty()
         });
-        // (if not one of them is whole, it's the note of another song)
+        // (if not one of them is whole, it's another song)
         noted.retain(|_| is_ours);
-        self.noted = noted;
-        let known = self.known();
-        all.into_iter().rev().filter(|is| known.contains(is)).collect()
+        (noted, all)
     }
 
     /// A line of a note.
@@ -166,11 +170,7 @@ impl Song {
         all: &mut Vec<u64>,
     ) -> Option<Noted> {
         let mut words = line.split(' ');
-        let is = words.next().filter(|is| !is.is_empty()).or_else(|| {
-            had.clear();
-            None
-        })?;
-        let is = u64::from_str_radix(is, 16).ok()?;
+        let is = u64::from_str_radix(words.next()?, 16).ok()?;
         all.push(is);
         let (mut single, mut saved) = (Vec::new(), None);
         for (who, n) in words.filter_map(|word| word.rsplit_once('/')) {

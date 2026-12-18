@@ -616,6 +616,54 @@ fn whoever_has_the_songs_file_next_brings_what_nobody_else_had_heard() {
     }
 }
 
+/// Somebody alone began a new song with the file, bob came, and both are gone. lark still has the
+/// song that the file was before, and has it next. What was said in the new song isn't said in that
+/// one, where it would land somewhere else. It's in the file, and comes in as it stands there.
+#[test]
+fn what_was_said_in_a_song_that_began_with_the_file_is_not_said_in_the_one_before() {
+    let mut three = Three::new(SONG);
+    // (as long as the line after it, so in the new song's places something fits here too)
+    says(&mut three.songs[LARK], "# one\n", "# six\n");
+    three.meet(&EVERYBODY);
+    let text = three.file.save().unwrap().to_string();
+    let mut alone = Song::open("file.bbbbb", &text).unwrap();
+    alone.began_with(three.file.note(None));
+    alone.save();
+    let mut bob = Song::join("bob.aaaaa");
+    let ends = [alone.connect(), bob.connect()];
+    talk(&mut alone, &mut bob, ends);
+    let new = with(&text, "# six\n", "# new\n");
+    alone.outside(&new).unwrap().unwrap();
+    talk(&mut alone, &mut bob, ends);
+    let note = alone.note(None);
+    assert!(bob.text() == new && note.contains("edit "), "{note}");
+
+    let lark = &mut three.songs[LARK];
+    let stood = lark.recall(&note);
+    assert_eq!((lark.text(), stood[0]), (text.as_str(), hash(text.as_bytes())));
+    assert!(matches!(lark.adopt(&new, stood[0]), Adopted::New));
+    lark.outside(&new).unwrap().unwrap();
+    assert_eq!((lark.text(), lark.aside().len()), (new.as_str(), 0));
+}
+
+/// The song's file was another song before, and only an editor had changed something there. Whoever
+/// has it next doesn't know those edits, nor anybody else here. That makes none of its texts one of
+/// this song.
+#[test]
+fn a_text_of_the_song_before_is_none_of_this_one() {
+    let old = with(SONG, "# one\n", "# old\n");
+    let mut before = Song::open("file.bbbbb", SONG).unwrap();
+    before.save();
+    before.outside(&old).unwrap().unwrap();
+    let mut three = Three::new(&SONG.replace("120", "90"));
+    three.file.began_with(before.note(None));
+    three.file.save();
+    let note = three.file.note(None);
+    let mut next = three.next("file.ccccc");
+    assert_eq!(next.recall(&note), [hash(next.text().as_bytes())]);
+    assert!(!next.remembers(hash(old.as_bytes())));
+}
+
 /// crow has saved something, before lark was there or after, and only lark has heard of it when
 /// crow's program is killed. The next one says it from the note, and lark tells it too, before that
 /// or later. Everybody has it once, and what crow saved since.
