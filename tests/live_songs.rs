@@ -1327,7 +1327,7 @@ fn newt_is_killed(is_older: bool) {
         if !lost.is_empty() || !back.is_empty() || twice {
             let short = |text: &str| text.replace('\n', "|").replace("# ", "");
             let (file, now, is) = (short(&file), short(&now), short(newt.text()));
-            bad.push(format!("{n}: lost {lost:?}, back {back:?}, the file {file} the song {now} and then {is} set aside {aside:?}"));
+            bad.push(format!("{n}: {found} NOT HEARD OF {unheard:?} lost {lost:?}, back {back:?}, twice {twice}, the file {file} the song {now} and then {is} set aside {aside:?}"));
         }
     }
     println!("{told} files said something that nobody remembered, {whole} of them were set aside");
