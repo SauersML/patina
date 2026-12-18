@@ -1,7 +1,7 @@
 //! Somebody's program is stopped at every step in which their file gets a new text, or in which
 //! it hears what they have saved. And notes that aren't whole.
 
-use super::super::{house::House, Aside};
+use super::super::{house::House, left::take, Aside};
 use super::super::sheet::tests::{ends, has_ended, hold_every_step, is_late, late, stop, stopped, WAYS};
 use super::{find, note_of, write};
 use crate::hand::Splice;
@@ -123,14 +123,15 @@ enum When {
 
 /// The program ends after so many steps on the disk. Before that somebody has saved a line in the
 /// file, just after the new text had begun to come. After it they save one more, or change the
-/// `same` line as ada has just changed. The next program finds it all, once. Gives back whether it
-/// had as many steps to do.
+/// `same` line as ada has just changed. The next program finds it all, once. Or if somebody has saved
+/// over what ada did alone, that lies beside the song and is said, and one command puts it back.
+/// Gives back whether it was so, or None if the program hadn't as many steps to do.
 fn ends_there(
     when: When,
     cannot: &'static [u32],
     last: usize,
     (saves, same): ([Saves; 2], bool),
-) -> Result<bool, String> {
+) -> Result<Option<bool>, String> {
     let what = format!("{when:?}, a disk without {cannot:?}, step {last}, {saves:?}, the same line: {same}");
     // (one for each: what a song said in a folder is remembered)
     static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -181,7 +182,7 @@ fn ends_there(
         if since.elapsed() > Duration::from_millis(3500) {
             drop((other, window));
             std::fs::remove_dir_all(&dir).unwrap();
-            return Ok(false);
+            return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -241,8 +242,24 @@ fn ends_there(
         return Err(format!("{what}: all is there, and {left:?} is said, with {:?} beside it", named()));
     }
     drop((other, window));
+    let lacks = |file: &PathBuf| {
+        let (song, file) = (text(&song), text(file));
+        let has = |line: &str| song.lines().any(|there| there.strip_prefix("# ").unwrap_or(there) == line || there == line);
+        !file.lines().all(has)
+    };
+    let waits = before.iter().any(lacks);
+    if waits && saves == [Saves::Not; 2] {
+        return Err(format!("{what}: nobody has saved, and still {:?} isn't in the song", named()));
+    }
+    for file in before.iter().filter(|file| file.exists()) {
+        let said = take(&song, file);
+        let is_once = same || lines.iter().all(|line| text(&song).matches(*line).count() == 1);
+        if said.is_err() || lacks(file) || file.exists() || !is_once {
+            return Err(format!("{what}: {said:?}, and then {:?}", text(&song)));
+        }
+    }
     std::fs::remove_dir_all(&dir).unwrap();
-    Ok(true)
+    Ok(Some(waits))
 }
 
 /// Every step on the disk may be a program's last, on every kind of disk, and somebody may save
@@ -271,15 +288,15 @@ fn end_everywhere(when: &[When], saves: &[([Saves; 2], bool)]) {
     }
     let count = all.len();
     let (all, bad) = (std::sync::Mutex::new(all), std::sync::Mutex::new(Vec::new()));
-    let tried = std::sync::atomic::AtomicUsize::new(0);
+    let [tried, waiting] = [0, 0].map(std::sync::atomic::AtomicUsize::new);
     std::thread::scope(|scope| {
         for _ in 0..64 {
             scope.spawn(|| loop {
                 let Some((when, cannot, saves)) = all.lock().unwrap().pop() else { return };
                 for last in 1.. {
                     match ends_there(when, cannot, last, saves) {
-                        Ok(true) => {}
-                        Ok(false) => break,
+                        Ok(Some(waits)) => _ = waiting.fetch_add(waits as usize, std::sync::atomic::Ordering::Relaxed),
+                        Ok(None) => break,
                         Err(why) => bad.lock().unwrap().push(why),
                     }
                     tried.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -287,9 +304,9 @@ fn end_everywhere(when: &[When], saves: &[([Saves; 2], bool)]) {
             });
         }
     });
-    let (mut bad, tried) = (bad.into_inner().unwrap(), tried.into_inner());
+    let (mut bad, tried, waiting) = (bad.into_inner().unwrap(), tried.into_inner(), waiting.into_inner());
     bad.sort();
-    println!("{tried} ends in {count} rows, {} of them bad", bad.len());
+    println!("{tried} ends in {count} rows, {} of them bad, {waiting} said, waiting for a decision", bad.len());
     assert!(tried > 5 * count, "only {tried} ends in {count} rows");
     assert!(bad.is_empty(), "{} of {tried}:\n{}", bad.len(), bad.join("\n"));
 }

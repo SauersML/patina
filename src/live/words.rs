@@ -315,6 +315,54 @@ pub(super) fn turned<'a>(old: &'a str, new: &'a str) -> Vec<(usize, &'a str, usi
     all
 }
 
+/// Which lines of `file` the song hasn't got anywhere: before which place they go there, what they
+/// say, and the line that stands there if it's another state of the same one. A new track or part
+/// stays in one piece. None: they differ in too much to tell.
+pub(super) fn lacking<'a>(song: &'a str, file: &'a str) -> Option<Vec<(usize, &'a str, Option<&'a str>)>> {
+    let (a, b) = (lines(song), lines(file));
+    let plain = |line: &'a str| line.trim_end_matches(['\n', '\r']);
+    let is_blank = |line: &str| line.trim().is_empty();
+    let mut more: BTreeMap<&str, isize> = BTreeMap::new();
+    b.iter().for_each(|line| *more.entry(plain(*line)).or_default() += 1);
+    a.iter().for_each(|line| *more.entry(plain(*line)).or_default() -= 1);
+    let mut all = Vec::new();
+    for (x, y) in compare(&a, &b) {
+        if a[x.clone()].iter().any(|line| !is_blank(line) && b[y.clone()].contains(line)) {
+            return None;
+        }
+        let pairs = paired(&a[x.clone()], &b[y.clone()]).into_iter().map(|(p, q)| (x.start + p, y.start + q));
+        let pairs: BTreeMap<_, _> = pairs.filter(|(p, q)| is_state_of(a[*p], b[*q])).map(|(p, q)| (q, p)).collect();
+        let mut at = x.start;
+        for q in y {
+            // (what comes behind a new track is its own)
+            let stood = pairs.get(&q).copied().filter(|p| *p >= at);
+            at = stood.unwrap_or(if name(b[q]).is_some() { x.end } else { at });
+            let line = plain(b[q]);
+            if !is_blank(line) && more[line] > 0 {
+                *more.entry(line).or_default() -= 1;
+                all.push((length(&a[..at]), line, stood.map(|p| plain(a[p]))));
+            }
+            at += stood.is_some() as usize;
+        }
+    }
+    Some(all)
+}
+
+/// What begins with this line, if it's a track or a part of the song.
+fn name(line: &str) -> Option<[&str; 2]> {
+    let mut words = line.split_whitespace();
+    let first = words.next().filter(|word| ["track", "section", "automate"].contains(word))?;
+    Some([first, words.next().unwrap_or_default()])
+}
+
+/// Two lines of which one can stand for the other: a third of their words are the same.
+fn is_state_of(old: &str, new: &str) -> bool {
+    let (p, q) = (in_order(old), in_order(new));
+    let common = in_common(&p, &q);
+    let is_said = |line: &str| !line.trim_start().starts_with('#');
+    is_said(old) && is_said(new) && name(old) == name(new) && common > 0 && 6 * common >= p.len() + q.len()
+}
+
 /// Which of these lines became which, in their order, so that they have the most words in
 /// common. A line that has less than a third in common with another isn't that one, unless
 /// there are as many as before.

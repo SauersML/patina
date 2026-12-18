@@ -16,7 +16,7 @@ use super::house::{House, News};
 use super::noted::UNNOTED;
 use super::sheet::can_come_back;
 use super::wish::{wishes, About, Wish};
-use super::{called, new_name, Aside, Change};
+use super::{called, left, new_name, Aside, Change};
 use crate::hand::{Hand, Splice};
 use crate::look::{tracks, Track};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,7 +36,10 @@ patina join <x.song> --as <NAME>          write a song together with everyone wh
 patina join <x.song> --as <NAME> --next   wait until that one has said something new,
                                           say it and end (after 100 seconds anyway)
 patina join <x.song> --pipe               the same for somebody elsewhere, line by line
-                                          over stdin and stdout";
+                                          over stdin and stdout
+patina join <x.song> --take <FILE>        put into the song what it doesn't have of
+                                          x.before.song, which Patina has put beside it,
+                                          and show it. The file goes then";
 /// What somebody does within this time is said together.
 const TOGETHER: Duration = Duration::from_millis(150);
 /// By then it's in my own file. If not, it can't be written so soon, and it's said all the same.
@@ -69,7 +72,7 @@ const PLACES: usize = 8;
 const LINES: usize = 12;
 
 pub fn cli(args: &[String]) -> Result<(), String> {
-    let (mut song, mut name, mut pipe, mut next) = (None, None, false, false);
+    let (mut song, mut name, mut pipe, mut next, mut take) = (None, None, false, false, None);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -80,15 +83,17 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             "--as" => name = Some(args.next().ok_or("--as needs a name")?.as_str()),
             "--pipe" => pipe = true,
             "--next" => next = true,
+            "--take" => take = Some(Path::new(args.next().ok_or("--take needs a file")?)),
             _ if arg.starts_with('-') || song.is_some() => return Err(format!("what is {arg}?\n{USAGE}")),
             _ => song = Some(Path::new(arg)),
         }
     }
     let song = song.ok_or(USAGE)?;
-    match (pipe, next, name) {
-        (true, false, None) => cable(song),
-        (false, true, Some(name)) => fetch(song, name),
-        (false, false, name) => join(song, name),
+    match (pipe, next, name, take) {
+        (true, false, None, None) => cable(song),
+        (false, true, Some(name), None) => fetch(song, name),
+        (false, false, name, None) => join(song, name),
+        (false, false, None, Some(file)) => left::take(song, file).map(|said| println!("{}", said.join("\n"))),
         _ => Err(USAGE.to_string()),
     }
 }

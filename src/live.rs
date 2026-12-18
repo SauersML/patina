@@ -46,6 +46,7 @@ pub mod house;
 pub mod join;
 #[cfg(test)]
 mod hands;
+mod left;
 mod lines;
 mod noted;
 mod page;

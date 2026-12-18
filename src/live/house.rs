@@ -15,7 +15,7 @@
 use super::door::{Door, Knock};
 use super::sheet::{bring_back, can_come_back, clear_up, end_of, had_read, keep_beside, patiently, set_aside_before};
 use super::sheet::{Sheet, BLINK, GONE};
-use super::{called, fence, hash, new_name, noted, since, Adopted, Aside, Change, Refused, Song, Stays, LONGEST_LINE};
+use super::{called, fence, hash, left, new_name, noted, since, Adopted, Aside, Change, Refused, Song, Stays, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -137,8 +137,8 @@ struct Room {
     missed: (usize, Vec<usize>),
     broken: Option<String>,
     trouble: Option<String>,
-    /// Files with what came too late for the song, and since when.
-    left: Option<(Vec<String>, Instant)>,
+    /// Files with what came too late for the song, what is said of them, and since when.
+    left: Option<(Vec<String>, String, Instant)>,
     /// What the last ones who were here have changed, and what an old copy has undone of it
     /// since they left, and when we heard of that (since.rs).
     note: String,
@@ -424,7 +424,7 @@ impl House {
     pub fn news(&self, since: usize) -> News {
         let mut trouble = self.trouble();
         let mut broken = self.keeper(|room| room.broken.clone());
-        let left = |room: &Room| room.left.clone().filter(|(_, since)| since.elapsed() < LEFT);
+        let left = |room: &Room| room.left.clone().filter(|(_, _, since)| since.elapsed() < LEFT);
         let theirs = self.keeper(left);
         let undone = |room: &Room| room.undone.clone().filter(|(_, since)| since.elapsed() < LEFT);
         let undone_there = self.keeper(undone);
@@ -437,9 +437,7 @@ impl House {
         }
         let song = &room.song;
         let (_, edits) = &room.missed;
-        let left = left(&room).or(theirs).map(|(files, _)| {
-            format!("somebody saved too late, and that isn't in the song. It's in {}", files.join(" and "))
-        });
+        let left = left(&room).or(theirs).map(|(_, said, _)| said);
         let undone = undone(&room).or(undone_there).map(|(what, _)| what);
         let mut missed = edits.iter().min().map_or(Vec::new(), |first| song.changes(*first));
         missed.retain(|change| edits.contains(&change.edit));
@@ -899,9 +897,10 @@ impl Host {
     fn say_where(&self, to: &Path) {
         let name = to.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut room = self.inner.room.lock();
-        let (mut files, _) = room.left.take().unwrap_or((Vec::new(), Instant::now()));
+        let mut files = room.left.take().map_or(Vec::new(), |(files, _, _)| files);
         files.push(name);
-        room.left = Some((files, Instant::now()));
+        let said = left::said(&self.song, &files);
+        room.left = Some((files, said, Instant::now()));
         drop(room);
         self.inner.ring();
     }

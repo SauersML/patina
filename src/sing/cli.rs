@@ -87,7 +87,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
 }
 
 /// Into everybody's song, and wait until its file has it too.
-fn put_in(house: House, version: usize, splices: &[Splice], path: &Path) -> Result<(), String> {
+pub(crate) fn put_in(house: House, version: usize, splices: &[Splice], path: &Path) -> Result<(), String> {
     house.edit(version, splices).map_err(|refused| refused.to_string())?;
     let since = Instant::now();
     // (it isn't there for an instant while somebody saves it)

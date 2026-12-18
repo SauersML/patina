@@ -17,6 +17,10 @@ new one there, and only then writes, writes where nobody looks any more. Editors
 the file when they save aren't affected.
 If a program is killed after the others have changed more than 32 things since you last read the
 song, and you save only then, some of their lines can go without a word.
+If Patina is killed in the instant in which it writes x.song, and an editor saves x.song before
+Patina starts again, your last line isn't in the song but in `x.before.song`. Patina says so at every
+start until that file is gone. `patina join x.song --take x.before.song` puts the line back, and what
+stood in its place stays under it as a comment.
 
 ## You
 
@@ -52,7 +56,8 @@ it keeps recorded tracks, what had come there from the others, and the song's la
 had changed the same line, the first stands as always, and the other one is told. If that note is gone, or
 `x.lark.song` is from another computer, it can't tell what a save was meant to change. Then the file
 is put beside the song as `x.lark.before.song`, and the command says so, at every start until that
-file is gone. If it only says what the song has said before, nothing changes, and the command lists
+file is gone. `patina join x.song --take x.lark.before.song` puts into the song what it doesn't have
+of it, and shows it. If it only says what the song has said before, nothing changes, and the command lists
 the lines it didn't have, so whoever had taken one out can do it again. If the note can't be
 written, nothing new comes into the file, though what is saved there is still heard. The command says
 why, and how to start it with another folder for the notes. (With `PATINA_CACHE=off` there are none.)
