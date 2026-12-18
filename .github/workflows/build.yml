@@ -129,7 +129,7 @@ jobs:
     name: Test suite (macOS)
     needs: test-linux
     if: ${{ !cancelled() && needs.test-linux.outputs.elsewhere != 'false' }}
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -154,7 +154,7 @@ jobs:
       fail-fast: false
       matrix:
         name: ${{ fromJSON(github.event_name == 'pull_request' && '["windows"]' || '["macos-universal", "windows"]') }}
-    runs-on: ${{ matrix.name == 'windows' && 'windows-latest' || 'macos-15' }}
+    runs-on: ${{ matrix.name == 'windows' && 'windows-latest' || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -234,7 +234,7 @@ jobs:
   # Before there is a draft: a fresh machine per system that has only the app and the README, no checkout, so nothing the
   # app needs can lie there by accident. The README's first five minutes have to work word for word
   first-minutes:
-    name: First five minutes (${{ matrix.app }})
+    name: First five minutes (${{ matrix.app }}, ${{ matrix.system }})
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [test-linux, bundle]
     strategy:
@@ -243,7 +243,8 @@ jobs:
         include:
           - { app: app-linux, system: ubuntu-24.04 }
           - { app: app-windows, system: windows-latest }
-          - { app: app-macos-universal, system: macos-15 }
+          - { app: app-macos-universal, system: macos-latest }
+          - { app: app-macos-universal, system: macos-15-intel }
     runs-on: ${{ matrix.system }}
     steps:
       - uses: actions/download-artifact@v4
