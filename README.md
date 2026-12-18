@@ -26,10 +26,10 @@ A1 A1 A2 A1 | R A1 G1 E1
 track drums kit=909 vel=0.8
 (BD=x... SD=....x... HH=..x.)x8
 
-track bass patch=sunbass duck=0.5
+track bass patch=sunbass gain=3 duck=0.5
 riff riff riff+3 riff-2
 
-track pad patch=aurora gain=0.5 reverb_send=0.4
+track pad patch=aurora gain=0.25 reverb_send=0.4
 [A3 C4 E4]:8 [C4 E4 G4]:4 [G3 B3 D4]:4
 
 automate bass.cutoff
@@ -66,11 +66,16 @@ app; some need a recording that isn't here, and Patina says which.
 
 ## 📚 The manual
 
+These pages are ahead of the download. Patina 0.1.1 doesn't have the library of patches yet,
+or a song as one picture, or singing into it. What it can do is in
+[its own manual](https://github.com/SauersML/patina/blob/v0.1.1/README.md#-the-manual).
+
 | page | |
 |---|---|
 | [Song files](docs/songs.md) | notes, phrases, drum grids, bars, automation, lanes that follow a formula, tunings |
 | [The mixer](docs/mixer.md) | a worn tape, EQ, drive, `ott=`, ducking, stereo, compressor, buses, one track driving another, the master |
 | [The synth voice](docs/synth.md) | patches, macros, oscillators, accents, an LFO in beats, kick-bass, supersaw |
+| [The patches](docs/patches.md) | the library: what each one is for, its keys, a phrase and its picture |
 | [Instruments](docs/instruments.md) | piano, guitar, bowed strings, bells, metal plate, additive voice, a growling throat: all modelled, no samples |
 | [Make your own synth](docs/own-synth.md) | an instrument in a few lines of the song: oscillators, FM, noise, strings, filters, your own formulas |
 | [Effects](docs/effects.md) | beat repeat and tape stop, grains, spectral freeze and morph, 3D for headphones, rooms and bodies |

@@ -192,6 +192,8 @@ pub struct ParamValues {
     pub dr_kit: f32,
     pub br_room: f32,
     pub br_dust: f32,
+    /// Which 909: 0 today's, 1 with the first one's kick, 2 the first one.
+    pub dr_909: f32,
     /// The player's keys: 0 play the panel's sound, 1 the drums.
     pub dr_keys: f32,
     // The voice box's panel (bus-level, like the effects)
@@ -304,6 +306,7 @@ impl ParamValues {
             Param::DrumKit => &mut self.dr_kit,
             Param::BreakRoom => &mut self.br_room,
             Param::BreakDust => &mut self.br_dust,
+            Param::Drum909 => &mut self.dr_909,
             _ => return None,
         })
     }
@@ -439,6 +442,7 @@ impl Default for ParamValues {
             dr_kit: 0.0,
             br_room: crate::drums::BR_ROOM,
             br_dust: crate::drums::BR_DUST,
+            dr_909: 0.0,
             dr_keys: 0.0,
             vox_level: 0.8,
             vox_dry: 0.0,
@@ -1277,7 +1281,8 @@ fn onto_desk(
 /// A source's sample as the desk takes it, in volts. One that isn't a number,
 /// or lies 100 dB over anything a source plays, is silence: the filters behind
 /// it would keep it to the end of the song, and over the bleed it would break
-/// one voice card after the other.
+/// one voice card after the other. (An instrument looks at its own, where it
+/// is made: `physical::guard`.)
 #[inline(always)]
 fn sound((l, r): (f32, f32)) -> (f32, f32) {
     match l.abs() + r.abs() < 1e6 {
@@ -1357,6 +1362,7 @@ fn is_piano(instruments: &[Option<Box<crate::physical::Instrument>>], channel: u
 /// cards hold their own notes, a piano has its dampers, a drum just rings.
 fn waits_for_pedal(instruments: &[Option<Box<crate::physical::Instrument>>], channel: u16) -> bool {
     slot_for_channel(channel).is_some()
+        || crate::stand::place(channel).is_some()
         || (crate::physical::instrument_for_channel(channel).is_some() && !is_piano(instruments, channel))
 }
 
@@ -1368,6 +1374,7 @@ fn card_channel(ch: u16) -> bool {
         && kit_for_channel(ch).is_none()
         && slot_for_channel(ch).is_none()
         && crate::physical::instrument_for_channel(ch).is_none()
+        && crate::stand::place(ch).is_none()
         && bus_for_channel(ch).is_none()
         && ch != MIX_CHANNEL
 }
@@ -1982,6 +1989,8 @@ pub struct VoiceManager {
     /// Physical-model instruments (`string` and `modal=` tracks), slot i
     /// on channel physical::INSTRUMENT_CHANNEL_BASE + i.
     instruments: Vec<Option<Box<crate::physical::Instrument>>>,
+    /// The synth block the keyboard plays in place of the panel's sound.
+    stand: crate::stand::Stand,
     /// Channels whose raw output (before their strip) another track
     /// listens to this sample: an instrument's `excite=` source.
     taps: Vec<Tap>,
@@ -2173,6 +2182,7 @@ impl VoiceManager {
             vox: VoxBox::new(sample_rate),
             sampler: SamplerBank::new(sample_rate),
             instruments: Vec::new(),
+            stand: crate::stand::Stand::new(sample_rate),
             taps: Vec::new(),
             pending_tune: Vec::new(),
             held_tune: Vec::new(),
@@ -2432,6 +2442,52 @@ impl VoiceManager {
     /// panel's, or one of `keys_offers`.
     pub fn play_keys_on(&mut self, channel: u16) {
         self.hands.play_on(channel);
+    }
+
+    /// Where the keyboard plays the panel's sound, it plays `block` from its next
+    /// key on. The keys that are down keep the sound they have. What had to make
+    /// room for it comes back: free it once the engine is unlocked.
+    #[must_use]
+    pub fn play_block(&mut self, block: Box<crate::stand::Block>) -> Option<Box<crate::stand::Block>> {
+        let old = self.stand.put(block);
+        self.stand.set_clock(self.song_beat, self.beat_step);
+        self.hands.panel = self.stand.channel();
+        old
+    }
+
+    /// And the panel's own sound again. A block's notes ring on.
+    pub fn play_panel(&mut self) {
+        self.stand.leave();
+        self.hands.panel = 0;
+    }
+
+    /// The block that sounds in place of the panel.
+    pub fn block(&self) -> Option<&crate::stand::Block> {
+        self.stand.block()
+    }
+
+    /// A hand turns knob `i` of that block.
+    pub fn turn_block(&mut self, i: usize, value: f32) {
+        if let Some(b) = self.stand.block_mut() {
+            b.turn(i, value);
+        }
+    }
+
+    /// A block that is done with and has died away, for the caller to free, once
+    /// the engine is unlocked. None when there is none.
+    pub fn spare_block(&mut self) -> Option<Box<crate::stand::Block>> {
+        self.stand.spare()
+    }
+
+    /// Follow on `other`, whose place this engine takes: the blocks go on as they
+    /// sound, with the keys that hold them. It asks for no memory.
+    pub(crate) fn take_over_blocks(&mut self, other: &mut VoiceManager) {
+        if other.stand.is_empty() {
+            return;
+        }
+        self.stand.take_over(&mut other.stand);
+        self.stand.set_clock(self.song_beat, self.beat_step);
+        self.hands.take_over(&other.hands, self.samples_rendered, other.samples_rendered);
     }
 
     /// The channel whose sound the next key plays.
@@ -3127,6 +3183,13 @@ impl VoiceManager {
         })
     }
 
+    /// `SamplerBank::stop_hit` on the tape slot of this channel.
+    pub(crate) fn stop_hit(&mut self, channel: u16, note: u8, ago: f64) {
+        if let Some(slot) = slot_for_channel(channel) {
+            self.sampler.stop_hit(slot, note, ago);
+        }
+    }
+
     /// Key a strip's duck off another channel's note-ons (`duck_from=`),
     /// next to the keys it has, instead of every kit's kick.
     pub fn add_duck_key(&mut self, channel: u16, key: DuckKey) {
@@ -3210,6 +3273,7 @@ impl VoiceManager {
             for inst in self.instruments.iter_mut().flatten() {
                 inst.set_clock(self.song_beat, step);
             }
+            self.stand.set_clock(self.song_beat, step);
             let spb = 1.0 / self.beat_step;
             for m in self.channel_mix.values_mut() {
                 if let Some(g) = m.glitch.as_mut() {
@@ -3404,7 +3468,7 @@ impl VoiceManager {
 
     /// Has a note begun on this engine, on any channel?
     pub(crate) fn has_sounded(&self) -> bool {
-        !self.sounded.is_empty()
+        !self.sounded.is_empty() || self.stand.sounded
     }
 
     /// A guitar or a violin plays on `channel` (`ChannelMix::strokes`).
@@ -3435,6 +3499,10 @@ impl VoiceManager {
     pub fn note_on_channel(&mut self, note: u8, velocity: f32, channel: u16) {
         if self.nobody_listens && channel == DRUM_CHANNEL {
             return;
+        }
+        // (a block has no strip, and no song feeds or ducks it)
+        if let Some(place) = crate::stand::place(channel) {
+            return self.stand.note_on(place, note, 0.0, velocity, self.song_beat, self.beat_step);
         }
         self.open_feeds(channel);
         // A tuned note's cents (0 in 12-TET)
@@ -3854,6 +3922,9 @@ impl VoiceManager {
             }
             return;
         }
+        if let Some(place) = crate::stand::place(channel) {
+            return self.stand.note_off(place, note);
+        }
         // The voice hears the key lift (last one up speaks the coda);
         // the carrier voices release normally below
         if channel == VOX_CHANNEL {
@@ -3905,6 +3976,7 @@ impl VoiceManager {
         for instrument in self.instruments.iter_mut().flatten() {
             instrument.stop();
         }
+        self.stand.stop();
         // (nothing of a loop that sings by itself may stay)
         self.feeds_shut = true;
         self.channel_mix.values_mut().filter_map(|m| m.xmod.as_mut()).for_each(|x| x.stop());
@@ -4621,6 +4693,16 @@ impl VoiceManager {
         self.vox.speak(phones, boundary, note, velocity);
     }
 
+    /// `words=wait` on a vox track.
+    pub fn set_words_wait(&mut self, wait: bool) {
+        self.vox.set_words_wait(wait);
+    }
+
+    /// The syllable after it starts `seconds` from now.
+    pub fn vox_next_in(&mut self, seconds: f32) {
+        self.vox.next_syllable_in(seconds);
+    }
+
     /// Load a recorded modulator (any voice) for the vocoder.
     pub fn set_vox_wav(&mut self, samples: &[f32], source_rate: u32) {
         self.vox.set_wav(samples, source_rate);
@@ -4959,6 +5041,10 @@ impl VoiceManager {
                 }
             }
         }
+        if self.wheel_wait == 0 && !self.stand.is_empty() {
+            let modulation = if wheel_is_taken(&self.macros, 0) { 0.0 } else { self.mod_wheel };
+            self.stand.set_wheels(self.bend_ratio as f64, modulation);
+        }
         // Each channel computes its modulation once, shared by all its
         // voices. Keep advancing generators even while their cards sleep.
         for (&id, channel) in self.channel_lfos.iter_mut() {
@@ -5006,12 +5092,16 @@ impl VoiceManager {
         // Each card's neighbor bleed (capacitive: the neighbor's
         // differentiated pre-filter node from last sample)
         let mut deltas = [0.0f32; 16];
+        let mut all = 0.0f32;
         let n = self.voices.len().min(16);
         for (i, voice) in self.voices.iter().enumerate().take(16) {
             deltas[i] = voice.prefilter_delta();
+            all += deltas[i];
         }
-        // (one look at all of them together: as a rule they are all numbers)
-        if !deltas.iter().fold(true, |all, d| all & (d.abs() < 1e6)) {
+        // (one look at their sum: as a rule they are all numbers, and one that
+        // isn't stays in it)
+        let numbers = all.abs() < 1e6;
+        if !numbers {
             deltas = deltas.map(|d| sound((d, 0.0)).0);
         }
 
@@ -5132,8 +5222,12 @@ impl VoiceManager {
         // did: the strips (their compressors, the sends) and the bus see
         // exactly the same sequence of additions.
         for i in 0..count {
-            let Some((l, r)) = self.card_out[i].map(sound) else {
-                continue;
+            // (`sound` in one look: both sides are one signal, panned, and
+            // can't cancel. A broken card is left out, as one that sleeps is:
+            // writing silence in its place costs up to 0.9 % of a song)
+            let (l, r) = match self.card_out[i] {
+                Some((l, r)) if (l + r).abs() < 1e6 => (l, r),
+                _ => continue,
             };
             let ch = self.voices[i].channel();
             // (the vox carrier is never heard: the vox channel taps its
@@ -5357,6 +5451,16 @@ impl VoiceManager {
             self.instrument_out(ch, il, ir, &mut sends, &mut left, &mut right);
         }
 
+        // A block under the keyboard has the panel's place: no strip, and the
+        // same effects behind it
+        if self.stand.sounds() {
+            let (l, r) = sound(self.stand.render());
+            if self.solo.as_ref().map_or(true, |s| s.contains(&0)) {
+                left += l;
+                right += r;
+            }
+        }
+
         // The group buses: each member's strip output summed, through the
         // bus's own strip, onto the mix (its sends join the members')
         if let Some(b) = self.buses.as_mut() {
@@ -5425,7 +5529,6 @@ impl VoiceManager {
         left: &mut f32,
         right: &mut f32,
     ) {
-        let (il, ir) = sound((il, ir));
         if !self.taps.is_empty() {
             tap_add(&mut self.taps, ch, il, ir);
         }
@@ -5826,6 +5929,18 @@ impl VoiceManager {
         }
     }
 
+    /// Turn these 909 knobs on these kits to where they stand on the panel.
+    pub(crate) fn follow_panel(&mut self, kits: &[u16], knobs: &[Param]) {
+        for &param in knobs {
+            let Some(v) = param.read(&self.params) else { continue };
+            for &channel in kits {
+                if !self.macros_take(channel, param, v) {
+                    self.set_kit_knob(channel, param, v);
+                }
+            }
+        }
+    }
+
     /// The panel's values for somebody to look at: `params`, but a chorus whose
     /// rate or depth nobody has turned shows its mode's own. They don't go back
     /// into the engine: a rate that is set draws the lines' speeds anew.
@@ -5903,15 +6018,6 @@ impl VoiceManager {
         let _ = self.kit_board(channel);
     }
 
-    /// The kit channels whose 909 is Patina's first one; every other
-    /// board's is not.
-    pub fn set_first_kits(&mut self, channels: &[u16]) {
-        self.drums.set_first(channels.contains(&DRUM_CHANNEL));
-        for (channel, board) in &mut self.kits {
-            board.set_first(channels.contains(channel));
-        }
-    }
-
     /// How many 909 boards the engine runs (board 0 always).
     pub fn kit_boards(&self) -> usize {
         1 + self.kits.len()
@@ -5972,6 +6078,7 @@ pub(crate) fn turn_knob(board: &mut DrumMachine, param: Param, v: f32) {
         Param::DrumKit => board.set_kit(v),
         Param::BreakRoom => board.set_br_room(v),
         Param::BreakDust => board.set_br_dust(v),
+        Param::Drum909 => board.set_909(v),
         _ => {}
     }
 }

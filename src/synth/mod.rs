@@ -20,17 +20,21 @@
 //   code.rs   from expressions to a flat list of steps
 //   play.rs   the steps run a block at a time, voices, `harmonics`
 //   metal.rs  `metal`, a cymbal that falls into step with the key
+//   drops.rs  `drops`, what stands above a drum's low tone, or rain
 //   math.rs   the arithmetic, branch-free
 //
 // The whole thing is compiled when the song loads. A song without a `synth`
 // line never comes here.
 
 mod code;
+mod drops;
 mod math;
 mod metal;
 mod play;
+mod write;
 
 pub use play::SynthInstrument;
+pub(crate) use write::turned;
 
 use crate::song::Param;
 use std::ops::Range;
@@ -57,7 +61,7 @@ const MOST_DELAY: f32 = 64.0;
 /// mixer strip's knobs come on top).
 const TRACK_WORDS: &[&str] = &[
     "vel", "len", "swing", "duck_from", "duck_at", "spec_from", "body", "gran_pitches", "shape", "shape_beats",
-    "tuning", "kit", "patch", "synth", "excite", "phase", "bpm", "glide_from",
+    "tuning", "kit", "patch", "synth", "excite", "phase", "bpm", "glide_from", "words",
 ];
 
 /// A number of the block's a track can set (`push=7`) and a lane can move
@@ -68,6 +72,20 @@ pub struct Knob {
     pub value: f32,
     pub lo: f32,
     pub hi: f32,
+    /// 1: seconds, -1: Hz, 0: a plain number.
+    pub power: i8,
+}
+
+impl Knob {
+    /// How far a hand turns it: its range, or where the block names none, from
+    /// nothing to twice what it says.
+    pub fn way(&self) -> (f32, f32) {
+        match self.hi - self.lo < 1e6 {
+            true => (self.lo, self.hi),
+            false if self.value == 0.0 => (-1.0, 1.0),
+            false => (self.value.min(0.0) * 2.0, self.value.max(0.0) * 2.0),
+        }
+    }
 }
 
 /// A compiled block.
@@ -179,6 +197,10 @@ impl Blocks {
         self.lines.iter().any(|r| r.contains(&i))
     }
 
+    pub fn first(&self) -> Option<&Arc<Synth>> {
+        self.synths.first()
+    }
+
     pub fn get(&self, name: &str) -> Option<&Arc<Synth>> {
         self.synths.iter().find(|s| s.name == name)
     }
@@ -200,7 +222,7 @@ impl Blocks {
             });
         };
         let file = Blocks::read(&text, &[]).map_err(|m| format!("{name}.patch, {m}"))?;
-        match file.synths.first() {
+        match file.first() {
             Some(s) => Ok(s.clone()),
             None => Err(format!("{name}.patch is a patch of the panel's synth, not a synth block: patch={name}")),
         }
@@ -404,7 +426,7 @@ fn knob(name: &str, text: &str) -> Result<Option<(Knob, i8)>, String> {
             return Err(format!("{name} = {text}: it starts outside its own range"));
         }
     }
-    Ok(Some((Knob { name: name.to_string(), value: value as f32, lo, hi }, power)))
+    Ok(Some((Knob { name: name.to_string(), value: value as f32, lo, hi, power }, power)))
 }
 
 #[cfg(test)]

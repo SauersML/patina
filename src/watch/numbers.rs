@@ -78,9 +78,10 @@ pub(super) fn settle(old: &Song, new: &mut Song) -> Option<Numbers> {
     }
     let mut of = HashMap::new();
     for (name, channel) in &new.tracks {
-        let was = old.tracks.iter().find(|t| t.0 == *name).map(|t| t.1);
-        if let Some(was) = was.filter(|&was| kind(was) == kind(*channel) && !of.values().any(|c| *c == was)) {
-            of.entry(*channel).or_insert(was);
+        // (two tracks may have the same name)
+        let free = |was: u16| kind(was) == kind(*channel) && !of.values().any(|c| *c == was);
+        if let Some(was) = old.tracks.iter().find(|t| t.0 == *name && free(t.1)) {
+            of.entry(*channel).or_insert(was.1);
         }
     }
     let (before, after) = (About::of(old), About::of(new));
@@ -267,7 +268,7 @@ impl<'a> About<'a> {
         for r in mix.routes.iter().filter(|r| own(r.src) || own(r.dst)) {
             all.push(format!("{:?} {:?} {:?}", r.dest, number(r.src), number(r.dst)));
         }
-        let lists = [&mix.duck_lists, &mix.first_kits, &mix.glide_from_any];
+        let lists = [&mix.duck_lists, &mix.glide_from_any];
         all.push(format!("{:?}", lists.map(|list| list.contains(&channel))));
         all.extend(self.needs.iter().filter(|n| own(n.1)).map(|n| format!("{:?}", n.0)));
         if channel == MIX_CHANNEL {
@@ -345,7 +346,6 @@ fn renumber(old: &Song, new: &mut Song, numbers: &Numbers) {
     mix.worn.extend(was.worn.iter().filter(|w| gone(w.0)));
     for (list, was) in [
         (&mut mix.duck_lists, &was.duck_lists),
-        (&mut mix.first_kits, &was.first_kits),
         (&mut mix.glide_from_any, &was.glide_from_any),
     ] {
         list.iter_mut().for_each(to);

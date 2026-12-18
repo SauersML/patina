@@ -1,8 +1,8 @@
-# Hard 909 Kit
-# for: a long, driven kick and everything pushed into the red
-# tags: drums kit machine electronic loud
-# keys: C1 kick, C#1 rim, D1 snare, D#1 clap, F#1 closed hat, A#1 open hat,
-#   G1 B1 D2 toms, C#2 crash, D#2 ride, F2 bell, A#0 a hand on the crash
+# Hard 909 Kit: an electronic drum machine with a long, driven kick, all of it
+# pushed into the red.
+# for: techno that is meant to be loud
+# tags: drum kit machine electronic loud
+# keys: C1 kick, C#1 rim, D1 snare, D#1 clap, F#1 closed hat, A#1 open hat, G1 B1 D2 toms, C#2 crash, D#2 ride, F2 bell, A#0 a hand on the crash
 # Soft keys are ghost notes, hard ones bite.
 dr_keys 1
 dr_kit 0

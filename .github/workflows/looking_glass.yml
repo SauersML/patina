@@ -6,9 +6,8 @@ name: looking glass
 # GPU). Download the `pictures` artifact: before/ and after/.
 on:
   workflow_dispatch:
-  push:
-    branches: [main] # keeps the one build cache every pull request starts from
-    paths: &looks
+  pull_request:
+    paths:
       - "src/ui.rs"
       - "src/panel.rs"
       - "src/pages.rs"
@@ -20,8 +19,6 @@ on:
       - "src/host_params.rs"
       - "examples/looking_glass.rs"
       - ".github/workflows/looking_glass.yml"
-  pull_request:
-    paths: *looks
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

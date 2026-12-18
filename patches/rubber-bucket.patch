@@ -1,0 +1,49 @@
+# Rubber Bucket: the falling electronic tom from every 1984 fill.
+#
+# for: fills down the keyboard
+# tags: drum tom pitch decay
+# keys: C2..C4
+# wheel: a slow sway
+# play: 112 | G3:0.25 G3:0.25 E3:0.25 E3:0.25 C3:0.5 C3:0.5 | A2:0.25 A2:0.25 G2:0.5 E2:0.5 C2:1.5
+
+# Oscillators
+circuit 2
+waveform 3
+noise_osc 0.25
+noise_mode 1
+noise_cutoff 1100
+noise_res 0.2
+key_sync 1
+spread 0.7
+spread_mode 1
+
+# Drive and pitch envelope
+shaper 9
+pitch_env 10
+pitch_env_time 0.18
+pitch_env_curve 0.5
+
+# Filter
+cutoff 1000
+resonance 0.1
+key_track 0.6
+hpf 40
+filter_env 2.4
+filter_attack 0.001
+filter_decay 0.1
+filter_sustain 0.1
+filter_release 0.2
+vel_filter 1.8
+
+# Amplifier
+attack 0.0005
+decay 0.95
+sustain 0
+release 0.6
+vel_amp 0.7
+volume 0.631
+octave 2
+
+# Effects
+reverb_wet 0.14
+reverb_decay 0.4

@@ -1,0 +1,51 @@
+# Tar Pit: a reese. Two saws lean against each other and the low end never
+# sits still.
+#
+# for: drum and bass, dark halftime, one long note per chord
+# tags: bass reese detuned dark mono
+# keys: C1..G2
+# wheel: vibrato
+# play: 86 | D1:3.5 D1:0.5 | F1:2 E1:2 | Bb1:3 A1:1 | D1:4
+
+# Oscillators
+circuit 0
+waveform 2
+osc1_level 0.55
+osc2_wave 2
+osc2_level 1
+osc3_wave 2
+osc3_level 1
+detune 19
+sub 0.35
+mono 1
+glide 0.06
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 620
+resonance 0.45
+key_track 0.45
+drive 1.7
+saturation 0.7
+hpf 20
+filter_env 0.7
+filter_attack 0.25
+filter_decay 1.5
+filter_sustain 0.5
+filter_release 0.3
+vel_filter 1.6
+
+# Amplifier
+attack 0.020
+decay 0.5
+sustain 1
+release 0.12
+vel_amp 0.4
+volume 0.668
+octave 2
+
+# Effects
+reverb_wet 0
+tape_drive 0.2

@@ -1,0 +1,26 @@
+name: nightly
+
+# Everything on every system for main, once a night: tests on Linux, macOS and Windows, the plugins and the app. A push
+# alone tests on Linux only. A day without a new commit asks for nothing.
+on:
+  schedule:
+    - cron: "13 7 * * *"
+
+permissions:
+  actions: write
+
+jobs:
+  ask:
+    name: Ask for a build of everything
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?event=workflow_dispatch&head_sha=$GITHUB_SHA"
+          had=$(gh api "$runs" --jq '[.workflow_runs[] | select(.conclusion != "cancelled")] | length')
+          if [ "$had" = 0 ]; then
+            gh workflow run build.yml --ref main -R "$GITHUB_REPOSITORY"
+          else
+            echo "$GITHUB_SHA has had its build, or is having it"
+          fi

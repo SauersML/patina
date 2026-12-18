@@ -17,6 +17,7 @@
 // Everything is made in `new`; from then on nothing is allocated.
 
 use super::code::{Arg, Code, Line, Op, Pass, Run, Wave};
+use super::drops::{Pool, Rain};
 use super::math::{self, pick, sine};
 use super::metal::Metal;
 use super::Synth;
@@ -213,6 +214,7 @@ struct Now<'a> {
     dt: f64,
     beat: f64,
     since: f64,
+    idle: f64,
     /// Beats a (fast) sample.
     step: f64,
     length: f64,
@@ -234,6 +236,7 @@ impl Now<'_> {
             Op::Time => self.t + i * self.dt,
             Op::Beat => self.beat + i * self.step,
             Op::Since => self.since + i * self.step,
+            Op::Idle => self.idle + i * self.dt,
             Op::Progress => ((self.t + i * self.dt) / self.length).min(1.0),
             Op::Gate => self.gate as f64,
             Op::Pitch => way(self.hz[0], self.hz[1]),
@@ -245,7 +248,7 @@ impl Now<'_> {
 
 fn is_moving_word(op: Op) -> bool {
     use Op::*;
-    matches!(op, Time | Beat | Since | Progress | Gate | Pitch | Knob(_))
+    matches!(op, Time | Beat | Since | Idle | Progress | Gate | Pitch | Knob(_))
 }
 
 /// Where arguments are read from.
@@ -293,6 +296,8 @@ struct Desk {
     a: Vec<f32>,
     b: Vec<f32>,
     seen: Vec<f32>,
+    /// How many strokes rain at the moment (`drops`).
+    crowd: f32,
 }
 
 struct Voice {
@@ -322,6 +327,7 @@ struct Voice {
     risers: Vec<[Half; 2]>,
     loud: Vec<Loudness>,
     metals: Vec<Metal>,
+    pools: Vec<Pool>,
     down: [Half; 2],
     /// The output's own high-pass (5 Hz): last in, last out.
     dc: [[f32; 2]; 2],
@@ -373,6 +379,7 @@ impl Voice {
                 })
                 .collect(),
             metals: (0..code.metals).map(|_| Metal::new(r.song)).collect(),
+            pools: (0..code.pools).map(|_| Pool::new()).collect(),
             down: Default::default(),
             dc: [[0.0; 2]; 2],
             gate: 0.0,
@@ -416,7 +423,8 @@ impl Voice {
     }
 
     /// The next block, into `out`.
-    fn block(&mut self, code: &Code, desk: &mut Desk, r: &Rates, goals: &[f32], step: f64) {
+    #[allow(clippy::too_many_arguments)]
+    fn block(&mut self, code: &Code, desk: &mut Desk, r: &Rates, goals: &[f32], wheel: f64, step: f64, idle: f64) {
         let n = BLOCK * r.times;
         // where the pitch and the knobs are at the block's end
         let (first, start) = (self.t == 0.0, self.hz);
@@ -427,7 +435,7 @@ impl Voice {
         if self.bend.oct != 0.0 {
             self.bend.x += self.bend.inc * BLOCK as f64;
         }
-        self.hz = self.base * octaves(self.slide + self.bend.offset());
+        self.hz = self.base * octaves(self.slide + self.bend.offset()) * wheel;
         let follow = math::fall(BLOCK as f64 / (KNOB_S * r.song)) as f32;
         let [now, next] = &mut self.knobs;
         for ((now, next), &goal) in now.iter_mut().zip(next.iter_mut()).zip(goals) {
@@ -444,6 +452,7 @@ impl Voice {
             dt: 1.0 / r.fast,
             beat: self.beat + self.since,
             since: self.since,
+            idle,
             step: step / r.times as f64,
             length: self.length,
             gate: if self.held { 1.0 } else { 0.0 },
@@ -458,6 +467,7 @@ impl Voice {
             risers: &mut self.risers,
             loud: &mut self.loud,
             metals: &mut self.metals,
+            pools: &mut self.pools,
         };
         let mut ringing = false;
         for line in &code.main {
@@ -512,6 +522,7 @@ struct Memory<'a> {
     risers: &'a mut [[Half; 2]],
     loud: &'a mut [Loudness],
     metals: &'a mut [Metal],
+    pools: &'a mut [Pool],
 }
 
 fn tank_length(seconds: f32, r: &Rates) -> usize {
@@ -537,7 +548,7 @@ fn run(line: &Line, code: &Code, desk: &mut Desk, note: &[[f32; 2]], now: &Now, 
         desk.end[line.out[0] as usize] = v;
         return;
     }
-    if let Op::Harmonics(_) | Op::Hiss | Op::Metal = line.op {
+    if let Op::Harmonics(_) | Op::Hiss | Op::Metal | Op::Drops = line.op {
         let mut slow = [[0.0; BLOCK]; 2];
         if line.op == Op::Hiss {
             let shelf = Shelf { note, end: &desk.end, blocks: &desk.blocks, n: now.n };
@@ -550,6 +561,14 @@ fn run(line: &Line, code: &Code, desk: &mut Desk, note: &[[f32; 2]], now: &Now, 
             let [hz, lock, hit, _] = line.args.map(|a| shelf.get(a, 0).last());
             let first = now.first.then(|| now.luck.to_bits() ^ line.cell as u32);
             m.metals[line.cell].block(first, hz, lock, hit, &mut slow);
+        } else if line.op == Op::Drops {
+            let shelf = Shelf { note, end: &desk.end, blocks: &desk.blocks, n: now.n };
+            let [hz, burst, rain, top] = line.args.map(|a| shelf.get(a, 0).last());
+            let (k, pool) = (Rain { hz, burst, rain, top, crowd: desk.crowd }, &mut m.pools[line.cell]);
+            if now.first {
+                pool.strike(now.luck, line.extra, k, r.song as f32);
+            }
+            pool.fill(now.t as f32, k, r.song as f32, &mut slow);
         } else {
             harmonics(line, code, desk, note, now, r, m, &mut slow);
         }
@@ -600,6 +619,7 @@ fn run(line: &Line, code: &Code, desk: &mut Desk, note: &[[f32; 2]], now: &Now, 
                 envelope(&mut m.cells[cell..cell + 2], times, now, out);
             }
             Op::Strokes => strokes(&mut m.cells[cell..cell + 2], x, y, now, out),
+            Op::Creak => creak(&mut m.cells[cell..cell + 7], x, y.last(), z.last(), now, out),
             Op::Swap => map(out, shelf.get(line.args[0], 1 - ear), |x| x),
             op => pure(op, out, x, y, z),
         }
@@ -803,6 +823,79 @@ fn strokes(s: &mut [f64], rate: In, hz: In, now: &Now, out: &mut [f32]) {
         }
     }
     (s[0], s[1]) = (swings, way);
+}
+
+/// The longest two plates stick before they slip, s, and how long a slip
+/// takes, in seconds and at most in periods.
+const STICK_S: f32 = 1.0;
+const SLIP_S: f64 = 0.0004;
+const SLIP_PERIODS: f64 = 0.2;
+
+/// Two heavy plates that rub. Load comes in evenly, one a period of `hz`,
+/// and each slip lets go of all that has come. How much that takes differs
+/// from slip to slip: at `lean` 0 as the sizes of earthquakes do, nearly all
+/// too small to notice and a few that carry everything; the harder one leans
+/// the more alike they are, and at 1 they are equal, one a period: a note.
+/// So there are as many slips a second at both ends, nothing speeds up, and
+/// what was stored lets go at once when one leans.
+fn creak(s: &mut [f64], hz: In, lean: f32, which: f32, now: &Now, out: &mut [f32]) {
+    let mut state = s[4] as u32;
+    let uneven = 2.0 * power((1.0 - lean).clamp(0.0, 1.0), 2.2) + 0.002;
+    // a slip is as large as `draw` (0 to 1) to the power of -uneven, over
+    // the mean of that, for draws from `least` up
+    let least = 1.0 / (STICK_S * hz.last().abs()).max(4.0);
+    let mean = match (1.0 - uneven).abs() {
+        x if x > 1e-3 => (1.0 - power(least, 1.0 - uneven)) / ((1.0 - uneven) * (1.0 - least)),
+        _ => -std::f32::consts::LN_2 * math::log2(least) / (1.0 - least),
+    };
+    let size = |draw: f64| (power(least + (1.0 - least) * draw as f32, -uneven) / mean) as f64;
+    // iron gives: sixty times the load is eight times the force
+    let force = |load: f64| {
+        let give = (1.0 + load / 3.0).sqrt();
+        2.0 * load / (give * give.sqrt())
+    };
+    if now.first {
+        state = rng::seed(which.to_bits() ^ now.luck.to_bits().rotate_left(11));
+        // (a note begins with a slip, the heavier the less one leans)
+        let stored = 1.0 + 5.0 * uneven as f64;
+        s.copy_from_slice(&[stored, rng::unipolar(&mut state) as f64, 0.0, 1.0, 0.0, 0.0, force(stored)]);
+    }
+    let [mut load, mut draw, mut slip, mut gone, _, mut ahead, mut rest] = *<&[f64; 7]>::try_from(&*s).unwrap();
+    // nearly even, a slip makes up for the ones before, so the count is exact
+    let owes = |ahead: f64| if uneven < 0.5 { (0.5 * ahead).clamp(-0.4, 0.4) } else { 0.0 };
+    let mut goal = if now.first { 0.0 } else { size(draw) - owes(ahead) };
+    // what is left of a slip: it starts and ends gently, so that nothing folds
+    let left = |gone: f64| (1.0 - gone) * (1.0 - gone) * (1.0 + 2.0 * gone);
+    // under 20 Hz it is only air
+    let air = std::f64::consts::TAU * 20.0 * now.dt;
+    for (i, o) in out.iter_mut().enumerate() {
+        let step = hz.at(i).abs() as f64 * now.dt;
+        let fall = (now.dt / SLIP_S).max(step / SLIP_PERIODS);
+        load += step;
+        gone = (gone + fall).min(1.0);
+        if load >= goal {
+            // (it began between this sample and the one before)
+            let since = (load - goal).min(step);
+            load -= since;
+            slip = slip * left(gone) + force(load);
+            gone = if step > 0.0 { (fall * since / step).min(1.0) } else { 0.0 };
+            ahead = if uneven < 0.5 && load < 3.0 { ahead + load - 1.0 } else { 0.0 };
+            load = since;
+            // (never far from the last one: slips of a kind come together)
+            draw = (draw + 0.9 * (rng::unipolar(&mut state) as f64 - 0.5)).abs();
+            draw = draw.min(2.0 - draw);
+            goal = size(draw) - owes(ahead);
+        }
+        let x = force(load) + slip * left(gone);
+        rest += (x - rest) * air;
+        *o = (x - rest) as f32;
+    }
+    s.copy_from_slice(&[load, draw, slip, gone, state as f64, ahead, rest]);
+}
+
+/// x to the power of y, for x over 0.
+fn power(x: f32, y: f32) -> f32 {
+    if x > 0.0 { math::exp2(math::log2(x) * y) } else { 0.0 }
 }
 
 fn delay(cell: &mut f64, tank: &mut [f32], x: In, time: In, back: f32, now: &Now, out: &mut [f32]) {
@@ -1082,9 +1175,15 @@ pub struct SynthInstrument {
     /// The next note's length, s, when the song knows it.
     length: Option<f64>,
     last_hz: Option<f64>,
+    /// Samples since the last key.
+    idle: u64,
+    /// The player's pitch wheel, a ratio on every note.
+    wheel: f64,
     /// With one voice: the keys held down, the newest last.
     keys: Vec<(u8, f64)>,
     count: u64,
+    /// Samples since the strokes that rain were last counted.
+    turn: usize,
 }
 
 impl SynthInstrument {
@@ -1122,6 +1221,7 @@ impl SynthInstrument {
             a: vec![0.0; FAST],
             b: vec![0.0; FAST],
             seen: vec![0.0; most_read],
+            crowd: 1.0,
         };
         let mut instrument = SynthInstrument {
             // two more than play, for the ones on their way out
@@ -1136,8 +1236,11 @@ impl SynthInstrument {
             step: 2.0 / song,
             length: None,
             last_hz: None,
+            idle: 0,
+            wheel: 1.0,
             keys: Vec::with_capacity(128),
             count: 0,
+            turn: 0,
             synth,
         };
         instrument.set_gate(gate);
@@ -1155,6 +1258,11 @@ impl SynthInstrument {
         };
         *goal = v.clamp(k.lo, k.hi);
         true
+    }
+
+    /// Where the player's pitch wheel is, as a ratio: 1 at rest.
+    pub fn set_wheel(&mut self, ratio: f64) {
+        self.wheel = ratio;
     }
 
     pub fn set_gate(&mut self, gate: Gate) {
@@ -1186,6 +1294,7 @@ impl SynthInstrument {
         // (rounded, so that every machine means the same pitch)
         let hz = hz as f32 as f64;
         let length = self.length.take();
+        self.idle = 0;
         self.keys.retain(|k| k.0 != key);
         if self.keys.len() < 128 {
             self.keys.push((key, hz));
@@ -1201,9 +1310,10 @@ impl SynthInstrument {
             }
         }
         self.count += 1;
-        // the same key again takes over from itself; a full house loses its
-        // oldest, those already let go first
-        for v in self.voices.iter_mut().filter(|v| v.on && v.key == key) {
+        // the same key again takes over from itself (not from its rain); a full
+        // house loses its oldest, those already let go first
+        let rains = self.synth.code.pools > 0;
+        for v in self.voices.iter_mut().filter(|v| v.on && v.key == key && !rains) {
             v.leaving = true;
         }
         let playing = |v: &Voice| v.on && !v.leaving;
@@ -1277,11 +1387,20 @@ impl SynthInstrument {
     /// One stereo sample, volts.
     pub fn render(&mut self) -> (f32, f32) {
         let code = &self.synth.code;
+        let idle = self.idle as f64 / self.rates.song;
+        self.idle += 1;
+        if code.pools > 0 {
+            if self.turn == 0 {
+                let raining = |v: &Voice| v.pools.iter().map(|p| p.falling).sum::<f32>();
+                self.desk.crowd = self.voices.iter().filter(|v| v.on).map(raining).sum();
+            }
+            self.turn = (self.turn + 1) % BLOCK;
+        }
         let mut sum = self.tail;
         self.tail = self.tail.map(|x| flush(x * self.rates.tail));
         for v in self.voices.iter_mut().filter(|v| v.on) {
             if v.at == BLOCK {
-                v.block(code, &mut self.desk, &self.rates, &self.goals, self.step);
+                v.block(code, &mut self.desk, &self.rates, &self.goals, self.wheel, self.step, idle);
             }
             let x = v.out[v.at];
             v.at += 1;

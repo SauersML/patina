@@ -7,7 +7,7 @@ meter 4/4
 tail 1.5
 set reverb_wet=0.08 reverb_decay=0.7
 
-track beat kit=909 vel=0.9 gain=1.6
+track beat kit=909-first-kick vel=0.9 gain=1.6
 (BD=X.....x..x...... SD=....X.......X..3 HH=x.x.x.x.x.x.x.x.)
 (BD=X.....x..x...... SD=....X.......X.59 HH=x.x.x.x.x.x.....)
 >m3 BD@1

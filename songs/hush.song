@@ -1,0 +1,27 @@
+# Hush. The wind sings four chords and nobody hears them. Then its puffs fall
+# into step, and it sings the same four again.
+# One instrument, `hush`, and one gesture: the lane called dawn.
+
+bpm 72
+gate 1
+tail 3
+
+phrase vespers
+[F2 D3 Bb3 F4]:3 [D2 D3 Bb3 G4]:3 [E2 E3 C#4 A4]:3 [A2 F#3 D4 A4]:3
+
+phrase dawn                   # wind, one singer in it, and on the beat all of them
+0 R:6 0.35:5.5 1:0.5 R:12
+
+track wind synth=hush wake=0.02 gain=0.9 reverb_send=0.3
+(vespers)x2
+automate wind.together
+dawn
+automate wind.mouth
+0.75 R:18 1:6
+
+track low synth=hush wake=0.02 gain=1.1 reverb_send=0.15
+Bb1:3 G1:3 A1:3 D2:3 Bb1:3 G1:3 A1:3 D2:1.5 D2:1.5
+automate low.together
+dawn
+automate low.gain             # the last low note comes twice and swells
+1.1 R:21 1.8:1.5 2.2:1.5

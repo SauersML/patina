@@ -1,0 +1,50 @@
+# Big Band of One: poly brass. Lean on the keys and the bells go up.
+#
+# for: fanfares and wide chords, soft or proud
+# tags: brass poly analog warm velocity
+# keys: C3..C6
+# wheel: vibrato
+# play: 96 | [Bb3 D4 F4]:0.75@0.8 [C4 Eb4 G4]:0.25@0.7 [D4 F4 Bb4]:2@0.95 R:1 | [Eb4 G4 Bb4]:1@0.7 [D4 F4 Bb4]:1@0.75 [C4 Eb4 A4]:2@0.85 | [Bb3 D4 F4 Bb4]:3@1
+
+# Oscillators
+circuit 0
+waveform 2
+osc2_wave 2
+osc2_level 0.9
+osc3_wave 2
+osc3_pitch -12
+osc3_level 0.25
+detune 5
+spread 0.5
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 560
+resonance 0.25
+key_track 0.7
+drive 1.5
+saturation 0.5
+hpf 80
+filter_env 2.1
+filter_attack 0.07
+filter_decay 0.5
+filter_sustain 0.6
+filter_release 0.25
+vel_filter 2.6
+
+# Amplifier
+attack 0.03
+decay 0.4
+sustain 0.9
+release 0.2
+vel_amp 0.6
+volume 0.263
+octave 4
+
+# Effects
+chorus_mode 1
+chorus_depth 0.2
+reverb_wet 0.2
+reverb_decay 0.55

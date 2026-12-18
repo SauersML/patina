@@ -1,4 +1,7 @@
-# The Kaini/Bocuma voice — corrected to the community's actual
+# Bocuma: a saw that blooms on every key and fades, dark and soft, off a worn
+# tape.
+#
+# How it was made — the Kaini/Bocuma voice, corrected to the community's actual
 # SH-01A panel reading, which is humbler than every guess:
 #   SAW ONLY, full level. No pulse, no sub, no noise.
 # The identity is the ENVELOPE and FILTER, not the mix:
@@ -15,6 +18,8 @@
 # floor (low cutoff, light key tracking, tape_age 0.9); harmonics
 # smeared by chorus II, spring and a long room; ~6 cents of wow; and
 # a narrow image (width 0.45), since the smear is not wide.
+#
+# tags: keys saw tape
 waveform 2
 mix_saw 0
 mix_pulse 0

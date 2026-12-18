@@ -30,7 +30,9 @@
 // Sung-diction rules (after taygetea's DICTION.md, the headless
 // DiffSinger recipe — its mechanisms generalize to any sung synthesis):
 // a held diphthong keeps its nucleus and turns only at the tail (the
-// offglide is its own short segment fired at note-off); coda nasals get
+// offglide is its own short segment fired at note-off); glide and coda
+// begin before the note-off when the song's next syllable is due too soon,
+// and take their time from the end of the vowel; coda nasals get
 // duration floors (shorter murmurs read as a head cold); a `.`/`?`
 // phrase edge releases a final stop (voiced -> faint schwa "gold-uh",
 // unvoiced -> aspiration) so line-final consonants don't die; and a
@@ -490,10 +492,12 @@ pub struct VoxSource {
     /// A speak-ahead syllable has started but its note-on hasn't landed
     /// yet; the previous note's lift must not close it.
     armed: bool,
+    /// Samples until the next syllable starts, as far as anyone knows.
+    due: usize,
+    /// `words=wait`: a syllable waits for the end of a glide or a coda.
+    waits: bool,
     /// Final phoneme of the last syllable, for geminate re-articulation.
     last_ph: Option<Phoneme>,
-    /// Coda-final stop (phoneme, amp) awaiting a phrase-edge release.
-    coda_release: Option<(Phoneme, f32)>,
     // Prosody: where we are in the phrase and what the pitch is doing
     // about it. All of it scales with the `intonation` knob.
     intonation: f32,
@@ -547,8 +551,9 @@ impl VoxSource {
             held: Vec::with_capacity(128),
             shift: 0.0,
             armed: false,
+            due: usize::MAX,
+            waits: false,
             last_ph: None,
-            coda_release: None,
             intonation: 0.12,
             syl_index: 0,
             phrase_done: true,
@@ -641,6 +646,28 @@ impl VoxSource {
         self.armed = true;
     }
 
+    /// The next syllable starts `seconds` from now: the one being sung closes
+    /// in time to be over by then.
+    pub fn next_syllable_in(&mut self, seconds: f32) {
+        if !self.waits {
+            self.due = (seconds * self.sample_rate) as usize;
+        }
+    }
+
+    /// How long the glide of the syllable being sung takes, in samples.
+    fn offglide(&self) -> usize {
+        let ms = if self.coda.is_empty() { OFFGLIDE_MS } else { OFFGLIDE_CODA_MS };
+        (ms * 0.001 * self.sample_rate) as usize
+    }
+
+    /// The closing of a held vowel, and what the syllable still has to say
+    /// after it: the glide and the coda. In samples.
+    fn tail(&self) -> (usize, usize) {
+        let glide = self.cur.map_or(false, |s| s.dur == SUSTAIN && s.glide_to.is_some());
+        let coda: usize = self.coda.iter().map(|s| s.dur).sum();
+        ((0.02 * self.sample_rate) as usize, if glide { self.offglide() } else { 0 } + coda)
+    }
+
     /// Stop mid-syllable, with every key up. (The mouth closes in the few
     /// milliseconds any segment's end takes.)
     pub fn hush(&mut self) {
@@ -684,12 +711,14 @@ impl VoxSource {
             };
             let gain = 0.4 + 0.6 * vel;
             self.build_syllable(phones, gain);
-            // A new syllable interrupts whatever was still queued (fast
-            // passages drop their codas, like a hurried singer)
+            self.due = usize::MAX;
+            // A new syllable interrupts whatever still sounds or waits, or
+            // it would come late (fast passages drop their codas, like a
+            // hurried singer)
             self.queue.clear();
             if let Some(cur) = &mut self.cur {
-                if cur.dur == SUSTAIN {
-                    cur.dur = self.pos; // end the old vowel now
+                if cur.dur == SUSTAIN || !self.waits {
+                    cur.dur = self.pos;
                 }
             }
             // Geminate junction ("pale light"): the articulator must let
@@ -712,20 +741,20 @@ impl VoxSource {
                 });
             }
             self.queue.extend(self.onset.drain(..));
-            // Remember the syllable's edge phonemes: the final one for
-            // geminate junctions, and a coda-final stop for the
-            // phrase-edge release
+            // Remember the final phoneme for geminate junctions
             let last = *phones.last().unwrap();
             self.last_ph = Some(last.ph);
-            let coda_exists = phones
-                .iter()
-                .rposition(|p| p.ph.is_vowel())
-                .map_or(false, |i| i + 1 < phones.len());
-            self.coda_release = if coda_exists {
-                Some((last.ph, last.amp * gain))
-            } else {
-                None
-            };
+            // Phrase edges: a statement-final coda stretches (phrase-final
+            // lengthening), and a final stop is released
+            if !self.coda.is_empty() && !matches!(boundary, Boundary::None) {
+                if matches!(boundary, Boundary::Fall) {
+                    for seg in &mut self.coda {
+                        seg.dur = (seg.dur as f32 * 1.4) as usize;
+                    }
+                }
+                let release = self.release_seg(last.ph, last.amp * gain);
+                self.coda.extend(release);
+            }
         }
     }
 
@@ -741,25 +770,29 @@ impl VoxSource {
         if self.armed {
             return;
         }
-        // Last key up: close the syllable — finish the vowel, speak the coda
-        let has_coda = !self.coda.is_empty();
+        // Last key up
+        self.close();
+    }
+
+    /// Close the syllable: finish the vowel, speak the glide and the coda, all
+    /// of it shorter when the next syllable is due before they would be over.
+    fn close(&mut self) {
+        let (closing, rest) = self.tail();
+        let short = (self.due as f32 / (closing + rest) as f32).min(1.0);
+        let fit = |dur: usize| (dur as f32 * short) as usize;
+        let offglide = self.offglide();
         if let Some(cur) = &mut self.cur {
             if cur.dur == SUSTAIN {
-                cur.dur = self.pos + (0.02 * self.sample_rate) as usize;
+                cur.dur = self.pos + fit(closing);
                 // Diphthong tail: the nucleus was held the whole note;
                 // the offglide speaks now, as its own short segment
                 if let Some(g) = cur.glide_to.take() {
-                    let ms = if has_coda {
-                        OFFGLIDE_CODA_MS
-                    } else {
-                        OFFGLIDE_MS
-                    };
                     let off = Seg {
                         f: g,
                         glide_to: None,
-                        slew_ms: 60.0,
+                        slew_ms: 60.0 * short,
                         accent: 0.0,
-                        dur: (ms * 0.001 * self.sample_rate) as usize,
+                        dur: fit(offglide),
                         ..*cur
                     };
                     self.queue.push_front(off);
@@ -772,42 +805,27 @@ impl VoxSource {
                 seg.dur = min_vowel; // staccato: the vowel still speaks, briefly
             }
         }
-        let mut coda = std::mem::take(&mut self.coda);
-        // Phrase edges: the pitch falls (or rises) through the coda, and
-        // a statement-final coda stretches — phrase-final lengthening
+        // Phrase edges: the pitch falls (or rises) through the coda
         match self.boundary {
             Boundary::Fall => {
                 self.fall_target = -3.5 * self.intonation;
                 self.phrase_done = true;
-                for seg in &mut coda {
-                    if seg.dur != SUSTAIN {
-                        seg.dur = (seg.dur as f32 * 1.4) as usize;
-                    }
-                }
-                if let Some(rel) = self.release_seg() {
-                    coda.push(rel);
-                }
             }
             Boundary::Rise => {
                 self.fall_target = 4.0 * self.intonation;
                 self.phrase_done = true;
-                if let Some(rel) = self.release_seg() {
-                    coda.push(rel);
-                }
             }
             Boundary::None => {}
         }
         self.boundary = Boundary::None;
-        self.queue.extend(coda.drain(..));
-        self.coda = coda;
+        self.queue.extend(self.coda.drain(..).map(|seg| Seg { dur: fit(seg.dur), ..seg }));
     }
 
     /// Phrase-final stops release so line-final consonants don't die in
     /// the fall: voiced stops open into a faint schwa ("gold-uh", the
     /// choral instruction), unvoiced stops into aspiration.
-    fn release_seg(&self) -> Option<Seg> {
+    fn release_seg(&self, ph: Phoneme, amp: f32) -> Option<Seg> {
         use Phoneme::*;
-        let (ph, amp) = self.coda_release?;
         let s = Phoneme::AH.spec();
         let ms_to = |ms: f32| (ms * 0.001 * self.sample_rate) as usize;
         let base = Seg {
@@ -1000,6 +1018,15 @@ impl VoxSource {
 
     /// One mono sample of speech, unit-level (roughly ±1).
     pub fn render(&mut self) -> f32 {
+        // The next syllable is due before long: glide and coda take their time
+        // from the end of the vowel, at most half of it
+        if self.cur.map_or(false, |s| s.dur == SUSTAIN) {
+            let (closing, rest) = self.tail();
+            let vowel = self.pos.saturating_add(self.due);
+            if rest > 0 && self.due <= (closing + rest).min(vowel / 2) {
+                self.close();
+            }
+        }
         // Advance the score
         if self
             .cur
@@ -1019,6 +1046,7 @@ impl VoxSource {
             }
         }
         self.pos = self.pos.saturating_add(1);
+        self.due = self.due.saturating_sub(1);
 
         // Targets: the current segment's, or silence (formants hold their
         // last positions — the mouth doesn't snap shut)
@@ -1029,7 +1057,7 @@ impl VoxSource {
                 if let Some(g) = s.glide_to {
                     // Diphthong with a known end: hold the nucleus, turn
                     // in the last ~140 ms. A sustaining diphthong never
-                    // glides here — note_off appends its offglide as a
+                    // glides here — `close` appends its offglide as a
                     // segment of its own, so "I" held four beats stays
                     // "aaa" and turns "i" only at the release.
                     if s.dur != SUSTAIN {
@@ -1372,6 +1400,16 @@ impl VoxBox {
     /// the note-on it was aimed at arrives `onset_lead_ms` later.
     pub fn speak(&mut self, phones: &[LyricPhone], boundary: Boundary, note: u8, velocity: f32) {
         self.source.speak(phones, boundary, note, velocity);
+    }
+
+    /// The next syllable starts `seconds` from now.
+    pub fn next_syllable_in(&mut self, seconds: f32) {
+        self.source.next_syllable_in(seconds);
+    }
+
+    /// `words=wait`: a syllable waits for the end of a glide or a coda.
+    pub fn set_words_wait(&mut self, wait: bool) {
+        self.source.waits = wait;
     }
 
     /// Stop mid-syllable, with every key up.
@@ -1789,6 +1827,187 @@ mod tests {
             vowel > 0.03,
             "the new nucleus must still be sounding after the old note's lift, rms={vowel}"
         );
+    }
+
+    /// Whatever the last syllable still has to say when the next one is due
+    /// (its glide, its "ng"), the next vowel begins with its note: as long
+    /// after it as when the word is sung alone.
+    #[test]
+    fn the_next_vowel_is_on_time_after_any_syllable() {
+        let sr = 48000.0;
+        // ms from the note to its vowel. The words begin without voice, so
+        // that is where the low voice comes back for good
+        let arrives = |before: Option<(&str, f32)>, told: bool, word: &str| -> f32 {
+            let mut v = VoxSource::new(sr);
+            v.set_vibrato(0.0);
+            let syl = parse_lyric(word).unwrap();
+            let at = |secs: f32| (secs * sr) as usize;
+            let beat = at(0.9);
+            let speaks = beat - at(onset_lead_ms(&syl) * 0.001);
+            let (mut a, mut b) = (0.0, 0.0);
+            let low: Vec<f32> = (0..at(1.3))
+                .map(|n| {
+                    if let Some((lyric, gap)) = before {
+                        if n == at(0.2) {
+                            v.set_syllable(parse_lyric(lyric).unwrap());
+                            v.note_on(45, 0.9);
+                            if told {
+                                v.next_syllable_in((speaks - n) as f32 / sr);
+                            }
+                        }
+                        if n == beat - at(gap) {
+                            v.note_off(45);
+                        }
+                    }
+                    if n == speaks {
+                        v.speak(&syl.phones, syl.boundary, 45, 0.9);
+                    }
+                    if n == beat {
+                        v.note_on(45, 0.9);
+                    }
+                    a += 0.04 * (v.render() - a);
+                    b += 0.04 * (a - b);
+                    b
+                })
+                .collect();
+            let loud = |n: usize| rms(&low[n - at(0.005)..n + at(0.005)]);
+            let held = rms(&low[beat + at(0.25)..beat + at(0.35)]);
+            let hole = (beat - at(0.1)..beat + at(0.25)).rev().step_by(48).find(|&n| loud(n) < 0.3 * held);
+            (hole.unwrap() as f32 - beat as f32) * 1000.0 / sr
+        };
+        let mut late = Vec::new();
+        for word in ["S-IY", "T-AA", "HH-EH", "K-UW"] {
+            let alone = arrives(None, false, word);
+            for before in ["OW", "AY", "EY", "AW", "OY", "OW-N", "AA-NG.", "IY-M", "EH-F"] {
+                for gap in [0.02, 0.05, 0.08, 0.12, 0.16, 0.2, 0.3, 0.5] {
+                    // live, where nobody knows the next word, and in a song
+                    for told in [false, true] {
+                        let by = arrives(Some((before, gap)), told, word) - alone;
+                        if by.abs() > 10.0 {
+                            late.push(format!("{before} {word} after {:.0} ms: {by:+.0}", gap * 1000.0));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(late.is_empty(), "{} of 576 vowels off their note, in ms: {}", late.len(), late.join(", "));
+    }
+
+    /// "Go", and the next word soon: the glide is still sung, whether the
+    /// next one waits for the key to lift or not, and never before it has to.
+    #[test]
+    fn a_glide_is_over_when_the_next_syllable_is_due() {
+        let sr = 48000.0;
+        let at = |secs: f32| (secs * sr) as usize;
+        // (and the seconds of its glide and coda)
+        for (ph, takes) in
+            [("OW", 0.14), ("AY", 0.14), ("EY", 0.14), ("AW", 0.14), ("OY", 0.14), ("OW-N", 0.21)]
+        {
+            let syl = parse_lyric(ph).unwrap();
+            let seg = syl.phones[0].ph;
+            // F1 and F2 on their way from the nucleus to the glide's end
+            let (from, to) = (seg.spec().f, seg.glide_to().unwrap());
+            for due in [-0.1, -0.02, 0.0, 0.03, 0.08, 0.12, 0.15, 0.25, 0.6] {
+                let mut v = VoxSource::new(sr);
+                v.speak(&syl.phones, syl.boundary, 45, 0.9);
+                v.next_syllable_in(0.6 + due);
+                v.note_on(45, 0.9);
+                let mut way = Vec::new();
+                for n in 0..at(0.6 + due) {
+                    if n == at(0.6) {
+                        v.note_off(45);
+                    }
+                    v.render();
+                    let i = if (to[1] - from[1]).abs() > 300.0 { 1 } else { 0 };
+                    way.push((v.f[i] - from[i]) / (to[i] - from[i]));
+                }
+                let most = way.iter().fold(0.0f32, |a, b| a.max(*b));
+                assert!(most > 0.75, "{ph}, next one {due} s after the key: only {most:.2} of the glide");
+                // the key's lift starts it when there is time
+                let begins = at((0.6 + due - takes - 0.005).min(0.6));
+                let early = way[at(0.2)..begins].iter().fold(0.0f32, |a, b| a.max(b.abs()));
+                assert!(early < 0.05, "{ph}, next one {due} s after the key: turned too soon, {early:.2}");
+            }
+        }
+    }
+
+    /// "Man go", "sing it", "miss you": the last consonant is sung before the
+    /// next word, on time from the vowel; a short note shortens it.
+    #[test]
+    fn a_coda_is_sung_before_the_next_syllable() {
+        let sr = 48000.0;
+        let at = |secs: f32| (secs * sr) as usize;
+        // what 20 ms sound like: the levels of 12 bands up to 8 kHz, dB
+        let bands = |y: &[f32], from: usize| -> Vec<f32> {
+            (0..12)
+                .map(|b| {
+                    let line = |k: i32| 150.0 * 1.4f32.powf(b as f32 + k as f32 / 8.0);
+                    let e: f32 = (0..8).map(|k| energy_at(&y[from..from + at(0.02)], sr, line(k)).powi(2)).sum();
+                    10.0 * (e + 1e-6).log10()
+                })
+                .collect()
+        };
+        // a word held for `held` seconds, then the next one `gap` after the
+        // key: the sound, its beat and where the next word starts to speak
+        let sing = |word: &str, held: f32, next: Option<(&str, f32)>| {
+            let mut v = VoxSource::new(sr);
+            v.set_vibrato(0.0);
+            let syl = parse_lyric(word).unwrap();
+            let lead = |s: &Syllable| at(onset_lead_ms(s) * 0.001);
+            let beat = lead(&syl);
+            let lifts = beat + at(held);
+            let next = next.map(|(w, gap)| {
+                let s = parse_lyric(w).unwrap();
+                (lifts + at(gap) - lead(&s), lifts + at(gap), s)
+            });
+            let due = next.as_ref().map_or(lifts, |n| n.0);
+            let y: Vec<f32> = (0..lifts + at(0.5))
+                .map(|n| {
+                    if n == 0 {
+                        v.speak(&syl.phones, syl.boundary, 45, 0.9);
+                        if next.is_some() {
+                            v.next_syllable_in(due as f32 / sr);
+                        }
+                    }
+                    if n == lifts {
+                        v.note_off(45);
+                    }
+                    if let Some((speaks, on, s)) = &next {
+                        if n == *speaks {
+                            v.speak(&s.phones, s.boundary, 45, 0.9);
+                        }
+                        if n == *on {
+                            v.note_on(45, 0.9);
+                        }
+                    }
+                    if n == beat {
+                        v.note_on(45, 0.9);
+                    }
+                    v.render()
+                })
+                .collect();
+            (y, beat, due)
+        };
+        let apart = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<f32>();
+        for (word, next) in [("M-AE-N", "G-OW"), ("S-IH-NG", "IH-T"), ("M-IH-S", "Y-UW")] {
+            let (y, beat, lifts) = sing(word, 0.5, None);
+            let (vowel, coda) = (bands(&y, beat + at(0.35)), bands(&y, lifts + at(0.075)));
+            // how many ms before the next word sound like the coda
+            let heard = |held: f32, gap: f32| {
+                let (y, beat, due) = sing(word, held, Some((next, gap)));
+                // (clear of the first consonant: an "m" is much like an "n")
+                let from = (beat + at(0.04)).max(due.saturating_sub(at(0.25)));
+                let like = |n: &usize| {
+                    let b = bands(&y, *n);
+                    apart(&b, &coda) < apart(&b, &vowel)
+                };
+                5 * (from..due - at(0.02)).step_by(at(0.005)).filter(like).count()
+            };
+            let long: Vec<usize> = [0.0, 0.05, 0.15].iter().map(|&gap| heard(0.6, gap)).collect();
+            assert!(long.iter().all(|&ms| ms >= 60), "{word} {next}: the coda is there for {long:?} ms");
+            let brief = heard(0.25, 0.0);
+            assert!(brief >= 20 && brief < long[0], "{word} {next}, short: {brief} ms, {long:?} when long");
+        }
     }
 
     /// "pale light": a syllable opening on the consonant the last one

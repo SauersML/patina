@@ -1,0 +1,45 @@
+# A ship's hull creaks until it sings.
+#
+# tags: morph creak chord
+# keys: A0..C5
+# wheel: lean
+synth hull
+  lean  = 0 0..1              # 0 it creaks, 1 it sings
+  alone = 3s 0s..20s          # a held key leans in by itself, in this time; 0s: never
+  iron  = 0.5 0..1            # how much of the hull rings along
+  light = 1600hz 300hz..6khz  # how bright it is
+
+  press = max(lean, alone > 0 ? smoothstep(0, 1, t/max(alone, 1ms)) : 0)
+  loose = 1 - press^3
+
+  # four places along the hull rub, nearly in tune. A crack runs from the first
+  # to the second and another from the third to the fourth, 9 ms a place
+  rub(n, off, crack) = creak(pitch*gate*2^((off + 3*noise(t*0.2 + n*9))/1200), smooth(press, n*7ms), crack) | delay(n*9ms)
+  bow   = rub(1, -4, 1)
+  keel  = rub(2, 0, 1)
+  deck  = rub(3, 2, 2)
+  stern = rub(4, 5, 2)
+  all   = bow + keel + deck + stern | highpass(110hz)
+  wall  = pan(bow, -0.9) + pan(keel, -0.3) + pan(deck, 0.3) + pan(stern, 0.9)
+
+  # loose, every crack makes ten plates clang, high and short and in tune with
+  # nothing, and the hold thumps
+  plate(j) = 480hz*j^0.95*(1 + 0.06*sin(j*4.1))
+  long(j)  = min(0.15s*plate(j), 120)
+  clang = sum(10, bandpass(all, plate(i), long(i))*long(i)*i^0.3*cos(i*2.4 + side*0.9))
+  thump = bandpass(keel, 55hz, 3)
+  cold  = 0.5*iron*clang + 1.8*thump + 1.2*lowpass(keel, 140hz) + 0.5*(wall | highpass(140hz) | lowpass(light*2.5))
+
+  # pressed together it moves as one: five broad places that stand still, so
+  # every key gets a colour of its own
+  place(j) = 270hz*1.62^(j - 1)*(1 + 0.05*side*cos(j*2))
+  shell = sum(5, bandpass(all, place(i), 8)*i^-0.5)
+  # and one narrow place in each ear steps from overtone to overtone: it sings
+  near  = 620hz*2^(1.1*noise(t*0.5 + 20 + side*7))
+  over  = pitch*max(1, floor(near/pitch + 0.5))
+  voice = bandpass(all, smooth(over, 40ms), 14)
+  warm  = 2.4*lowpass(keel, 140hz) + (0.25*wall + 5*iron*shell + 2*voice | highpass(100hz) | lowpass(light))
+
+  # (as loud high up as low down)
+  out = loose*cold/(1 + pitch/200hz) + 1.15*(1 - loose)*warm/(1 + pitch/700hz)
+  release = 2.5s

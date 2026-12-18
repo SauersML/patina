@@ -1,10 +1,12 @@
-# Init — a normal, dry starting point: one sawtooth through the ladder,
-# filter mostly open, a plain keyboard envelope, and NO effects (reverb,
-# spring, chorus, fuzz and tape all out of the path). What you build on,
-# not a sound in itself.
+# Init: a plain start, one sawtooth and no effects. The ladder filter stands
+# mostly open, the envelope is a plain keyboard's, and reverb, spring, chorus,
+# fuzz and tape are all out of the path. What you build on, not a sound in
+# itself.
 #
 # This patch is also THE default of every plugin parameter (host_params.rs
 # reads its values), so every host parameter is listed here.
+#
+# tags: start plain
 
 # Oscillators
 waveform 2
@@ -152,6 +154,7 @@ rd_decay 0.5
 dr_drive 0
 dr_tone 1
 dr_kit 0
+dr_909 0
 br_room 0.35
 br_dust 0.25
 dr_keys 0

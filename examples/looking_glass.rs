@@ -212,6 +212,8 @@ struct Scene {
     /// Opened with `--keys`, on a computer without MIDI.
     keys: &'static str,
     click: Option<egui::Pos2>,
+    /// Space, and then a chord that is struck and let go.
+    held: bool,
 }
 
 const OPENING: Scene = Scene {
@@ -225,6 +227,7 @@ const OPENING: Scene = Scene {
     song: "",
     keys: "",
     click: None,
+    held: false,
 };
 
 fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
@@ -262,7 +265,10 @@ fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
         }
     }
     let frames = if playing || player.is_some() { 46 } else { 90 };
+    let chord = [egui::Key::Space, egui::Key::Q, egui::Key::E, egui::Key::T];
+    let tap = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
     let click = |frame| match (scene.click, frame) {
+        (None, 40..=47) if scene.held => vec![tap(chord[(frame - 40) / 2], frame % 2 == 0)],
         (Some(pos), 40) => vec![egui::Event::PointerMoved(pos)],
         (Some(pos), 42 | 44) => vec![egui::Event::PointerButton {
             pos,
@@ -408,6 +414,8 @@ struct Visit {
     lane: usize,
     beat: f32,
     hand: Does,
+    /// The README's picture: nobody else is in the song, and singing isn't promised.
+    front: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -432,7 +440,8 @@ fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f
     let text = std::fs::read_to_string("songs/the-long-way-home.song").expect("the song, from the repo's folder");
     let theirs = "D5:1@0.9 R:0.5 C5:1@0.85 R:1 A4:2.5@0.9";
     assert!(text.contains(theirs), "the song has changed");
-    std::fs::write(&file, text.replace(theirs, "C5:1@0.9 R:0.5 B4:1@0.85 R:1 G4:2.5@0.9")).expect("write the song");
+    let before = if visit.front { text.clone() } else { text.replace(theirs, "C5:1@0.9 R:0.5 B4:1@0.85 R:1 G4:2.5@0.9") };
+    std::fs::write(&file, before).expect("write the song");
     let (booth, mut speaker) = booth::open(RATE, Default::default());
 
     let mut engine = VoiceManager::new(RATE, 10);
@@ -440,7 +449,10 @@ fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f
     patina::watch::at_rest(&mut read);
     let mut relay = patina::watch::follow(&file.to_string_lossy(), None, None, &read, &[], RATE, 10);
     let mut player = patina::song::Player::new(&mut engine, read);
-    let page = surface::Page::open(&file.to_string_lossy(), booth, relay.line()).expect("a song that loads");
+    let mut page = surface::Page::open(&file.to_string_lossy(), booth, relay.line()).expect("a song that loads");
+    if visit.front {
+        page = page.deaf();
+    }
     let vm = Arc::new(Mutex::new(engine));
     let mut ui = SynthUI::new(vm.clone());
     ui.set_gpu_available(gpu);
@@ -449,14 +461,14 @@ fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f
     // From afar the song is 192 beats wide between its margins, and the lead is the
     // upper one of six bands, the drums the lowest. Then down to where a note must be,
     // until the pointer says so
-    let Visit { closer, lane, beat, hand } = visit;
+    let Visit { closer, lane, beat, hand, front } = visit;
     let wide = ((size[1] - 128.0) / 6.0).min(112.0);
     let x = 92.0 + beat * (size[0] - 132.0) / 192.0;
     let there = 0.5 * (92.0 + size[1] - 36.0 - 6.0 * wide) + (lane as f32 + 0.5) * wide;
     let (y, found, since) = (Cell::new(there - 90.0), Cell::new(false), Cell::new(None));
     let asked = Cell::new(false);
     let events = |n: usize| {
-        if n == 12 {
+        if n == 12 && !front {
             std::fs::write(&file, &text).expect("write the song");
         }
         // (somebody else's change comes by itself, and is read beside the window)
@@ -667,8 +679,19 @@ fn main() {
             ..playing
         },
         Scene {
+            name: "app-held",
+            held: true,
+            ..OPENING
+        },
+        Scene {
             name: "app-menu",
             click: Some(pos2(1000.0, 29.0)), // the patch's name
+            ..OPENING
+        },
+        Scene {
+            name: "app-small-menu",
+            size: WINDOW_MIN,
+            click: Some(pos2(632.0, 29.0)), // the same, there
             ..OPENING
         },
     ] {
@@ -677,8 +700,9 @@ fn main() {
     tuner(&dir.join("tuner@2x.png"), camera.as_mut(), live, WINDOW, 2.0, false);
     tuner(&dir.join("tuner-saved.png"), camera.as_mut(), live, WINDOW, 1.0, true);
     tuner(&dir.join("tuner-small.png"), camera.as_mut(), live, WINDOW_MIN, 1.0, false);
-    let whole = Visit { closer: 0, lane: 0, beat: 0.0, hand: Does::Looks };
-    let lead = Visit { closer: 13, lane: 0, beat: 101.0, hand: Does::Pulls };
+    let whole = Visit { closer: 0, lane: 0, beat: 0.0, hand: Does::Looks, front: false };
+    let lead = Visit { closer: 13, lane: 0, beat: 101.0, hand: Does::Pulls, front: false };
+    song(&dir.join("front@2x.png"), camera.as_mut(), live, WINDOW, 2.0, Visit { front: true, ..whole });
     song(&dir.join("song-far@2x.png"), camera.as_mut(), live, WINDOW, 2.0, whole);
     song(&dir.join("song-closer.png"), camera.as_mut(), live, WINDOW, 1.0, Visit { closer: 5, ..lead });
     song(&dir.join("song-near@2x.png"), camera.as_mut(), live, WINDOW, 2.0, lead);

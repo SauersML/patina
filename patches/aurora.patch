@@ -1,7 +1,10 @@
-# Aurora — the wide unison pad: every note claims two detuned sawtooth
-# cards, each card its own circuit, fanned hard across the field, with a
-# quiet octave above to catch the light. The filter sits open and lets the
-# ensemble beat; the release blooms into a long, bright-edged room.
+# Aurora: a wide pad, two saws to every note, that blooms when you let go. Every
+# note claims two detuned sawtooth cards, each card its own circuit, fanned
+# hard across the field, with a quiet octave above to catch the light. The
+# filter sits open and lets the ensemble beat; the release blooms into a long,
+# bright-edged room.
+#
+# tags: pad saw wide
 waveform 2
 osc2_wave 2
 osc2_pitch 12

@@ -4,11 +4,11 @@
 //
 // What the 909's analog voices actually are (service notes, sheets 2-4):
 //
-//   BASS DRUM   A bridged-T resonator (the "shell") kicked by the trigger
-//               pulse, with a transistor pulling the bridge to sweep the
-//               pitch down over the first tens of milliseconds, a separate
-//               ATTACK click path, and a diode/transistor waveshaper that
-//               clips the hottest early cycles into the "knock".
+//   BASS DRUM   An oscillator reset by the trigger, its pitch falling with
+//               a cap over the first tens of milliseconds, through diodes
+//               that clip the first cycles hardest (the "knock") and a VCA
+//               that holds and then lets go. ATTACK adds the trigger pulse
+//               and a burst of low-passed noise.
 //   SNARE       TWO triangle-core oscillators tuned a fixed ~1.47 apart
 //               (~180 Hz and ~265 Hz — the cap ratio C69 0.01µF : C71
 //               0.0068µF, a deliberate non-harmonic pair) plus noise in
@@ -122,19 +122,24 @@ pub fn kit_for_channel(channel: u16) -> Option<usize> {
 pub enum Kit {
     Tr909,
     Break,
-    /// Patina's first 909. Only a song's `kit=909-first` asks for it, and
-    /// `dr_kit` has no number for it.
+    /// Patina's first 909 (`kit=909-first`).
     First,
+    /// The 909 with the first one's kick (`kit=909-first-kick`).
+    FirstKick,
 }
 
 impl Kit {
+    /// By their numbers in `dr_kit`.
     pub const ALL: [Kit; 2] = [Kit::Tr909, Kit::Break];
+    /// By their numbers in `dr_909`.
+    pub const ALL_909: [Kit; 3] = [Kit::Tr909, Kit::FirstKick, Kit::First];
 
     pub fn from_name(s: &str) -> Option<Self> {
         Some(match s {
             "909" => Kit::Tr909,
             "break" => Kit::Break,
             "909-first" => Kit::First,
+            "909-first-kick" => Kit::FirstKick,
             _ => return None,
         })
     }
@@ -144,12 +149,16 @@ impl Kit {
     pub fn has(self, voice: DrumVoice) -> bool {
         use DrumVoice::*;
         match self {
-            Kit::Tr909 => true,
+            Kit::Tr909 | Kit::FirstKick => true,
             Kit::Break => !matches!(voice, LowTom | MidTom | HighTom | RideBell | CrashChoke),
             Kit::First => voice != PedalHat,
         }
     }
 }
+
+/// Where `dr_909` stands in what was saved before there was such a knob: at the
+/// first 909, which was the only one.
+pub const SAVED_909: f32 = 2.0;
 
 /// Where the break kit's two knobs rest.
 pub const BR_ROOM: f32 = 0.35;
@@ -398,7 +407,7 @@ fn knob_in(current: f32, v: f32, lo: f32, hi: f32) -> f32 {
 }
 
 /// Maximum duration of the kick's continuous pitch glide, in seconds.
-/// Zero selects the stock 909 dual-RC discharge (4 ms / 45 ms).
+/// Zero selects the stock fall (kick.rs, `SWEEP_S`).
 pub const SWEEP_TIME_MAX: f32 = 2.0;
 
 /// A voice LEVEL knob: a linear gain from silence to LEVEL_MAX. The panel
@@ -641,8 +650,8 @@ impl DrumMachine {
         {
             return;
         }
-        let knobs = (&self.snare, &self.clap, &self.hats);
-        if self.first.on && self.first.trigger(voice, velocity, knobs) {
+        let knobs = (&self.kick, &self.snare, &self.clap, &self.hats);
+        if self.first.trigger(voice, velocity, knobs) {
             return;
         }
         match voice {
@@ -715,15 +724,15 @@ impl DrumMachine {
     pub fn render_next(&mut self) -> (f32, f32) {
         let noise = white(&mut self.noise_rng);
 
-        let bd = self.kick.render();
+        let mut bd = self.kick.render();
         let mut sd = self.snare.render(noise);
         let rs = self.rim.render();
         let mut cp = self.clap.render(noise);
         let (mut hh_l, mut hh_r) = self.hats.render();
         if self.first.is_awake() {
-            let knobs = (&self.snare, &self.clap, &self.hats);
-            let [snare, clap, hats] = self.first.render(noise, knobs);
-            (sd, cp) = (sd + snare, cp + clap);
+            let knobs = (&self.kick, &self.snare, &self.clap, &self.hats);
+            let [kick, snare, clap, hats] = self.first.render(noise, knobs);
+            (bd, sd, cp) = (bd + kick, sd + snare, cp + clap);
             (hh_l, hh_r) = (hh_l + hats * 0.46, hh_r + hats * 0.54);
         }
         let toms: f32 = self.toms.iter_mut().map(Tom::render).sum();
@@ -775,10 +784,12 @@ impl DrumMachine {
             self.kit = Kit::ALL[v.round().clamp(0.0, 1.0) as usize];
         }
     }
-    /// Whether this board's 909 is the first one. A song says so
-    /// (`kit=909-first`), no knob does.
-    pub fn set_first(&mut self, on: bool) {
-        self.first.on = on;
+    /// Which 909 the next hit is from: 0 today's, 1 today's with the first one's
+    /// kick, 2 the first one. What rings, rings on.
+    pub fn set_909(&mut self, v: f32) {
+        if !v.is_nan() {
+            self.first.kit = Kit::ALL_909[v.round().clamp(0.0, 2.0) as usize];
+        }
     }
     /// The break kit's air: 0 only the close microphones, 1 the whole room.
     pub fn set_br_room(&mut self, v: f32) {
@@ -794,7 +805,7 @@ impl DrumMachine {
         self.kick.level = level_knob(self.kick.level, v);
     }
     pub fn set_bd_tune(&mut self, v: f32) {
-        self.kick.tune = knob(self.kick.tune, v);
+        self.kick.set_tune(v);
     }
     pub fn set_bd_attack(&mut self, v: f32) {
         self.kick.attack = knob(self.kick.attack, v);
@@ -813,7 +824,7 @@ impl DrumMachine {
         self.kick.sweep_power = crate::voice::curve_power(self.kick.sweep_curve);
     }
     pub fn set_bd_drive(&mut self, v: f32) {
-        self.kick.drive = knob(self.kick.drive, v);
+        self.kick.set_drive(v);
     }
     pub fn set_sd_level(&mut self, v: f32) {
         self.snare.level = level_knob(self.snare.level, v);

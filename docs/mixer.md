@@ -42,6 +42,10 @@ track drums kit=909 gain=0.7
 
 ## Drive
 
+A driven chord brings notes that nobody played. Octaves stay clear, fifths nearly,
+low ones less. If a chord turns to mud, try its third on a track of its own, or
+`drive()` [inside your own synth](own-synth.md), which hears each note alone.
+
 `dist_mode=` is 0 tanh, 1 hard clip, 2 foldback (these three antialiased), 3
 bitcrush (16 down to 2 bits) or 4 a lower sample rate (down 7 octaves). The first
 three drive by up to 36 dB and give half of it back, so they thicken more than
@@ -169,7 +173,7 @@ cycle, `shape_depth=` how deep it goes, `shape_smooth=` the seconds an edge take
 
 A send adds some of a track, after its fader, to an effect that all tracks share.
 **The reverb has a second way in:** `reverb_wet` sends the whole mix into it, and it is
-0.5 in a song that doesn't mention it. It sets how much goes in, not how loud the room
+0.3 in a song that doesn't mention it. It sets how much goes in, not how loud the room
 comes back: at 1 the room can be louder than the sound itself. To choose the room
 track by track, turn it off:
 

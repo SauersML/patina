@@ -16,6 +16,7 @@ noise_cutoff 300
 noise_res 0.75
 cutoff 16000
 resonance 0
+key_track 0
 attack 2
 decay 1
 sustain 1

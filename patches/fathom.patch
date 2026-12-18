@@ -1,6 +1,8 @@
-# Fathom — SH-101-school bass: saw with the phase-locked sub welded
-# under it, quick filter thump, tiny linear glide. Round but with
-# its edge left on.
+# Fathom: a round bass with a quick thump, its sub locked underneath. SH-101
+# school: a saw with the phase-locked sub welded under it and a tiny linear
+# glide. Round but with its edge left on.
+#
+# tags: bass saw sub
 waveform 2
 mix_saw 0
 mix_pulse 0

@@ -1,0 +1,54 @@
+# Cathedral Glass: a bell that starts from nothing and hangs in the roof.
+#
+# for: high sustained chords in slow music
+# tags: pad bell glass long high
+# keys: C4..C7
+# wheel: vibrato
+# play: 58 | E6:4 | B5:2 F#6:2 | [C5 G5 E6]:4 | [D5 A5 F#6]:6
+
+# Oscillators
+circuit 2
+waveform 0
+osc2_wave 0
+osc2_pitch 19
+osc3_wave 0
+osc3_pitch 12
+osc3_level 0.25
+detune 2
+ring 0.3
+spread 0.8
+
+# LFO (the wheel uses its rate)
+lfo_rate 4.5
+
+# Filter
+cutoff 2600
+resonance 0
+key_track 0.45
+hpf 160
+filter_env 0.8
+filter_attack 0.9
+filter_decay 2.5
+filter_sustain 0.3
+filter_release 2
+vel_filter 1.6
+
+# Amplifier
+attack 0.5
+decay 3
+sustain 0.6
+release 2.6
+vel_amp 0.6
+volume 0.302
+octave 5
+
+# Effects
+echo 0.14
+echo_time 0.517
+echo_feedback 0.45
+echo_tone 2600
+chorus_mode 1
+chorus_depth 0.25
+reverb_wet 0.5
+reverb_decay 0.88
+reverb_tone 5500
