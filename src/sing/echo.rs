@@ -94,9 +94,14 @@ fn sound(half: &[C], n: usize) -> Vec<f32> {
     re
 }
 
+/// Only for this trial: how often what is left is looked at again, and how wide the windows are.
+pub static PASSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+pub static WIDE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+
 /// `take` without what was played, left and right, at the same time and the same rate.
 pub fn without(take: &[f32], played: [&[f32]; 2], rate: u32) -> Vec<f32> {
-    let n = ((rate as f64 * 2.0 * ROOM_S) as usize).next_power_of_two().min(FFT_MAX);
+    let asked = |of: &std::sync::atomic::AtomicUsize| of.load(std::sync::atomic::Ordering::Relaxed);
+    let n = (asked(&WIDE) * ((rate as f64 * 2.0 * ROOM_S) as usize).next_power_of_two()).min(FFT_MAX);
     let count = 4 * take.len().div_ceil(n) + 3;
     let mic = Spectra::of(take, 0, n, count);
 
@@ -113,17 +118,21 @@ pub fn without(take: &[f32], played: [&[f32]; 2], rate: u32) -> Vec<f32> {
     let later = late - (BEFORE_S * rate as f64) as isize;
 
     let heard = played.map(|x| Spectra::of(x, later, n, count));
-    let rooms = rooms(&mic, &heard);
     let long = ((ROOM_S * rate as f64) as usize).min(n / 2);
     let mut left = take.to_vec();
-    for (x, room) in played.iter().zip(rooms) {
-        let mut room = sound(&room, n);
-        room.truncate(long);
-        let ease = (0.5 * BEFORE_S * rate as f64) as usize;
-        for i in 0..long {
-            room[i] *= (i as f32 / ease as f32).min(1.0) * ((long - i) as f32 / (long / 4) as f32).min(1.0);
+    for pass in 0..asked(&PASSES) {
+        // (what the first filter leaves is explained by a second one, and so on)
+        let again = (pass > 0).then(|| Spectra::of(&left, 0, n, count));
+        let rooms = rooms(again.as_ref().unwrap_or(&mic), &heard);
+        for (x, room) in played.iter().zip(rooms) {
+            let mut room = sound(&room, n);
+            room.truncate(long);
+            let ease = (0.5 * BEFORE_S * rate as f64) as usize;
+            for i in 0..long {
+                room[i] *= (i as f32 / ease as f32).min(1.0) * ((long - i) as f32 / (long / 4) as f32).min(1.0);
+            }
+            take_out(&mut left, x, later, &room, n);
         }
-        take_out(&mut left, x, later, &room, n);
     }
     left
 }
