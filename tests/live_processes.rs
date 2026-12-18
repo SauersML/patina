@@ -61,10 +61,24 @@ fn read(file: &Path) -> Option<String> {
     patiently(|| std::fs::read_to_string(file)).ok()
 }
 
+/// What a program has said so far, and when each line of it came.
+#[derive(Default)]
+struct Said {
+    text: String,
+    when: Vec<Instant>,
+}
+
+impl std::ops::Deref for Said {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
 /// One `patina join`.
 struct Program {
     child: Child,
-    said: Arc<Mutex<String>>,
+    said: Arc<Mutex<Said>>,
 }
 
 impl Program {
@@ -79,12 +93,15 @@ impl Program {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let said = Arc::new(Mutex::new(String::new()));
+        let said = Arc::new(Mutex::new(Said::default()));
         let keep = |from: Box<dyn Read + Send>| {
             let said = Arc::clone(&said);
             std::thread::spawn(move || {
                 for line in BufReader::new(from).lines().map_while(Result::ok) {
-                    *said.lock().unwrap() += &format!("{line}\n");
+                    let mut said = said.lock().unwrap();
+                    said.text += &line;
+                    said.text.push('\n');
+                    said.when.push(Instant::now());
                 }
             });
         };
@@ -117,7 +134,7 @@ impl Program {
         assert!(Command::new("kill").args(["-INT", &pid]).status().unwrap().success());
         let start = Instant::now();
         while self.child.try_wait().unwrap().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(10), "it doesn't leave: {}", self.said.lock().unwrap());
+            assert!(start.elapsed() < Duration::from_secs(10), "it doesn't leave: {}", self.said.lock().unwrap().text);
             std::thread::sleep(Duration::from_millis(2));
         }
     }
@@ -165,7 +182,7 @@ struct Table {
     /// Everyone who was killed or left, and when.
     kills: Vec<(&'static str, Instant)>,
     /// Every program, also those that are gone: whose it was, when it came, what it has said.
-    said: Vec<(&'static str, Instant, Arc<Mutex<String>>)>,
+    said: Vec<(&'static str, Instant, Arc<Mutex<Said>>)>,
     when: Instant,
 }
 
@@ -334,7 +351,7 @@ impl Table {
                 break;
             }
             if start.elapsed() > Duration::from_secs(20) {
-                let said = self.people[i].program.as_ref().map(|program| program.said.lock().unwrap().clone());
+                let said = self.people[i].program.as_ref().map(|program| program.said.lock().unwrap().text.clone());
                 let (last, text) = (self.saves.last(), read(&song));
                 panic!("{last:?} never came to everyone on that side. The song: {text:?}. They were told: {said:?}");
             }
@@ -359,7 +376,7 @@ impl Table {
                 panic!("nobody looks at the song's file: {:#?}\nand the others have {before:#?}", read(song));
             }
             if let Some(other) = other.filter(|_| start.elapsed() > Duration::from_secs(20)) {
-                let said = other.program.as_ref().map(|program| program.said.lock().unwrap().clone());
+                let said = other.program.as_ref().map(|program| program.said.lock().unwrap().text.clone());
                 let theirs = read(&other.file);
                 panic!("{} has {theirs:#?}\nand the others {before:#?}\nIt said: {said:#?}", other.name);
             }
@@ -442,6 +459,42 @@ impl Table {
                 times, 1,
                 "{mark} is there more than once. Its saves: {saves:#?}\nIts edits: {heard:#?}\nThe song: {text}"
             );
+        }
+    }
+}
+
+/// A round that fails says all that happened, in order, and what every file says at the end.
+impl Drop for Table {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let mut all: Vec<(Instant, String)> = Vec::new();
+        for (who, came, said) in &self.said {
+            // (whoever panicked may have had it)
+            let said = said.lock().unwrap_or_else(|broken| broken.into_inner());
+            all.push((*came, format!("{who} comes")));
+            all.extend(said.when.iter().zip(said.lines()).map(|(when, line)| (*when, format!("{who} is told: {line}"))));
+        }
+        all.extend(self.kills.iter().map(|(who, when)| (*when, format!("{who} is gone"))));
+        for Save { who, gone, new, at, read } in &self.saves {
+            all.push((*at, format!("{who} saves {gone:?} => {new:?}, and had read it {:?} before", *at - *read)));
+        }
+        all.sort();
+        let start = all.first().map_or_else(Instant::now, |(when, _)| *when);
+        for (when, what) in &all {
+            eprintln!("  | {:7.3} {what}", (*when - start).as_secs_f64());
+        }
+        for (edit, line) in &self.watcher.edits {
+            eprintln!("  | edit {edit}: {line}");
+        }
+        let folders: BTreeSet<PathBuf> =
+            self.ends.iter().flat_map(|song| [song.with_file_name(""), song.with_file_name("cache")]).collect();
+        for path in folders.iter().flat_map(std::fs::read_dir).flatten().flatten().map(|file| file.path()) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if let Some(text) = read(&path).filter(|_| name.contains("song") || name.ends_with("patina-read")) {
+                eprintln!("  | {name} says {text:?}");
+            }
         }
     }
 }
@@ -828,7 +881,7 @@ fn an_old_copy_saved_after_everybody_left_is_said_once() {
         patiently(|| std::fs::write(&own, text.replace(old, new))).unwrap();
         soon("the answer to a save", || program.said.lock().unwrap().contains("yours: "));
         program.leaves();
-        let said = program.said.lock().unwrap().clone();
+        let said = program.said.lock().unwrap().text.clone();
         said
     };
     visit("lark", "D4", "E4");
