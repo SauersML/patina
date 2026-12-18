@@ -180,6 +180,9 @@ pub(super) fn had_read(
         last => match (noted, last) {
             (Some(noted), _) => noted,
             _ if remembers(is) => is,
+            // (there is no note, and nobody knows this one. While it lies there twice it's what the
+            // program that was killed wrote, and that was made from the one before)
+            (_, Some((stood, new, _))) if *new == is && wait.contains(new) => *stood,
             (_, Some((stood, new, _))) if !came(Some(*stood), *new) => *stood,
             (_, Some((_, new, _))) if *new != is => *new,
             _ => 0,
@@ -1411,7 +1414,7 @@ pub(super) mod tests {
         // (what lies there, what the file says, and what that was made from)
         let way = [(".was", old), (".tmp", new)];
         let twice = [(".was", old), (".tmp", new), (".tmp", newer)];
-        let rows: [(&[(&str, &str)], &[&str], &str, &str); 14] = [
+        let rows: [(&[(&str, &str)], &[&str], &str, &str); 16] = [
             (&way, &[new, old], new, new),
             (&way, &[new, old], "bpm 97\n# more\n", new),
             (&way, &[new, old], "bpm 143\n", old),
@@ -1426,6 +1429,8 @@ pub(super) mod tests {
             (&[], &[new, old], "bpm 143\n", new),
             (&way[1..], &[new], "bpm 143\n", ""),
             (&way, &[], "bpm 143\n", old),
+            (&way, &[], new, old),
+            (&way[..1], &[], new, ""),
         ];
         for (n, (beside, noted, says, read)) in rows.into_iter().enumerate() {
             std::fs::create_dir_all(&dir).unwrap();
