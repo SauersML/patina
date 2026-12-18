@@ -1745,6 +1745,84 @@ mod tests {
         }
     }
 
+    /// How many cents `y` lies above `x` around second `t`: by the period of
+    /// the sound alone, without anything the tuner hears.
+    fn moved_at(x: &[f32], y: &[f32], t: f64, rate: f64) -> f64 {
+        let period = |s: &[f32]| {
+            let (mid, half) = ((t * rate) as usize, (0.02 * rate) as usize);
+            let w = &s[mid - half..mid + half];
+            let dot = |a: &[f32], b: &[f32]| -> f64 {
+                a.iter().zip(b).map(|(a, b)| *a as f64 * *b as f64).sum()
+            };
+            let alike = |lag: usize| {
+                let (a, b) = (&w[..w.len() - lag], &w[lag..]);
+                dot(a, b) / (dot(a, a) * dot(b, b)).sqrt()
+            };
+            // one period of 200 to 400 Hz, so never two
+            let lags = (rate / 400.0) as usize..(rate / 200.0) as usize;
+            let k = lags.max_by(|&i, &j| alike(i).total_cmp(&alike(j))).unwrap();
+            let (l, m, r) = (alike(k - 1), alike(k), alike(k + 1));
+            k as f64 + 0.5 * (l - r) / (l - 2.0 * m + r)
+        };
+        1200.0 * (period(x) / period(y)).log2()
+    }
+
+    #[test]
+    fn an_order_for_a_joined_note_moves_all_of_it_and_nothing_else() {
+        // a rest, two slurred notes 150 cents apart with their border at
+        // 0.48 s, a rest
+        let rate = 24000.0f64;
+        let mut x = vec![0.0; (0.2 * rate) as usize];
+        x.extend(sing(&|t| if t < 0.28 { 6000.0 } else { 6150.0 }, 0.58, rate as f32));
+        x.extend(vec![0.0; (0.3 * rate) as usize]);
+        let heard = analyze(&x, rate as u32);
+        assert_eq!(heard.notes.len(), 2, "{}", note_table(&heard, None));
+        // the first is longer than both notes; the others have their middle in
+        // the first note or in the second
+        let mut wrong = Vec::new();
+        for join in ["join @0.22s..0.76s", "join @0.38s..0.57s", "join @0.39s..0.58s"] {
+            let mut req = Request::default();
+            for line in [join, "cut @0.36s", "cut @0.59s", "@0.475s pitch=+2"] {
+                req.read_line(line).unwrap();
+            }
+            let mut an = heard.clone();
+            an.cut(&req.cuts);
+            let (plans, warnings) = plan(&an, &req, &|_| 0.5);
+            let y = correct(&x, &x, &an, &plans).left;
+            // every 10 ms, but not where the reader's 40 ms lie across a border
+            let clear = |t: &f64| [0.2, 0.36, 0.48, 0.59, 0.78].iter().all(|b| (t - b).abs() > 0.035);
+            let places: Vec<f64> = (22..76).map(|k| 0.01 * k as f64).filter(clear).collect();
+            let moved: Vec<(f64, f64)> =
+                places.iter().map(|&t| (t, moved_at(&x, &y, t, rate).round())).collect();
+            let asked = |t: f64| if t > 0.36 && t < 0.59 { 200.0 } else { 0.0 };
+            let off = moved.iter().filter(|m| (m.1 - asked(m.0)).abs() >= 15.0).count();
+            println!("{join}: {off} of {} places wrong, {warnings:?}, {moved:.2?}", moved.len());
+            if off > 0 || !warnings.is_empty() {
+                wrong.push(join);
+            }
+        }
+        assert!(wrong.is_empty(), "{:?}", wrong);
+    }
+
+    #[test]
+    fn an_order_where_nothing_is_sung_moves_nothing_and_is_told() {
+        let mut x = sing(&|_| 6000.0, 0.3, 24000.0);
+        x.extend(vec![0.0; 9600]);
+        x.extend(sing(&|_| 6200.0, 0.3, 24000.0));
+        let mut an = analyze(&x, 24000);
+        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
+        let mut req = Request::default();
+        for line in ["join @0.4s..0.6s", "@0.5s pitch=+2", "@0.42s..0.58s pitch=+3"] {
+            req.read_line(line).unwrap();
+        }
+        an.cut(&req.cuts);
+        let (plans, warnings) = plan(&an, &req, &|_| 0.5);
+        assert!(plans.iter().all(|p| p.to == p.from), "{:?}", plans);
+        for time in ["join @0.4s..0.6s", "at @0.5s", "in @0.42s..0.58s"] {
+            assert!(warnings.iter().any(|w| w.contains(time)), "{}: {:?}", time, warnings);
+        }
+    }
+
     #[test]
     fn a_short_silenced_note_does_not_report_its_neighbours() {
         let x = sing(&|_| 6000.0, 1.0, 24000.0);

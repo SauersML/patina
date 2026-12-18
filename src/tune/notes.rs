@@ -285,14 +285,15 @@ fn sung_again(level: &[f64], min_note: usize, hop: f64) -> Vec<usize> {
 pub struct Cuts {
     /// A border here.
     pub cut: Vec<f64>,
-    /// What is sung from the first time to the second (`names`) is one note.
+    /// What is sung from the first time to the second is one note.
     pub join: Vec<(f64, f64)>,
 }
 
 /// A cut this close to a legato border the tuner heard moves that border: a
 /// hand puts it at the bottom of a dip, the tuner where the voice is back.
 const NUDGE_S: f64 = 0.100;
-/// A note cut shorter than this is a slip of the hand.
+/// A note cut shorter than this is a slip of the hand, and so is a join that
+/// reaches less far into a note.
 const SCRAP_S: f64 = 0.030;
 /// A cut between two notes closer than this is there already.
 pub(super) const CONSONANT_S: f64 = 0.100;
@@ -306,23 +307,28 @@ fn recut(
     hop: f64,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
-    for &(from, to) in &cuts.join {
-        let named = |s: &(usize, usize, bool)| names(from, to, s.0 as f64 * hop, s.1 as f64 * hop);
-        let first = spans.iter().position(named);
-        let last = spans.iter().rposition(named);
-        match (first, last) {
-            (Some(first), Some(last)) if first < last => {
-                spans[first].1 = spans[last].1;
-                spans.drain(first + 1..=last);
-            }
-            _ => warnings.push(format!(
+    let scrap = (SCRAP_S / hop).round() as usize;
+    for join in &cuts.join {
+        let (from, to) = ((join.0 / hop).round() as usize, (join.1 / hop).round() as usize);
+        let reached = |s: &(usize, usize, bool)| {
+            // (half: written in steps of 10 ms, a join can miss 5 of a note's 30 ms)
+            let least = scrap.min((s.1 - s.0).div_ceil(2)).min(to - from).max(1);
+            to.min(s.1) >= from.max(s.0) + least
+        };
+        let first = spans.iter().position(reached);
+        let last = spans.iter().rposition(reached);
+        if let (Some(first), Some(last)) = (first, last) {
+            // (where that is one note already, nothing changes)
+            spans[first].1 = spans[last].1;
+            spans.drain(first + 1..=last);
+        } else {
+            warnings.push(format!(
                 "tune: join @{}s..{}s finds no two notes to join",
-                from, to
-            )),
+                join.0, join.1
+            ));
         }
     }
     let nudge = (NUDGE_S / hop).round() as usize;
-    let scrap = (SCRAP_S / hop).round() as usize;
     let by_hand: Vec<usize> = cuts.cut.iter().map(|t| (t / hop).round() as usize).collect();
     for (i, (t, &at)) in cuts.cut.iter().zip(&by_hand).enumerate() {
         if spans.iter().any(|s| s.0 == at) {
@@ -770,7 +776,8 @@ mod tests {
         // what cannot be done is said and changes nothing
         assert_eq!(spans(&[1.07], &[]), (vec![c4, d4, g4], 1));
         assert_eq!(spans(&[0.01], &[]), (vec![c4, d4, g4], 1));
-        assert_eq!(spans(&[], &[(0.1, 0.2)]), (vec![c4, d4, g4], 1));
+        // and what is one note already needs no word
+        assert_eq!(spans(&[], &[(0.1, 0.2)]), (vec![c4, d4, g4], 0));
         // cut at the consonant between two notes: done already, nothing to say
         let mut c = vec![6000.0; 100];
         c.extend(vec![f64::NAN; 10]);
@@ -778,5 +785,128 @@ mod tests {
         let cuts = Cuts { cut: vec![0.525], ..Default::default() };
         let (notes, _, warnings) = detect(&track_of(&c), &cuts);
         assert_eq!((notes.len(), warnings.len()), (2, 0));
+    }
+
+    type Span = (usize, usize, bool);
+
+    /// Takes as the tuner hears them, in frames of 5 ms: two slurred notes and
+    /// one after a rest, a short note between two, two with a consonant between,
+    /// a short third with a note tied to it, the shortest note there is.
+    const TAKES: [&[Span]; 5] = [
+        &[(0, 56, false), (56, 116, true), (146, 206, false)],
+        &[(0, 60, false), (60, 74, true), (74, 140, true)],
+        &[(0, 60, false), (70, 130, false)],
+        &[(0, 60, false), (60, 120, true), (120, 134, true), (134, 194, true), (204, 240, false)],
+        &[(0, 60, false), (66, 72, false), (78, 130, false)],
+    ];
+
+    /// This take with one join and these cuts, and what is said about them.
+    fn by_hand(take: &[Span], (from, to): (usize, usize), cut: &[usize]) -> (Vec<Span>, Vec<String>) {
+        let secs = |at: usize| at as f64 * 0.005;
+        let mut pitch = vec![f64::NAN; take.last().unwrap().1];
+        take.iter().for_each(|s| pitch[s.0..s.1].fill(6900.0));
+        let mut spans = take.to_vec();
+        let cut = cut.iter().map(|&at| secs(at)).collect();
+        let said = recut(&mut spans, &Cuts { cut, join: vec![(secs(from), secs(to))] }, &pitch, 0.005);
+        (spans, said)
+    }
+
+    /// Every range on every take, with the notes it means: those it reaches
+    /// into by 30 ms, or by half of a note shorter than 60 ms, or by all the
+    /// range has. (The window writes a range in steps of 10 ms, and that can
+    /// take 5 ms off a note of 30.) `check` says whether it came out right.
+    fn every_join(check: impl Fn(&[Span], (usize, usize), &[Span]) -> Option<bool>) {
+        let (mut tried, mut wrong) = (0, Vec::new());
+        for take in TAKES {
+            let end = take.last().unwrap().1;
+            for (from, to) in (0..end).flat_map(|a| (a + 1..=end).map(move |b| (a, b))) {
+                let least = |s: &Span| 6.min(to - from).min((s.1 - s.0).div_ceil(2));
+                let meant = |s: &&Span| to.min(s.1) >= from.max(s.0) + least(s);
+                let meant: Vec<Span> = take.iter().filter(meant).copied().collect();
+                let Some(right) = check(take, (from, to), &meant) else { continue };
+                tried += 1;
+                if !right {
+                    wrong.push((take, from, to));
+                }
+            }
+        }
+        let some: Vec<_> = wrong.iter().step_by(wrong.len() / 4 + 1).collect();
+        assert!(tried > 100 && wrong.is_empty(), "{} of {} joins wrong: {:?}", wrong.len(), tried, some);
+    }
+
+    #[test]
+    fn after_a_join_it_is_one_note_from_end_to_end() {
+        every_join(|take, range, meant| {
+            let [first, .., last] = meant else { return None };
+            let mut want = take.to_vec();
+            want.retain(|s| s.1 <= first.0 || s.0 >= last.1);
+            want.push((first.0, last.1, first.2));
+            want.sort();
+            Some(by_hand(take, range, &[]) == (want, Vec::new()))
+        });
+    }
+
+    #[test]
+    fn what_lies_between_two_cuts_is_one_note_after_a_join() {
+        every_join(|take, (from, to), meant| {
+            let [first, .., last] = meant else { return None };
+            let (a, b) = (from.checked_sub(8)?, to + 8);
+            if a < first.0 + 6 || b + 6 > last.1 {
+                return None;
+            }
+            let (spans, said) = by_hand(take, (from, to), &[a, b]);
+            Some(said.is_empty() && spans.iter().any(|s| (s.0, s.1) == (a, b)))
+        });
+    }
+
+    #[test]
+    fn a_cut_inside_a_join_parts_it_there_and_changes_nothing_else() {
+        every_join(|take, (from, to), meant| {
+            let [first, .., last] = meant else { return None };
+            let mut others = take.to_vec();
+            others.retain(|s| s.1 <= first.0 || s.0 >= last.1);
+            let tied = others.iter().any(|s| s.0 == last.1 && s.2);
+            let inside = from.max(first.0) + 6..=to.min(last.1).checked_sub(6)?;
+            // at the last note's old border too: that gives it back
+            let places = inside.clone().step_by(9).chain([last.0]).filter(|at| inside.contains(at));
+            let mut places = places.peekable();
+            places.peek()?;
+            Some(places.all(|at| {
+                let mut want = others.clone();
+                match want.iter_mut().find(|s| s.1 == first.0) {
+                    // within 100 ms of a tied border a cut moves that border
+                    Some(before) if first.2 && at <= first.0 + 20 => before.1 = at,
+                    _ => want.push((first.0, at, first.2)),
+                }
+                want.push((at, last.1, take.iter().any(|s| (s.0..s.1).contains(&at))));
+                want.sort();
+                // so if the next note is tied and that near, its border is cut
+                // too: before this one, or after it with all that follow
+                let near = tied && last.1 <= at + 20;
+                let behind = others.iter().filter(|s| near && s.0 >= last.1 && s.2).map(|s| s.0);
+                let before = near.then_some(last.1).into_iter().chain([at]).collect();
+                let orders: [Vec<usize>; 2] = [before, [at].into_iter().chain(behind).collect()];
+                let want = (want, Vec::new());
+                orders.iter().all(|cut| by_hand(take, (from, to), cut) == want)
+            }))
+        });
+    }
+
+    #[test]
+    fn a_join_of_what_is_one_note_already_says_nothing() {
+        every_join(|take, range, meant| {
+            let [_] = meant else { return None };
+            Some(by_hand(take, range, &[]) == (take.to_vec(), Vec::new()))
+        });
+    }
+
+    #[test]
+    fn a_join_that_cannot_be_made_is_told_with_its_time() {
+        every_join(|take, (from, to), meant| {
+            let [] = meant else { return None };
+            let (spans, said) = by_hand(take, (from, to), &[]);
+            let time = format!("join @{}s..{}s", from as f64 * 0.005, to as f64 * 0.005);
+            Some(spans == take && said.len() == 1 && said[0].contains(&time))
+        });
     }
 }

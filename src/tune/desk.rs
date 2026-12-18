@@ -1095,6 +1095,64 @@ mod tests {
     }
 
     #[test]
+    fn a_join_shorter_than_its_notes_is_edited_like_a_long_one() {
+        let song = format!("{}tune lead join @0.92s..1.1s\n", SONG);
+        let mut an = take();
+        assert_eq!(asks(&song, &mut an).len(), 2, "{}", song);
+        // it goes with the note it made
+        assert_eq!(rewrite(&song, "lead", &an, &Change::PutBack(0)).unwrap(), SONG);
+        // a cut inside it is made and taken away again
+        let cut = rewrite(&song, "lead", &an, &Change::Cut(1.05)).unwrap();
+        assert_eq!(asks(&cut, &mut an).len(), 3, "{}", cut);
+        assert!((an.notes[1].start - 1.05).abs() < 1e-9, "{:?}", an.notes);
+        assert_eq!(rewrite(&cut, "lead", &an, &Change::Uncut(1)).unwrap(), song);
+    }
+
+    #[test]
+    fn a_join_made_here_takes_in_no_third_note() {
+        let spans = |an: &Analysis| -> Vec<(usize, usize, bool)> {
+            an.notes.iter().map(|n| (n.a, n.b, n.joined)).collect()
+        };
+        // four notes of 30 to 205 ms, slurred or with a consonant between
+        let (long, gaps) = ([6, 13, 17, 41], [0, 7]);
+        let (mut made, mut beside_short) = (0, 0);
+        for take in 0..4usize.pow(4) * 8 {
+            let mut line = Vec::new();
+            for k in 0..4 {
+                let cents = if k % 2 == 0 { 6900.0 } else { 8100.0 };
+                line.push((cents, long[take / 4usize.pow(k) % 4]));
+                line.push((REST, if k < 3 { gaps[take / 256 >> k & 1] } else { 0 }));
+            }
+            let first = heard(&line);
+            for k in 1..first.notes.len() {
+                // this border, and then those of the note it made
+                let (mut song, mut an) = (SONG.to_string(), first.clone());
+                while an.notes.len() > 1 {
+                    let k = k.min(an.notes.len() - 1);
+                    let mut want = spans(&an);
+                    let two = (want[k - 1], want.remove(k));
+                    want[k - 1].1 = two.1 .1;
+                    song = rewrite(&song, "lead", &an, &Change::Uncut(k)).unwrap();
+                    let cuts = request(&song, "lead", &Request::default()).unwrap().cuts;
+                    // it is written in steps of 10 ms, so up to 5 ms beside them
+                    let &(from, to) = cuts.join.last().unwrap();
+                    let off = (from - two.0 .0 as f64 * 0.005).abs();
+                    let off = off.max((to - two.1 .1 as f64 * 0.005).abs());
+                    assert!(off < 0.0051, "{:?}: {} s beside {:?}", line, off, two);
+                    beside_short += (k > 1 && want[k - 2].1 - want[k - 2].0 < 12
+                        || want.get(k).map_or(false, |s| s.1 - s.0 < 12)) as usize;
+                    an.cut(&cuts);
+                    assert_eq!((spans(&an), an.warnings.len()), (want, 0), "{:?}
+{}", line, song);
+                    made += 1;
+                }
+            }
+        }
+        println!("{made} joins made, {beside_short} of them beside a note under 60 ms");
+        assert!(made > 1000 && beside_short > 100, "{} {}", made, beside_short);
+    }
+
+    #[test]
     fn a_line_that_counts_past_the_last_note_names_its_notes_anew() {
         let line: Vec<(f64, usize)> =
             (0..5).map(|k| (6900.0 + 200.0 * (k % 2) as f64, 100)).collect();
@@ -1357,8 +1415,13 @@ mod tests {
 
     #[test]
     fn a_cut_lands_where_it_was_shown() {
-        for an in [take(), heard(&[(7200.0, 30), (7700.0, 100)])] {
-            let file = File::new("show", SONG);
+        // (in the third, the first two notes are one by a join shorter than both)
+        let join = format!("{}tune lead join @0.92s..1.1s\n", SONG);
+        let mut joined = heard(&[(6900.0, 200), (7100.0, 200), (6900.0, 200)]);
+        assert_eq!(asks(&join, &mut joined).len(), 2, "{:?}", joined.notes);
+        let short = heard(&[(7200.0, 30), (7700.0, 100)]);
+        for (song, an) in [(SONG, take()), (SONG, short), (join.as_str(), joined)] {
+            let file = File::new("show", song);
             let mut desk = Desk::open(&file.path()).unwrap();
             let old: Vec<f64> = an.notes.iter().map(|n| n.start).collect();
             let (mut moved, mut split) = (0, 0);
