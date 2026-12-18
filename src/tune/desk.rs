@@ -815,6 +815,9 @@ fn put_away(left: &Path, song: &Path, known: [&str; 2]) -> std::io::Result<Optio
     first_free(name, |to| places::place(left, to)).map(Some).map_err(stays)
 }
 
+/// An editor that has found a file to write in it has emptied it after so long.
+const AN_EDITOR: std::time::Duration = std::time::Duration::from_millis(10);
+
 /// The new file comes to the song's place, and what stood there has the new one's name
 /// then. If that isn't what had been read there, it goes back: somebody was faster. (An
 /// editor that has only opened it goes on writing in the song's file so.)
@@ -827,6 +830,8 @@ fn change_places(new: &Path, path: &Path, old: &Path, was: &str) -> std::io::Res
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the song is read-only, so it stays as it is"));
     }
     std::fs::set_permissions(new, may)?;
+    #[cfg(windows)]
+    let _held = places::hold(path)?;
     // (last of all, for a slow disk takes its time over the new one)
     if !is_read(path)? {
         return Ok(false);
@@ -834,11 +839,19 @@ fn change_places(new: &Path, path: &Path, old: &Path, was: &str) -> std::io::Res
     #[cfg(test)]
     tests::meanwhile();
     match places::exchange(new, path, old) {
-        // (a stick, where a file has one name only: a save in the same instant as ours is lost)
+        // (on Windows only a new file that somebody puts there in the same instant is lost, and on
+        // a stick, where a file has one name only, any save in it)
         Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return std::fs::rename(new, path).map(|()| true),
         done => done?,
     }
-    if is_read(new).unwrap_or(false) {
+    // (an editor may have found this file before ours took the name, and empties it only now)
+    let look_again = || {
+        #[cfg(test)]
+        tests::meanwhile();
+        std::thread::sleep(AN_EDITOR);
+        is_read(new)
+    };
+    if is_read(new).and_then(|same| if same { look_again() } else { Ok(false) }).unwrap_or(false) {
         return Ok(true);
     }
     #[cfg(test)]
@@ -1412,6 +1425,62 @@ mod tests {
         MEANWHILE.with_borrow_mut(|all| all.push(Box::new(move || assert_eq!(write(&path, SONG, &text), Ok(true)))));
         assert_eq!(write(&file.path(), SONG, &one), Ok(false));
         assert_eq!(file.text(), two);
+        assert_eq!(std::fs::read_dir(&file.0).unwrap().count(), 1, "a file was left behind");
+    }
+
+    /// An editor has found the song's file before ours takes the name, and empties it only once
+    /// we have looked at what came out.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn what_an_editor_writes_right_after_our_look_is_not_lost() {
+        let [ours, theirs] = ["90", "80"].map(|bpm| SONG.replace("120", bpm));
+        for swaps in [true, false] {
+            can_swap(swaps);
+            let file = File::new("late", SONG);
+            let editor = std::rc::Rc::new(RefCell::new(None));
+            let save = |editor: &RefCell<Option<std::fs::File>>, text: &str| {
+                if let Some(mut song) = editor.take() {
+                    song.set_len(0).unwrap();
+                    song.write_all(text.as_bytes()).unwrap();
+                }
+            };
+            let (path, finds) = (file.path(), editor.clone());
+            let (text, writes) = (theirs.clone(), editor.clone());
+            MEANWHILE.with_borrow_mut(|all| {
+                all.push(Box::new(move || *finds.borrow_mut() = Some(std::fs::File::options().write(true).open(path).unwrap())));
+                all.push(Box::new(move || save(&writes, &text)));
+            });
+            let saved = write(&file.path(), SONG, &ours);
+            // (if nobody has looked twice, they write now)
+            save(&editor, &theirs);
+            assert_eq!(file.text(), theirs, "their save is gone, and here one hears {saved:?}");
+            assert_eq!(saved, Ok(false));
+            assert_eq!(std::fs::read_dir(&file.0).unwrap().count(), 1, "a file was left behind");
+        }
+    }
+
+    /// On Windows an editor that writes in the song's file at that moment is told that it can't.
+    #[cfg(windows)]
+    #[test]
+    fn nobody_can_write_in_the_song_between_our_look_and_our_save() {
+        let file = File::new("held", SONG);
+        let path = file.path();
+        let ours = SONG.replace("120", "90");
+        MEANWHILE.with_borrow_mut(|all| {
+            all.push(Box::new(move || {
+                let turned_away = std::fs::write(path, "theirs").map_err(|e| e.raw_os_error());
+                assert_eq!(turned_away, Err(Some(32)), "they could save, and ours goes over it");
+            }))
+        });
+        assert_eq!(write(&file.path(), SONG, &ours), Ok(true));
+        assert_eq!(file.text(), ours);
+        // and right afterwards they can again
+        std::fs::write(file.path(), "theirs").unwrap();
+        // while they have it open to write, we say so, and nothing is written
+        let theirs = std::fs::File::options().append(true).open(file.path()).unwrap();
+        assert!(write(&file.path(), "theirs", &ours).is_err());
+        drop(theirs);
+        assert_eq!(file.text(), "theirs");
         assert_eq!(std::fs::read_dir(&file.0).unwrap().count(), 1, "a file was left behind");
     }
 
