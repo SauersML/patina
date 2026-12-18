@@ -3287,7 +3287,7 @@ fn parse_song_pass(
                             .map_err(|m| err(format!("growl={words}: {m}")))?;
                         inst_kind = Some(crate::physical::InstrumentKind::Growl(spec));
                     } else if opt == "guitar" || opt.starts_with("guitar=") {
-                        if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() {
+                        if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() || bowed.is_some() {
                             return Err(err("a track plays one instrument".into()));
                         }
                         let v = opt.strip_prefix("guitar=").unwrap_or("steel");
@@ -3301,7 +3301,7 @@ fn parse_song_pass(
                             },
                         )?);
                     } else if opt.starts_with("violin=") {
-                        if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() {
+                        if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() || bowed.is_some() {
                             return Err(err("a track plays one instrument".into()));
                         }
                         let v = opt.strip_prefix("violin=").unwrap_or("strad");
@@ -3315,7 +3315,7 @@ fn parse_song_pass(
                             },
                         )?);
                     } else if opt == "piano" || opt.starts_with("piano=") {
-                        if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() {
+                        if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() || bowed.is_some() {
                             return Err(err("a track plays one instrument".into()));
                         }
                         let v = opt.strip_prefix("piano=").unwrap_or("grand");

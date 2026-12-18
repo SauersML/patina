@@ -139,7 +139,6 @@ pub mod ui;
 pub mod host_params;
 #[cfg(feature = "app")]
 pub mod logic;
-#[cfg(any(feature = "app", feature = "au"))]
 mod json;
 #[cfg(any(feature = "app", feature = "au"))]
 pub mod sounds;
