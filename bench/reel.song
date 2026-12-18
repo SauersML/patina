@@ -1,0 +1,54 @@
+# Reel, a test and not music: the sampler plays two bounces of this song in
+# every way it has. songs/ covers the slice tracks (resample.song); most
+# other songs with a recording need a file that is not in the repo.
+#
+#   beats  0-4    the recordings: a drum loop, and the voice box alone
+#   beats  4-8    chop, choked, through the 12-bit converter
+#   beats  8-12   a crossfaded loop, under the drums in reverse
+#   beats 12-16   formant, the throat moving
+#   beats 16-20   psola
+#   beats 20-24   a tape stop through the slot's filter, and a fitted loop
+
+bpm 120
+gate 0.95
+tail 0
+automate reverb_wet
+0
+
+track beat kit=909 len=0.5
+BD CH SD CH BD BD SD OH
+
+track throat vox
+A2:2=HH-AA1-L-OW D3:2=AA1
+automate throat.vox_dry
+1
+automate throat.vox_level
+0
+
+bounce drums from 0..4 tracks=beat
+bounce voice from 0..4 tracks=throat
+
+track pads sample=@drums chop=8 root=C3 mono bits=12 rate=26040
+>4 C3:0.5 D3:0.5 C3:0.5 F#3:0.5 C#3:0.25 C#3:0.25 G3:0.5 E3:0.5 C3:0.5
+
+track hold sample=@voice root=A2 loop=0.3:0.8 xfade=0.1 attack=0.05 release=0.2
+>8 [A2 E3]:4
+
+track back sample=@drums reverse fixed gain=0.5
+>8 A3:4
+
+track kept sample=@voice root=A2 formant
+>12 E2:2 C3:2
+automate kept.smp_formant
+0 >14 5:2
+
+track still sample=@voice root=A2 psola
+>16 D3:2 F2:2
+
+track stop sample=@voice root=A2 cutoff=3000 res=1
+>20 A2:4
+automate stop.smp_pitch
+0 >21 -24:3
+
+track fit sample=@drums beats=2 fixed gain=0.5
+>20 C4:2 G4:2

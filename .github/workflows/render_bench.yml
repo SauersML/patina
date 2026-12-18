@@ -1,0 +1,76 @@
+name: render bench
+
+# What a pull request does to the songs: its base and head are built alike and
+# compared on every one of them (bench/compare.py). What the engine costs is
+# measured by the live bench.
+# A changed song is reported, not failed: only one that stops rendering fails.
+# The guitar's objective checks run on both when the guitar's own code changed.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "commit to compare against"
+        required: true
+        default: "main"
+  pull_request:
+    paths: ["src/**", "songs/**", "films/*/*.song", "Cargo.toml", "Cargo.lock", "bench/**", ".github/workflows/render_bench.yml"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    env:
+      BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      # The instrument without its window has almost no dependencies, so
+      # there is nothing worth caching; each build keeps one core busy.
+      - name: Build base and head
+        run: |
+          BASE=$(git merge-base HEAD "$(git rev-parse --verify -q "origin/$BASE" || echo "$BASE")")
+          git worktree add -q ../base "$BASE"
+          build="cargo build --release --no-default-features --example bounce --example guitar_check"
+          (cd ../base && $build) & $build; wait $!
+          # (what the guitar is made of; the engine and song.rs show in the songs)
+          git diff --quiet "$BASE" HEAD -- src/guitar src/physical.rs src/spectral.rs src/rng.rs examples/guitar_check.rs ||
+            echo "GUITAR=1" >> "$GITHUB_ENV"
+      - name: Every song
+        run: |
+          set -o pipefail
+          python3 bench/compare.py ../base/target/release/examples/bounce target/release/examples/bounce |
+            tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Guitar checks
+        if: env.GUITAR && !cancelled()
+        run: |
+          check() {
+            mkdir -p "$2"
+            { for n in "3 0" "5 0" "6 5" "6 0" "1 0"; do echo "couple $n steel"; done
+              for n in "6 0" "3 0" "2 0"; do echo "couple $n nylon"; done
+              for n in "6 0" "5 0" "4 0" "3 0" "2 0" "1 0" "6 5" "1 12"; do echo "note $n steel 0.8"; done
+              printf '%s\n' "body steel" "body nylon" "note 6 0 steel 1.0" "note 2 0 nylon 0.7" release \
+                "chain steel" "chain nylon" repluck harmonics "song songs/guitar.song"
+            } | xargs -P 4 -I{} sh -c "$1 {} > '$2/'\$(echo '{}' | tr ' /' '__')"
+          }
+          check ../base/target/release/examples/guitar_check checks/base
+          check target/release/examples/guitar_check checks/head
+          if diff -r checks/base checks/head > checks/diff; then
+            echo "Guitar checks: identical" >> "$GITHUB_STEP_SUMMARY"
+          else
+            { echo "Guitar checks: $(grep -c '^<' checks/diff) lines differ"; echo '```'; head -60 checks/diff; echo '```'; } |
+              tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: env.GUITAR && !cancelled()
+        with:
+          name: guitar-checks
+          path: checks/

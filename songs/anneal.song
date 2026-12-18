@@ -1,0 +1,36 @@
+# Anneal. Two bars of a dry beat, a crash, and everything stops. The crash
+# doesn't die: its tones fall into step, and out of it stands a chord. The
+# next blow is on the same five keys.
+
+bpm 84
+meter 4/4
+tail 1.5
+set reverb_wet=0.08 reverb_decay=0.7
+
+track beat kit=909 vel=0.9 gain=1.6
+(BD=X.....x..x...... SD=....X.......X..3 HH=x.x.x.x.x.x.x.x.)
+(BD=X.....x..x...... SD=....X.......X.59 HH=x.x.x.x.x.x.....)
+>m3 BD@1
+>m5 (BD=X.....x..x...... SD=....X.......X..3 HH=x.x.x.x.x.x.x.x.)x2
+(BD=X.....x..x...... SD=....X.......X... HH=x.x.x.x.x.x.x.x.)
+automate beat.hh_level
+1.7
+
+synth ground                    # a sine with its head against the ceiling
+  out = drive(sine(pitch) + 0.3*sine(pitch*2), 2.5) | lowpass(500hz)
+  attack = 4ms
+  release = 60ms
+
+track low synth=ground gain=0.8
+(D2:1.5 D2:0.75 D2:1.75)x2
+>m5 Bb1:1.5 Bb1:0.75 Bb1:1.75
+G1:1.5 G1:0.75 G1:1.75
+D2:1.5 D2:0.75 D2:1.75
+
+track crash synth=anneal after=4s heat=2 gain=0.9 reverb_send=0.25 release=0.06
+>m3 [Bb1 F2 C3 D3 A3]:7.5 R:0.5
+[Bb1 F2 C3 D3 A3]:4
+[G1 D2 Bb2 D3 A3]:4
+[D2 A2 E3 F3 C4]:4
+automate crash.lock
+0 >m5 1

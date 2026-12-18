@@ -1,0 +1,28 @@
+# Skipping Stone — a stone goes over a lake in C lydian, from 108 bpm down
+# to 54. Every skip is one note, the lake answers it.
+#
+# A demo of an echo in beats: the repeats are dotted eighths all the way,
+# though a dotted eighth is 0.42 s at the first skip and 0.83 s at the last.
+# Nobody worked that out, and nobody has to when the tempo changes.
+#
+#   beats  0-32  the throw, at speed
+#   beats 32-64  slower and lower, until it sinks
+
+bpm 108
+gate 0.9
+tail 8
+
+automate bpm
+108 R:32 54:32
+
+set echo_beats=0.75 echo_feedback=0.55 echo_tone=3500 echo_pingpong=0.8 reverb_wet=0.2
+
+track stone patch=musicbox vel=0.7 len=0.5 echo_send=0.7
+C5 G5 R:3 E5 B5 R:3 G5 D6 R:3 F#5 C6 R:3
+E5 B5 R:3 D5 A5 R:3 C5 G5 R:3 B4 F#5 R:3
+A4 E5 R:3 G4 D5 R:3 E4 B4 R:3 D4 A4 R:3
+C4 G4 R:7 C4:2
+
+track lake patch=dreampad vel=0.4 gain=0.6
+[C3 G3 E4]:8 [E3 B3 D4]:8 [A2 G3 C4]:8 [D3 A3 F#4]:8
+[F2 C3 A3]:8 [G2 D3 B3]:8 [C3 G3 D4]:16
