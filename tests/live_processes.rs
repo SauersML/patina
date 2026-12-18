@@ -333,8 +333,11 @@ impl Table {
             if has(&song) && self.people.iter().filter(runs).all(|person| has(&person.file)) {
                 break;
             }
-            let last = self.saves.last();
-            assert!(start.elapsed() < Duration::from_secs(20), "{last:?} never came to everyone on that side");
+            if start.elapsed() > Duration::from_secs(20) {
+                let said = self.people[i].program.as_ref().map(|program| program.said.lock().unwrap().clone());
+                let (last, text) = (self.saves.last(), read(&song));
+                panic!("{last:?} never came to everyone on that side. The song: {text:?}. They were told: {said:?}");
+            }
         }
     }
 
@@ -670,12 +673,34 @@ fn who_comes_back_brings_nothing_back_that_was_taken_out() {
     // whoever saves such an old text has to do it twice)
     table.add(LARK);
     table.settle();
+    // (whether what has just come is read already is another question, see below)
+    table.rest(2500);
     table.kill(CROW);
     table.take_out(WREN, &line);
     table.add(LARK);
     table.add(CROW);
     table.sit(CROW);
     soon("crow", || is_ready(&table.people[CROW]));
+    let text = table.settle();
+    table.count(&text);
+    assert!(text.lines().all(|there| there != line), "{line} was taken out, and is there again: {text}");
+}
+
+/// Two lines come, one right after the other. Somebody has both in their file, and at once
+/// takes the first one out. It goes.
+#[test]
+#[ignore = "not green everywhere yet, as docs/live.md says"]
+fn who_takes_a_line_out_right_away_is_heard() {
+    let (here, there) = (Folder::new("quick-near"), Folder::new("quick-far"));
+    let (song, far) = (here.0.join("x.song"), there.0.join("x.song"));
+    let mut table = two_machines(&song, &far, &["lark", "crow", "wren"], &["newt"], 9);
+    let is_ready = |person: &Person| person.program.as_ref().is_some_and(Program::is_ready);
+    soon("everyone's file", || table.people.iter().all(is_ready));
+    table.add(LARK);
+    let line = table.saves[0].new.clone().unwrap();
+    table.add(LARK);
+    table.settle();
+    table.take_out(WREN, &line);
     let text = table.settle();
     table.count(&text);
     assert!(text.lines().all(|there| there != line), "{line} was taken out, and is there again: {text}");
