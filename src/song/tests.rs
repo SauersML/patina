@@ -1,6 +1,8 @@
 use super::*;
 use crate::chorus::ChorusMode;
 use crate::oscillator::Waveform;
+use crate::voice_manager::VoiceManager;
+use std::sync::atomic::Ordering;
 
 /// Every key's ons and offs must alternate, each off after its on: an
 /// off that arrives while a LATER strike holds the key releases that
