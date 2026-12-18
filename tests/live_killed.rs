@@ -758,3 +758,40 @@ fn who_wrote_the_same_line_elsewhere_before_a_kill_is_heard() {
         assert_eq!(next.text().len(), before.len() + more.len(), "{n}: {}", next.text());
     }
 }
+
+/// crow's editor reads the file, and then takes a while. Meanwhile lark goes on, and each time that
+/// comes into crow's file. Then crow's program is killed, crow's editor saves, and the next one comes.
+/// crow had read none of what came since.
+#[test]
+fn who_read_the_file_long_before_a_kill_takes_nothing_out() {
+    let mut bad = Vec::new();
+    for since in [5, 20, 31, 40, 100, 300] {
+        for changes in [false, true] {
+            let mut three = Three::new(SONG);
+            let mut read = String::new();
+            for n in 0..20 + since {
+                if changes && n > 0 {
+                    let new = three.songs[LARK].text().replace(&format!("# at {}\n", n - 1), &format!("# at {n}\n"));
+                    writes(&mut three.songs[LARK], new);
+                } else {
+                    says(&mut three.songs[LARK], "# one\n", &format!("# at {n}\n"));
+                }
+                three.meet(&EVERYBODY);
+                three.songs[CROW].save();
+                if n == 19 {
+                    read = three.songs[CROW].text().to_string();
+                }
+            }
+            let note = three.songs[CROW].note(None);
+            let mut next = three.next("crow.bbbbb");
+            let now = next.text().to_string();
+            let is_known = finds(&mut next, &note, &with(&read, "# three\n", "# more\n"));
+            let all = with(&now, "# three\n", "# more\n");
+            println!("error: {since} texts since, changes {changes}: known {is_known}, right {}", next.text() == all);
+            if is_known && next.text() != all {
+                bad.push(format!("{since}, {changes}: {} of {} lines", next.text().lines().count(), all.lines().count()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "something went without a word: {bad:#?}");
+}
