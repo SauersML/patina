@@ -1400,3 +1400,68 @@ fn a_cable_passes_no_file_on_from_outside_the_folder() {
     assert!(why.starts_with("line 2: ../../mine.scl is not in the song's folder"), "{why}");
     assert!(passed.0.ended().is_none() && !window.news(0).text.contains("mine"));
 }
+
+/// Newt's program kept its notes in another folder for a while, or on another computer. So the one
+/// that is found here is from before Ada's lines, and Newt's file has them. Each of them stays,
+/// once, and what Newt has saved since is in the song or beside it.
+#[test]
+fn a_note_that_is_older_than_the_file_doubles_nothing() {
+    let mut bad = Vec::new();
+    for (many, new) in [(3, ""), (3, "# late\n"), (40, ""), (40, "# late\n")] {
+        let file = File::new("older", BASS);
+        let window = House::open(&file.path(), Some("ada")).unwrap();
+        let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        let note = note_of(&own).unwrap();
+        wait("Newt's file and its note", || says(&own) == BASS && note.is_file());
+        let old = std::fs::read(&note).unwrap();
+        for n in 0..many {
+            change(&window, "bpm 120\n", &format!("bpm 120\n# ada {n}\n"));
+        }
+        let now = window.news(0).text;
+        wait("all of it in Newt's file", || says(&own) == now);
+        kill(newt, &own);
+        std::fs::write(&note, &old).unwrap();
+        std::fs::write(&own, now + new).unwrap();
+        let (newt, _) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        let text = window.news(0).text;
+        let twice = (0..many).filter(|n| text.matches(&format!("# ada {n}\n")).count() != 1).count();
+        let is_there = new.is_empty() || text.matches(new).count() == 1 || newt.news(0).left.is_some();
+        if twice > 0 || !is_there {
+            bad.push(format!("{many} lines and {new:?}: {twice} not there once, the new one there: {is_there}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Ada changes the song in the window a dozen times while nothing can be written in its file, and
+/// then her program ends. Newt has heard them all. They stay, once, whoever comes next.
+#[test]
+fn what_the_window_said_and_could_not_write_stays() {
+    for name in ["ada", "robin"] {
+        let file = File::new("told", BASS);
+        let window = House::open(&file.path(), Some("ada")).unwrap();
+        let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        let note = note_of(&file.path()).unwrap();
+        wait("the note", || note.is_file() && says(&own) == BASS);
+        let away = note.with_extension("away");
+        std::fs::rename(&note, &away).unwrap();
+        std::fs::create_dir(&note).unwrap();
+        for n in 0..12 {
+            change(&window, "bpm 120\n", &format!("bpm 120\n# ada {n}\n"));
+        }
+        let now = window.news(0).text;
+        wait("Newt has heard them", || newt.news(0).text == now);
+        assert_eq!(file.text(), BASS);
+        drop(window);
+        std::fs::remove_dir(&note).unwrap();
+        std::fs::rename(&away, &note).unwrap();
+        let window = House::open(&file.path(), Some(name)).unwrap();
+        let all = || [window.news(0).text, newt.news(0).text, says(&own), file.text()];
+        let since = Instant::now();
+        while !all().iter().all(|text| *text == now) {
+            assert!(since.elapsed() < 2 * SOON, "{name}: {:?} and not {now:?}", all());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
