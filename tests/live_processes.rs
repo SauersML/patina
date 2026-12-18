@@ -438,7 +438,7 @@ impl Table {
         };
         let aside = |mark: &str| all.iter().any(|aside| brings(&self.watcher.edits[&aside.edit], mark));
         let gone: BTreeSet<&str> = self.saves.iter().filter_map(|save| save.gone.as_deref()).collect();
-        let (mut lost, mut away, mut twice, start) = (Vec::new(), 0, 0, Instant::now());
+        let (mut lost, mut away, mut waiting, mut twice, start) = (Vec::new(), 0, 0, 0, Instant::now());
         for save in &self.saves {
             let Some(new) = &save.new else { continue };
             // (an edit may be the word alone)
@@ -461,7 +461,18 @@ impl Table {
             let its = files.iter().filter(|(_, text)| text.contains(new)).map(|(name, _)| name.as_str());
             let its: Vec<&str> = its.collect();
             if its.iter().any(|file| self.is_told(file, start)) {
-                away += 1;
+                // Nobody had heard it but x.song, its writer was killed, and an editor saved over
+                // x.song before anybody came again. Somebody has to choose, and is told so.
+                let gone = self.kills.iter().find(|(who, at)| *who == save.who && *at > save.at).map(|(_, at)| *at);
+                let came = || self.said.iter().map(|(_, came, _)| *came);
+                let next = gone.and_then(|gone| came().filter(|at| *at > gone).min());
+                let is_over = |b: &Save| {
+                    b.who == "editor" && gone.is_some_and(|gone| b.at > gone) && !next.is_some_and(|next| b.at > next)
+                };
+                let waits = heard.is_empty() && its.contains(&"x.before.song") && self.saves.iter().any(is_over);
+                *(if waits { &mut waiting } else { &mut away }) += 1;
+                let and = if waits { ", and waits" } else { "" };
+                println!("{new} of {} is only in {}{and}", save.who, its.join(", "));
                 continue;
             }
             let killed =
@@ -490,6 +501,7 @@ impl Table {
             all.len(),
             marks - there.len()
         );
+        println!("{waiting} said, waiting for a decision");
         let took = |(who, came, said): &(&str, Instant, Arc<Mutex<Said>>)| {
             let said = said.lock().unwrap();
             let at = said.lines().position(|line| line.starts_with("You are "))?;
