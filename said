@@ -6,3 +6,7 @@ newt: line 68 is now  R:4 C5:3 B4:1 R:24
 newt: line 68 is now  R:4 C5:3 B4:1 A4:4 R:20
 newt: line 68 is now  R:4 C5:3 B4:1 A4:4 R:4 G4:3 R:13
 newt: line 68 is now  R:4 C5:3 B4:1 A4:4 R:4 G4:3 C5:1 R:12
+lark: lines 60-61 are now
+  60  # a new root each bar, so the E is its 5th, #5, 6th, b7, maj7, 9th, 4th, and at last the root
+  61  A1:4 G#1:4 | G1:4 F#1:4 | F1:4 D2:4 | B1:4 E1:4
+newt: line 69 is now  R:4 C5:3 B4:1 A4:4 R:4 G4:3 C5:1 R:4 D5:4 R:4
