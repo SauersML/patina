@@ -1,0 +1,23 @@
+name: guitar
+
+# Only on this branch: what a flush and two moves cost on three systems, and what happens
+# to a file's name meanwhile.
+on:
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  disks:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustc --edition 2021 -O disk_costs.rs
+      - run: ./disk_costs "$RUNNER_TEMP/disk"
