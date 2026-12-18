@@ -141,7 +141,7 @@ fn was(path: &Path, last: u64, stood: u64, new: u64) -> (u64, PathBuf) {
 /// any other. (Both by their hashes: what had been read in it, and what comes.)
 fn make_way(path: &Path, stood: u64, new: u64) -> io::Result<()> {
     let number = were(path).last().map_or(0, |(number, ..)| *number);
-    patiently(|| std::fs::rename(path, was(path, number, stood, new).1))
+    patiently(|| did(path, std::fs::rename(path, was(path, number, stood, new).1)))
 }
 
 /// What had been read in this file, which `is` something else by now or still the same: the last
@@ -152,9 +152,13 @@ pub(super) fn had_read(path: &Path, is: u64, remembers: impl Fn(u64) -> bool, no
     let read = |was: &PathBuf| std::fs::read(was).map_or(0, |text| hash(&text));
     let were: Vec<_> = were(&path).into_iter().map(|(_, stood, new, was)| (stood, new, read(&was))).collect();
     let wait: Vec<u64> = waiting(&path).iter().map(|text| hash(text)).collect();
-    // (killed before the new one had come here: it lies there, or it still has its first name.
-    // So this was made from the one that stood here)
-    let never_came = |new: u64| wait.contains(&new) || were.iter().any(|(_, it, was)| (*it, *was) == (new, new));
+    // (killed before the new one had come here: it still has the name of the one that is to make
+    // way, or it lies there and nothing has made way. So this was made from the one that stood here.
+    // But where it comes as a second name it may be here and still lie there too, once the place was
+    // free. Then the closer one of the two was read, and `outside_before` finds that)
+    let has_way = |new: u64| !cfg!(windows) && were.iter().any(|(_, it, was)| *it == new && *was != new);
+    let has_name = |new: u64| were.iter().any(|(_, it, was)| (*it, *was) == (new, new));
+    let never_came = |new: u64| new != is && !has_way(new) && (wait.contains(&new) || has_name(new));
     // (0: whoever put it there didn't know either)
     match were.iter().rev().find(|(stood, new, _)| *stood != 0 && *new != 0) {
         // (two that say the same: that is read once, and only what comes later is new)
@@ -244,9 +248,19 @@ fn meant(what: &str) -> Option<(u64, u64)> {
 
 /// A file that wasn't there before, with this text or not at all.
 fn begin(path: &Path, text: &[u8]) -> io::Result<()> {
-    let mut file = std::fs::File::options().write(true).create_new(true).open(path)?;
+    let mut file = did(path, std::fs::File::options().write(true).create_new(true).open(path))?;
     // (half a song would be taken for one that somebody has cut)
-    io::Write::write_all(&mut file, text).inspect_err(|_| drop(std::fs::remove_file(path)))
+    did(path, io::Write::write_all(&mut file, text)).inspect_err(|_| drop(std::fs::remove_file(path)))
+}
+
+/// All that changes something on the disk here goes through this, for a program may end after each
+/// of these steps. In the tests one does.
+pub(super) fn did<T>(_path: &Path, done: io::Result<T>) -> io::Result<T> {
+    #[cfg(test)]
+    if done.is_ok() {
+        tests::has_done(_path);
+    }
+    done
 }
 
 /// The same for the song's file, and it's whole from the first moment: an editor that finds
@@ -449,11 +463,12 @@ impl Sheet {
         for (what, ours) in beside(&path, ".tmp") {
             let (Some((_, meant)), Ok(text)) = (meant(&what), std::fs::read(&ours)) else { continue };
             let new = hash(&text);
-            // (the song has all of it. It may also be its file, under a second name. But if a
-            // whole one is only how the song begins, somebody has deleted the end)
+            // (the song has all of it. It may also be its file, under a second name, or one that
+            // has made way since. But if a whole one is only how the song begins, somebody has
+            // deleted the end)
             let has_it = if new == meant { song == text } else { song.starts_with(&text) };
-            if has_it {
-                let _ = std::fs::remove_file(ours);
+            if has_it || all.iter().any(|(.., was)| std::fs::read(was).is_ok_and(|there| there == text)) {
+                let _ = did(&ours, std::fs::remove_file(&ours));
                 continue;
             }
             let last = all.iter().rev().find(|(_, _, came, _)| *came == new);
@@ -611,7 +626,7 @@ impl Sheet {
                     continue;
                 }
                 // (on Windows somebody may still have it for themselves)
-                if is_there && std::fs::remove_file(&before.path).is_err() {
+                if is_there && did(&before.path, std::fs::remove_file(&before.path)).is_err() {
                     before.since = Instant::now();
                 } else {
                     i -= 1;
@@ -766,7 +781,7 @@ impl Sheet {
                     if hash(&std::fs::read(&path)?) != self.stood() {
                         return Ok(false);
                     }
-                    std::fs::rename(&new, &path).map(|()| true)
+                    did(&path, std::fs::rename(&new, &path)).map(|()| true)
                 }
                 done => done.map(|()| true),
             }
@@ -845,9 +860,11 @@ fn rename(from: &Path, to: &Path, how: u32) -> io::Result<()> {
     const NEVER: [i32; 3] = if cfg!(target_os = "macos") { [45, 102, 78] } else { [22, 95, 38] };
     let name = |path: &Path| CString::new(path.as_os_str().as_bytes());
     let (a, b) = (name(from)?, name(to)?);
+    #[cfg(test)]
+    tests::can(from, how)?;
     // SAFETY: both names end with a zero and live until the call is over.
     if unsafe { call(a.as_ptr(), b.as_ptr(), how) } {
-        return Ok(());
+        return did(to, Ok(()));
     }
     let why = io::Error::last_os_error();
     Err(if why.raw_os_error().is_some_and(|n| NEVER.contains(&n)) { io::ErrorKind::Unsupported.into() } else { why })
@@ -868,7 +885,7 @@ fn rename(_: &Path, _: &Path, _: u32) -> io::Result<()> {
 #[cfg(not(windows))]
 fn swap(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
     // (the new one is whole, so it may be found under that name if we end here)
-    std::fs::rename(new, was)?;
+    did(new, std::fs::rename(new, was))?;
     rename(was, path, SWAP).inspect_err(|_| drop(std::fs::rename(was, new)))
 }
 
@@ -886,7 +903,7 @@ fn place(file: &Path, path: &Path) -> io::Result<()> {
     }
     // SAFETY: both names end with a zero and live until the call is over.
     let done = unsafe { MoveFileExW(name(file).as_ptr(), name(path).as_ptr(), 0) != 0 };
-    if done { Ok(()) } else { Err(io::Error::last_os_error()) }
+    did(path, if done { Ok(()) } else { Err(io::Error::last_os_error()) })
 }
 
 #[cfg(not(windows))]
@@ -898,7 +915,7 @@ fn place(file: &Path, path: &Path) -> io::Result<()> {
         Ok(()) => return Ok(()),
         // (then as a second name, and the first one goes. To look whether the name is free
         // and then rename would replace what somebody has put there in between)
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => std::fs::hard_link(file, path),
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => did(path, std::fs::hard_link(file, path)),
         done => done,
     };
     match done {
@@ -909,7 +926,7 @@ fn place(file: &Path, path: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(io::ErrorKind::Unsupported.into()),
         done => done?,
     }
-    match std::fs::remove_file(file) {
+    match did(file, std::fs::remove_file(file)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         done => done,
     }
@@ -921,8 +938,8 @@ fn place(file: &Path, path: &Path) -> io::Result<()> {
 #[cfg(not(windows))]
 fn can_place(new: &Path, was: &Path) -> io::Result<()> {
     match rename(new, was, FREE) {
-        Ok(()) => std::fs::rename(was, new),
-        Err(_) if std::fs::hard_link(new, was).is_ok() || was.exists() => Ok(()),
+        Ok(()) => did(new, std::fs::rename(was, new)),
+        Err(_) if did(was, std::fs::hard_link(new, was)).is_ok() || was.exists() => Ok(()),
         Err(_) => Err(io::ErrorKind::Unsupported.into()),
     }
 }
@@ -963,7 +980,8 @@ fn give_way(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
     can_place(new, was)?;
     // (in one go: between a second name and the end of the first somebody's save would
     // go with it)
-    let away: fn(&Path, &Path) -> io::Result<()> = if cfg!(windows) { place } else { |a, b| std::fs::rename(a, b) };
+    let away: fn(&Path, &Path) -> io::Result<()> =
+        if cfg!(windows) { place } else { |a, b| did(a, std::fs::rename(a, b)) };
     match away(path, was) {
         // (a network drive may have done it all the same)
         Err(e) if path.exists() => {
@@ -1046,6 +1064,68 @@ pub(super) mod tests {
         stops.remove(n);
         drop(stops);
         panic!("stopped, as it should be: {at}");
+    }
+
+    /// A program that ends after so many steps on the disk, all of them about one file.
+    struct Ends {
+        file: PathBuf,
+        note: String,
+        /// What this disk is not to be able to do: `SWAP`, `FREE`.
+        cannot: Vec<u32>,
+        done: usize,
+        last: usize,
+        /// After so many of them somebody does this.
+        between: Option<(usize, Box<dyn FnOnce() + Send>)>,
+    }
+
+    static ENDS: std::sync::Mutex<Vec<Ends>> = std::sync::Mutex::new(Vec::new());
+
+    /// The files beside this one that are about it have its name in theirs, and its note has the
+    /// name that `note_of` gives.
+    fn is_about(ends: &Ends, path: &Path) -> bool {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let its = ends.file.file_name().unwrap().to_string_lossy();
+        path.parent() == ends.file.parent() && name.contains(&*its) || name.starts_with(&ends.note)
+    }
+
+    /// The ways in which a new file can come in the place of an old one, by what the disk can't do.
+    #[cfg(not(windows))]
+    pub const WAYS: [&[u32]; 3] = [&[], &[super::SWAP], &[super::SWAP, super::FREE]];
+    #[cfg(windows)]
+    pub const WAYS: [&[u32]; 1] = [&[]];
+
+    /// Whoever has this file ends after so many steps from now on.
+    pub fn ends(file: &Path, cannot: &[u32], last: usize, between: Option<(usize, Box<dyn FnOnce() + Send>)>) {
+        let note = super::noted::note_of(file).unwrap().file_stem().unwrap().to_string_lossy().into_owned();
+        let (file, cannot) = (file.to_path_buf(), cannot.to_vec());
+        let mut all = ENDS.lock().unwrap();
+        all.retain(|ends| ends.file != file);
+        all.push(Ends { file, note, cannot, done: 0, last, between });
+    }
+
+    pub fn has_ended(file: &Path) -> bool {
+        ENDS.lock().unwrap().iter().any(|ends| ends.file == file && ends.done >= ends.last)
+    }
+
+    pub fn has_done(path: &Path) {
+        let mut all = ENDS.lock().unwrap();
+        let Some(ends) = all.iter_mut().find(|ends| is_about(ends, path)) else { return };
+        ends.done += 1;
+        let (done, last) = (ends.done, ends.last);
+        let between = ends.between.take_if(|(after, _)| *after == done);
+        drop(all);
+        if let Some((_, between)) = between {
+            between();
+        }
+        if done == last {
+            panic!("stopped, as it should be, after {done} steps");
+        }
+    }
+
+    pub(super) fn can(path: &Path, how: u32) -> std::io::Result<()> {
+        let all = ENDS.lock().unwrap();
+        let cannot = all.iter().any(|ends| is_about(ends, path) && ends.cannot.contains(&how));
+        if cannot { Err(std::io::ErrorKind::Unsupported.into()) } else { Ok(()) }
     }
 
     /// This one changes in two steps on every disk, with a second in between.
@@ -1174,7 +1254,7 @@ pub(super) mod tests {
         std::fs::write(begun("x.newt.song", 4000, "bpm 91\n"), "bp").unwrap();
         std::fs::write(begun("x.crow.song", 3000, "bpm 66\n"), "bpm 66\n").unwrap();
         // (nobody has heard what Moth's file says, and it takes both to tell what that was
-        // made from)
+        // made from. Where the new one would have come as a second name it may be that one)
         leave("x.moth.song", 1000, "bpm 120\n");
         let moths = begun("x.moth.song", 3000, "bpm 121\n");
         std::fs::write(&moths, "bpm 121\n").unwrap();
@@ -1198,7 +1278,8 @@ pub(super) mod tests {
         let stood = had_read(&moth, hash(&std::fs::read(&moth).unwrap()), remembers, &[]);
         make_way(&moth, stood, new).unwrap();
         let last = super::were(&moth).pop().unwrap();
-        assert_eq!((last.1, last.2, std::fs::read_to_string(last.3).unwrap()), (had, new, "bpm 55\n".to_string()));
+        let read = if cfg!(windows) { had } else { new };
+        assert_eq!((last.1, last.2, std::fs::read_to_string(last.3).unwrap()), (read, new, "bpm 55\n".to_string()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

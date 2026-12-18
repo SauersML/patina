@@ -14,7 +14,7 @@
 use super::lines::{hash, is_edit};
 use super::page::Page;
 use super::past::{Knew, Past};
-use super::sheet::end_of;
+use super::sheet::{did, end_of};
 use super::{called, Song, LATELY, LATER};
 use crate::shelf::Shelf;
 use std::collections::BTreeMap;
@@ -278,8 +278,9 @@ pub(super) fn write(note: Option<&Path>, says: &str) -> io::Result<()> {
     }
     let new = note.with_extension(format!("{}.{}", std::process::id(), Shelf::READ));
     let folder = note.parent().map_or(Ok(()), std::fs::create_dir_all);
-    let there = folder.and_then(|()| std::fs::write(&new, format!("{:016x}\n{says}", hash(says.as_bytes()))));
-    there.and_then(|()| std::fs::rename(&new, note)).map_err(|e| {
+    let whole = format!("{:016x}\n{says}", hash(says.as_bytes()));
+    let there = folder.and_then(|()| did(&new, std::fs::write(&new, whole)));
+    there.and_then(|()| did(note, std::fs::rename(&new, note))).map_err(|e| {
         let _ = std::fs::remove_file(&new);
         io::Error::new(e.kind(), format!("{UNNOTED} {}: {e}", note.display()))
     })

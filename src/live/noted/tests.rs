@@ -2,7 +2,7 @@
 //! it hears what they have saved. And notes that aren't whole.
 
 use super::super::house::House;
-use super::super::sheet::tests::{hold_every_step, stop, stopped};
+use super::super::sheet::tests::{ends, has_ended, hold_every_step, stop, stopped, WAYS};
 use super::{find, note_of, write};
 use crate::hand::Splice;
 use std::path::{Path, PathBuf};
@@ -83,6 +83,167 @@ fn comes_back(dir: &Path, window: House, lines: &[&str], what: &str) {
     assert!(crow.news(0).left.is_none(), "{what}: {:?}", crow.news(0).left);
     drop((crow, window));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Somebody saves a text in a file: as a new file in its place, or in the same one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Saves {
+    Not,
+    Anew,
+    There,
+}
+
+fn save(path: &Path, text: &str, how: Saves) {
+    match how {
+        Saves::Not => {}
+        Saves::Anew => {
+            let new = path.with_extension("new");
+            std::fs::write(&new, text).unwrap();
+            std::fs::rename(&new, path).unwrap();
+        }
+        Saves::There => std::fs::write(path, text).unwrap(),
+    }
+}
+
+/// When a program ends: while its file gets a new text, while it takes over the file of one that
+/// was killed before, or while the song's own file gets one. Then somebody else is there who goes
+/// on, or nobody.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum When {
+    New,
+    Back,
+    Song,
+    Alone,
+}
+
+/// The program ends after so many steps on the disk. Before that somebody has saved a line in the
+/// file, just after the new text had begun to come. After it they save one more. The next program
+/// finds it all, once. Gives back whether it had as many steps to do.
+fn ends_there(when: When, cannot: &'static [u32], last: usize, saves: [Saves; 2]) -> Result<bool, String> {
+    let what = format!("{when:?}, a disk without {cannot:?}, step {last}, {saves:?}");
+    let dir = folder(&format!("{when:?}-{}-{last}-{:?}-{:?}", cannot.len(), saves[0], saves[1]));
+    let song = dir.join("x.song");
+    std::fs::write(&song, BASS).unwrap();
+    let window = House::open(&song, Some("ada")).unwrap();
+    let is_own = matches!(when, When::New | When::Back);
+    let mut other = (when != When::Alone).then(|| {
+        let name = if is_own { "crow" } else { "robin" };
+        if is_own {
+            return House::join(&song, Some(name), SOON).unwrap().0;
+        }
+        House::open(&song, Some(name)).unwrap()
+    });
+    let path = if is_own { dir.join("x.crow.song") } else { song.clone() };
+    wait("the file and its note", || text(&path) == BASS && !find(&path).is_empty());
+    let (mut lines, mut read) = (vec!["# later\n"], BASS.to_string());
+    if when == When::Back {
+        stop(&path, "somebody has saved");
+        read += "# first\n";
+        lines.push("# first\n");
+        save(&path, &read, Saves::There);
+        wait("the save", || stopped(&path));
+        drop(other.take());
+    }
+    let early = (saves[0] != Saves::Not).then(|| {
+        read += "# early\n";
+        lines.push("# early\n");
+        let (path, read) = (path.clone(), read.clone());
+        (1, Box::new(move || save(&path, &read, saves[0])) as Box<dyn FnOnce() + Send>)
+    });
+    ends(&path, cannot, last, early);
+    says(&window, "track bass\n", "# ada\n");
+    lines.push("# ada\n");
+    if when == When::Back {
+        other = House::join(&song, Some("crow"), SOON).ok().map(|(house, _)| house);
+    }
+    let since = Instant::now();
+    while !has_ended(&path) {
+        // (the old ones go after two seconds, and those are steps too)
+        if since.elapsed() > Duration::from_millis(3500) {
+            drop((other, window));
+            std::fs::remove_dir_all(&dir).unwrap();
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // (they have the file open: if there is none just now they go on from what they had read)
+    let has = Some(text(&path)).filter(|text| !text.is_empty()).unwrap_or(read) + "# more\n";
+    if saves[1] != Saves::Not {
+        save(&path, &has, saves[1]);
+        lines.push("# more\n");
+    }
+    // (the song's own file goes with ada's program, and then robin has it, who was there or comes)
+    let window = if is_own {
+        drop(other.take());
+        other = Some(House::join(&song, Some("crow"), SOON).map_err(|why| format!("{what}: {why}"))?.0);
+        window
+    } else {
+        drop(window);
+        other.take().map_or_else(|| House::open(&song, Some("robin")), Ok).unwrap()
+    };
+    says(&window, "bpm 120\n", "# later\n");
+    // (what ada wrote alone may lie beside the song, with a name, if the note hadn't got it yet)
+    let named = || if when == When::Alone { text(&dir.join("x.before.song")) } else { String::new() };
+    let is_whole = |text: &str| {
+        let (count, named) = (|line: &&&str| text.matches(**line).count(), named());
+        let there: Vec<_> = lines.iter().filter(|line| count(line) == 1).collect();
+        let long = BASS.len() + there.iter().map(|line| line.len()).sum::<usize>();
+        text.len() == long && lines.iter().all(|line| there.contains(&line) || named.contains(line))
+    };
+    let houses: Vec<&House> = other.iter().chain([&window]).collect();
+    let all = || houses.iter().map(|house| house.news(0).text).chain([text(&path), text(&song)]).collect::<Vec<_>>();
+    let since = Instant::now();
+    while !all().iter().all(|text| is_whole(text)) {
+        if since.elapsed() > Duration::from_secs(10) {
+            let left: Vec<_> = houses.iter().map(|house| house.news(0).left).collect();
+            return Err(format!("{what}: the file said {has:?}, and then {:?}, {left:?}", all()));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let left: Vec<_> = houses.iter().filter_map(|house| house.news(0).left).collect();
+    if left.is_empty() != named().is_empty() {
+        return Err(format!("{what}: all is there, and {left:?} is said, with {:?} beside it", named()));
+    }
+    drop((other, window));
+    std::fs::remove_dir_all(&dir).unwrap();
+    Ok(true)
+}
+
+/// Every step on the disk may be a program's last, on every kind of disk, and somebody may save
+/// before that and after.
+#[test]
+fn who_ends_after_any_step_on_the_disk_loses_nothing() {
+    let (not, anew, there) = (Saves::Not, Saves::Anew, Saves::There);
+    let saves = [[not, not], [anew, not], [not, anew], [not, there], [there, there]];
+    let mut all = Vec::new();
+    for when in [When::New, When::Back, When::Song, When::Alone] {
+        for cannot in WAYS {
+            all.extend(saves.map(|saves| (when, cannot, saves)));
+        }
+    }
+    let count = all.len();
+    let (all, bad) = (std::sync::Mutex::new(all), std::sync::Mutex::new(Vec::new()));
+    let tried = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..32 {
+            scope.spawn(|| loop {
+                let Some((when, cannot, saves)) = all.lock().unwrap().pop() else { return };
+                for last in 1.. {
+                    match ends_there(when, cannot, last, saves) {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(why) => bad.lock().unwrap().push(why),
+                    }
+                    tried.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    });
+    let (mut bad, tried) = (bad.into_inner().unwrap(), tried.into_inner());
+    bad.sort();
+    println!("{tried} ends in {count} rows, {} of them bad", bad.len());
+    assert!(tried > 5 * count, "only {tried} ends in {count} rows");
+    assert!(bad.is_empty(), "{} of {tried}:\n{}", bad.len(), bad.join("\n"));
 }
 
 #[test]
