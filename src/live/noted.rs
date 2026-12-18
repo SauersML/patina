@@ -29,6 +29,14 @@ const MOST: usize = 1 << 16;
 /// So many texts are compared at once.
 const FEW: usize = 32;
 
+/// So many texts the note tells of, if they fit into so many bytes. Somebody who plays puts dozens
+/// there within seconds, and whoever has the file open may have read any of them.
+const MANY: usize = 1000;
+const LONG: usize = 3 << 14;
+
+/// To find out what stood in the file long ago, so many bytes of text are made again at most.
+const WORK: usize = 1 << 26;
+
 /// Before a song's first line: there were more.
 const CUT: &str = "-";
 
@@ -49,12 +57,75 @@ pub(super) struct Noted {
     /// It held these too, whose and which: a program of mine that is gone had them, and nobody has
     /// heard of them. What they changed is new in the file.
     lost: Vec<(String, usize)>,
+    /// What the note says of it: its hash, and in what it differs from the one before.
+    says: String,
+}
+
+/// The last texts that stood in the file.
+#[derive(Clone, Default)]
+pub(super) struct Notes {
+    texts: Vec<Noted>,
+    /// How many edits of each maker the one before the first of them held.
+    had: BTreeMap<String, usize>,
+    /// There were more of them, and those are gone.
+    cut: bool,
+}
+
+/// How many edits of each maker a text held, by what is said of it and by the one before.
+fn told(had: &mut BTreeMap<String, usize>, says: &str) {
+    for (who, n) in says.split(' ').filter(|word| !is_single(word)).filter_map(|word| word.rsplit_once('/')) {
+        had.insert(who.to_string(), n.parse().unwrap_or(0));
+    }
+}
+
+/// Is it said of a single edit?
+fn is_single(word: &str) -> bool {
+    word.starts_with(['+', '!'])
+}
+
+/// The same line for a text that comes first, so that it tells of all that was held.
+fn first_line(had: &BTreeMap<String, usize>, says: &str) -> String {
+    let mut had = had.clone();
+    told(&mut had, says);
+    let mut out = says.split(' ').next().unwrap_or_default().to_string();
+    had.iter().for_each(|(who, n)| out += &format!(" {who}/{n}"));
+    says.split(' ').filter(|word| is_single(word)).for_each(|word| out += &format!(" {word}"));
+    out
+}
+
+/// Pages one after another, each from the one before as far as that goes.
+struct Pages<'a> {
+    song: &'a Song,
+    /// The edits that the last one had.
+    had: Vec<bool>,
+    /// What it was after some of them.
+    after: Vec<(usize, Page)>,
+}
+
+impl Pages<'_> {
+    fn text(&mut self, noted: &Noted) -> String {
+        let (order, edits) = (&self.song.order, &self.song.edits);
+        let same = order.iter().take_while(|i| self.had[**i] == noted.knows(**i)).count();
+        self.after.retain(|(done, _)| *done <= same);
+        let (done, mut page) = self.after.last().cloned().unwrap_or_default();
+        let end = order.iter().rposition(|i| noted.knows(*i)).map_or(0, |last| last + 1);
+        for (n, i) in order.iter().enumerate().skip(done) {
+            self.had[*i] = noted.knows(*i);
+            if self.had[*i] {
+                page.apply(*i, edits);
+            }
+            if n < end && (n + 1) % FEW == 0 {
+                self.after.push((n + 1, page.clone()));
+            }
+        }
+        page.text(edits)
+    }
 }
 
 impl Noted {
     pub fn new(knew: Knew, text: &str, made: Option<usize>) -> Self {
         let text_too = made.map(|_| text.to_string());
-        Self { is: hash(text.as_bytes()), knew, made, text: text_too, lost: Vec::new() }
+        Self { is: hash(text.as_bytes()), knew, made, text: text_too, lost: Vec::new(), says: String::new() }
     }
 
     fn knows(&self, edit: usize) -> bool {
@@ -65,10 +136,49 @@ impl Noted {
 impl Song {
     /// This stands in the file now. Or it did just `before` what stands there now.
     pub(super) fn notes(&mut self, noted: Noted, before: bool) {
-        self.noted.insert(self.noted.len() - usize::from(before && !self.noted.is_empty()), noted);
-        let many = self.noted.len().saturating_sub(LATELY);
-        self.noted_cut |= many > 0;
-        self.noted.drain(..many);
+        let at = self.noted.texts.len() - usize::from(before && !self.noted.texts.is_empty());
+        self.noted.texts.insert(at, noted);
+        self.say_from(at);
+        let Notes { texts, had, cut } = &mut self.noted;
+        // (what is that old is found again if somebody asks for it)
+        texts.iter_mut().rev().skip(LATELY).take(2).for_each(|noted| noted.text = None);
+        let mut long: usize = texts.iter().map(|noted| noted.says.len() + 1).sum();
+        let mut gone = 0;
+        while texts.len() - gone > MANY || texts.len() - gone > LATELY && long > LONG {
+            told(had, &texts[gone].says);
+            long -= texts[gone].says.len() + 1;
+            gone += 1;
+        }
+        *cut |= gone > 0;
+        texts.drain(..gone);
+    }
+
+    /// Say anew what the note tells of these texts.
+    fn say_from(&mut self, at: usize) {
+        let mut had = self.noted.had.clone();
+        self.noted.texts[..at].iter().for_each(|noted| told(&mut had, &noted.says));
+        for n in at..self.noted.texts.len() {
+            let says = self.say(&self.noted.texts[n], &mut had);
+            self.noted.texts[n].says = says;
+        }
+    }
+
+    /// What the note says of this text, if the one before it `had` so many edits of each maker.
+    fn say(&self, noted: &Noted, had: &mut BTreeMap<String, usize>) -> String {
+        let mut out = format!("{:016x}", noted.is);
+        for (who, own) in self.makers.iter().filter(|(who, _)| !who.is_empty()) {
+            let first = own.iter().take_while(|i| noted.knows(**i)).count();
+            if had.get(who).copied().unwrap_or(0) != first {
+                out += &format!(" {who}/{first}");
+                had.insert(who.clone(), first);
+            }
+            let single = (first..own.len()).filter(|n| noted.knows(own[*n]));
+            single.for_each(|n| out += &format!(" +{who}/{}", n + 1));
+            let made = noted.made.and_then(|made| own.iter().position(|i| made == *i));
+            made.into_iter().for_each(|n| out += &format!(" !{who}/{}", n + 1));
+        }
+        noted.lost.iter().for_each(|(who, n)| out += &format!(" +{who}/{n}"));
+        out
     }
 
     /// The note for the file. If this version is to come there next, it tells of that too. A
@@ -78,25 +188,20 @@ impl Song {
     /// another song begins, with a `-` if more texts stood there before these. The last lines are the
     /// song's last edits.
     pub fn note(&self, next: Option<(usize, &str)>) -> String {
-        let next = next.map(|(version, text)| Noted::new((version, Vec::new()), text, None));
-        let mut had: BTreeMap<&str, usize> = BTreeMap::new();
+        let Notes { texts, had, cut } = &self.noted;
         let mut out = self.began_with.clone();
-        if self.noted_cut {
+        if *cut {
             out += &format!("{CUT}\n");
         }
-        for noted in self.noted.iter().chain(&next) {
-            out += &format!("{:016x}", noted.is);
-            for (who, own) in self.makers.iter().filter(|(who, _)| !who.is_empty()) {
-                let first = own.iter().take_while(|i| noted.knows(**i)).count();
-                if had.insert(who, first).unwrap_or(0) != first {
-                    out += &format!(" {who}/{first}");
-                }
-                let single = (first..own.len()).filter(|n| noted.knows(own[*n]));
-                single.for_each(|n| out += &format!(" +{who}/{}", n + 1));
-                let made = own.iter().position(|i| noted.made == Some(*i));
-                made.into_iter().for_each(|n| out += &format!(" !{who}/{}", n + 1));
-            }
-            noted.lost.iter().for_each(|(who, n)| out += &format!(" +{who}/{n}"));
+        if let Some((first, rest)) = texts.split_first() {
+            out += &first_line(had, &first.says);
+            out.push('\n');
+            rest.iter().for_each(|noted| out.extend([noted.says.as_str(), "\n"]));
+        }
+        if let Some((version, text)) = next {
+            let mut had = had.clone();
+            texts.iter().for_each(|noted| told(&mut had, &noted.says));
+            out += &self.say(&Noted::new((version, Vec::new()), text, None), &mut had);
             out.push('\n');
         }
         out + &self.may_be_unheard()
@@ -144,7 +249,11 @@ impl Song {
     /// it? Not if nobody remembers that, nor if they have gone on from a later one, or from one that
     /// is gone.
     pub fn goes_on_from(&self, file: &str, stood: u64) -> bool {
-        let read = self.had_read(stood).map(|past| self.with_what_came(past, file));
+        // (it says what stood there, so there is nothing new in it)
+        if self.is_old(file) {
+            return self.remembers(stood);
+        }
+        let read = self.had_read(stood, file).map(|past| self.with_what_came(past, file));
         self.remembers(stood) && !read.is_some_and(|past| past.may_be_older(file, true) || self.has_later(file, &past))
     }
 
@@ -212,8 +321,9 @@ impl Song {
         let (songs, found): (Vec<_>, Vec<_>) = songs.unzip();
         let (noted, all): (Vec<_>, Vec<_>) = found.into_iter().unzip();
         let first = noted.iter().position(|noted| !noted.is_empty());
-        self.noted_cut = first.is_some_and(|first| songs[first].lines().next() == Some(CUT));
-        self.noted = noted.concat();
+        let cut = first.is_some_and(|first| songs[first].lines().next() == Some(CUT));
+        self.noted = Notes { texts: noted.concat(), had: BTreeMap::new(), cut };
+        self.say_from(0);
         let known = self.known();
         all.concat().into_iter().rev().filter(|is| known.contains(is)).collect()
     }
@@ -222,10 +332,12 @@ impl Song {
     /// the hashes of all.
     fn find_noted(&self, song: &str) -> (Vec<Noted>, Vec<u64>) {
         let (mut had, mut all) = (BTreeMap::new(), Vec::new());
-        let mut noted: Vec<_> = song.lines().filter_map(|line| self.noted_in(line, &mut had, &mut all)).collect();
-        if noted.is_empty() {
-            return (noted, all);
+        let mut long_ago: Vec<_> = song.lines().filter_map(|line| self.noted_in(line, &mut had, &mut all)).collect();
+        if long_ago.is_empty() {
+            return (long_ago, all);
         }
+        // (whether it's this song the last ones show, and the others are looked at if it matters)
+        let mut noted = long_ago.split_off(long_ago.len().saturating_sub(LATELY));
         // (one page that is in all of them, for the way from the start is long)
         let done = self.order.iter().take_while(|i| noted.iter().all(|noted| noted.knows(**i))).count();
         let mut base = (done, Page::default());
@@ -241,8 +353,9 @@ impl Song {
             is_it || !noted.lost.is_empty()
         });
         // (if not one of them is whole, it's another song)
-        noted.retain(|_| is_ours);
-        (noted, all)
+        long_ago.append(&mut noted);
+        long_ago.retain(|_| is_ours);
+        (long_ago, all)
     }
 
     /// A line of a note.
@@ -286,43 +399,83 @@ impl Song {
         }
         let version = there.iter().take_while(|is| **is).count();
         let also = (version..there.len()).filter(|i| there[*i]).collect();
-        Some(Noted { is, knew: (version, also), made: saved.and_then(find), text: None, lost })
+        let (knew, made) = ((version, also), saved.and_then(find));
+        Some(Noted { is, knew, made, text: None, lost, says: String::new() })
     }
 
     /// What somebody can have read there while the text with this hash was the last one.
-    pub(super) fn noted_up_to(&self, stood: u64) -> Option<Past> {
-        let last = self.noted.iter().rposition(|noted| noted.is == stood)?;
-        Some(self.noted_before(last + 1))
+    /// (If the file says one of these texts it was that one, and the older ones don't matter)
+    pub(super) fn noted_up_to(&self, stood: u64, file: &str) -> Option<Past> {
+        let last = self.noted.texts.iter().rposition(|noted| noted.is == stood)?;
+        let is = hash(file.as_bytes());
+        let same = self.noted.texts[..=last].iter().rposition(|noted| noted.is == is && noted.lost.is_empty());
+        Some(self.past_of(&self.noted, last + 1, same.map_or(MANY, |same| last + 1 - same)))
     }
 
-    /// The first so many of them.
-    pub(super) fn noted_before(&self, count: usize) -> Past {
-        let (mut past, mut made, mut all) = (Past::default(), Vec::new(), Vec::new());
-        for noted in self.noted[..count].iter().rev() {
+    /// Does the file say one of the noted texts, and has the song heard all of that?
+    pub(super) fn is_old(&self, file: &str) -> bool {
+        let is = hash(file.as_bytes());
+        self.noted.texts.iter().any(|noted| noted.is == is && noted.lost.is_empty())
+    }
+
+    /// The last `many` of these texts up to there.
+    fn past_of(&self, notes: &Notes, to: usize, many: usize) -> Past {
+        let many = many.min((WORK / self.text.len().max(1)).max(LATELY));
+        let from = to.saturating_sub(many);
+        let (mut past, mut made) = (Past::default(), Vec::new());
+        let mut knew: Vec<Knew> = Vec::new();
+        for noted in notes.texts[from..to].iter().rev() {
             let (version, mut also) = noted.knew.clone();
-            let find = || self.page_in(version, &also).text(&self.edits);
-            let text = noted.text.clone().unwrap_or_else(find);
             also.extend(made.iter().filter(|edit| !noted.knows(**edit)));
             also.sort();
-            all.push(((version, also), text));
+            knew.push((version, also));
             made.extend(noted.made);
         }
-        all.into_iter().rev().for_each(|(knew, text)| past.add(knew, &text));
-        if self.noted_cut {
+        let mut pages = Pages { song: self, had: vec![false; self.edits.len()], after: Vec::new() };
+        for (noted, knew) in notes.texts[from..to].iter().zip(knew.into_iter().rev()) {
+            if let Some(text) = noted.text.clone().or_else(|| self.made_again(noted, &mut pages)) {
+                past.add(knew, &text);
+            }
+        }
+        if notes.cut || from > 0 {
             past.cut();
         }
         past
     }
 
+    /// The text, if it's the one that the note tells of.
+    fn made_again(&self, noted: &Noted, pages: &mut Pages) -> Option<String> {
+        let text = pages.text(noted);
+        (hash(text.as_bytes()) == noted.is || !noted.lost.is_empty()).then_some(text)
+    }
+
+    /// What the note says that can have been read in the file lately. What stood there before that
+    /// takes a while to find, so that waits until somebody has saved something (`go_back`).
+    pub(super) fn noted_lately(&mut self) -> Past {
+        let count = self.noted.texts.len();
+        self.long_ago = if count > LATELY { self.noted.clone() } else { Notes::default() };
+        self.past_of(&self.noted, count, LATELY)
+    }
+
+    /// Somebody has saved something, and may have read the file long ago.
+    pub(super) fn go_back(&mut self) {
+        let notes = std::mem::take(&mut self.long_ago);
+        if !notes.texts.is_empty() {
+            self.past = self.past_of(&notes, notes.texts.len(), MANY).and(&self.past);
+        }
+    }
+
     /// The text with this hash, if the note tells of it.
     pub(super) fn text_noted(&self, stood: u64) -> Option<String> {
-        self.noted.iter().rfind(|noted| noted.is == stood)?.text.clone()
+        let noted = self.noted.texts.iter().rfind(|noted| noted.is == stood)?;
+        let pages = || Pages { song: self, had: vec![false; self.edits.len()], after: Vec::new() };
+        noted.text.clone().or_else(|| self.made_again(noted, &mut pages()))
     }
 
     /// Did the text with this hash hold something that went with its program? Then the song has yet
     /// to hear of that, though the note tells of the text.
     pub(super) fn has_lost(&self, stood: u64) -> bool {
-        self.noted.iter().rfind(|noted| noted.is == stood).is_some_and(|noted| !noted.lost.is_empty())
+        self.noted.texts.iter().rfind(|noted| noted.is == stood).is_some_and(|noted| !noted.lost.is_empty())
     }
 
     /// Did the song say this when it came there, or was to?
@@ -333,7 +486,7 @@ impl Song {
 
     /// The hashes of all that the note tells of.
     pub(super) fn all_noted(&self) -> impl Iterator<Item = u64> + '_ {
-        self.noted.iter().map(|noted| noted.is)
+        self.noted.texts.iter().map(|noted| noted.is)
     }
 }
 
@@ -342,16 +495,11 @@ impl Song {
 fn end_of_song(song: &str) -> String {
     let all: Vec<&str> = song.lines().filter(|line| !["", CUT].contains(line)).collect();
     let (old, last) = all.split_at(all.len().saturating_sub(1));
-    let is_single = |word: &&str| word.starts_with(['+', '!']);
-    let words = old.iter().flat_map(|line| line.split(' ').skip(1)).filter(|word| !is_single(word));
-    let had: BTreeMap<&str, &str> = words.filter_map(|word| word.rsplit_once('/')).collect();
     let mut out = if old.len() > 1 || song.starts_with(CUT) { format!("{CUT}\n") } else { String::new() };
-    if let Some(line) = old.last() {
-        let mut words = line.split(' ');
-        out += words.next().unwrap_or_default();
-        had.iter().for_each(|(who, n)| out += &format!(" {who}/{n}"));
-        words.filter(is_single).for_each(|word| out += &format!(" {word}"));
-        out.push('\n');
+    if let Some((before, rest)) = old.split_last() {
+        let mut had = BTreeMap::new();
+        rest.iter().for_each(|line| told(&mut had, line));
+        out += &(first_line(&had, before) + "\n");
     }
     last.iter().for_each(|line| out += &format!("{line}\n"));
     out + "\n"

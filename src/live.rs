@@ -59,7 +59,7 @@ pub use lines::hash;
 pub use noted::note_of;
 
 use crate::hand::Splice;
-use noted::Noted;
+use noted::{Noted, Notes};
 use page::{said, Chars, Edit, Fate, Old, Page, Piece, What, Why};
 use past::{Knew, Past};
 use std::collections::{BTreeMap, HashSet};
@@ -230,9 +230,10 @@ pub struct Song {
     /// What the file said when nobody could place it, or was last made of that.
     unclear: Option<String>,
     /// The last texts that stood in the file, for whoever comes after us (live/noted.rs).
-    noted: Vec<Noted>,
-    /// There were more of them, and those are gone.
-    noted_cut: bool,
+    noted: Notes,
+    /// And those that the file may have been read from by somebody who has it open since before us,
+    /// until they have saved something.
+    long_ago: Notes,
     /// And the note that lay there when the song began with that file.
     began_with: String,
     links: BTreeMap<usize, Link>,
@@ -314,8 +315,8 @@ impl Song {
             mixed: Past::default(),
             late: None,
             unclear: None,
-            noted: Vec::new(),
-            noted_cut: false,
+            noted: Notes::default(),
+            long_ago: Notes::default(),
             began_with: String::new(),
             links: BTreeMap::new(),
             linked: 0,
@@ -571,6 +572,7 @@ impl Song {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
         }
+        self.go_back();
         let made = self.found(file, Some(when))?;
         if file == self.text {
             self.saved(self.version(), file.to_string());
@@ -590,11 +592,12 @@ impl Song {
         }
         let mut past = match self.late.take() {
             Some((what, past)) if what == stood => past,
-            _ => match self.had_read(stood) {
+            _ => match self.had_read(stood, file) {
                 Some(past) => self.with_what_came(past, file),
                 None => return Ok(None),
             },
         };
+        let is_old = self.is_old(file);
         let mut made = Ok(None);
         let (mut knew, text) = past.closest(file).unzip();
         // (whoever had the file before us may have heard it already. But if it's an old text, and
@@ -619,7 +622,8 @@ impl Song {
             self.past.add(knew, file);
             now.into_iter().for_each(|(knew, text)| self.past.add(knew, &text));
         }
-        self.late = Some((stood, past));
+        // (then this knows only a few of the texts)
+        self.late = Some((stood, past)).filter(|_| !is_old);
         made
     }
 
@@ -674,9 +678,9 @@ impl Song {
     /// What somebody can have read in the file while the text with this `hash` stood there last.
     /// (What was saved there later isn't in that. Only the note has them in the order in which
     /// they came: of `past` each text knows of every save, for whoever writes there now does)
-    fn had_read(&self, stood: u64) -> Option<Past> {
+    fn had_read(&self, stood: u64, file: &str) -> Option<Past> {
         let known = || self.past.up_to(stood).map(|past| self.older.and(&past));
-        self.noted_up_to(stood).or_else(known).or_else(|| self.recalled().up_to(stood))
+        self.noted_up_to(stood, file).or_else(known).or_else(|| self.recalled().up_to(stood))
     }
 
     /// Does the file leave nothing of the song, or next to nothing? An editor that has
@@ -756,8 +760,7 @@ impl Song {
             (self.older, self.mixed) = if is_known { self.older_with(made, &knew) } else { Default::default() };
             self.past = Past::default();
             if !is_known {
-                self.noted.clear();
-                self.noted_cut = false;
+                self.noted = Notes::default();
             }
             self.notes(Noted::new(knew.clone(), file, Some(made)), false);
             self.past.add(knew, file);
@@ -900,8 +903,8 @@ impl Song {
     }
 
     /// The same, and what the note says that stood there.
-    fn can_be_read(&self) -> Past {
-        self.noted_before(self.noted.len()).and(&self.recalled())
+    fn can_be_read(&mut self) -> Past {
+        self.noted_lately().and(&self.recalled())
     }
 
     /// The file says this, as the song did a while ago. (`unsaved` has something to
@@ -922,8 +925,9 @@ impl Song {
     /// is in it, `unsaved` has the song to write there. If nobody knows what had been read there,
     /// or it was something earlier or later, but it has all that others have written, it's the song from here on.
     pub fn adopt(&mut self, file: &str, stood: u64) -> Adopted {
-        let read = self.had_read(stood).filter(|past| !past.may_be_older(file, true) && !self.has_later(file, past));
+        let read = self.had_read(stood, file).filter(|past| !past.may_be_older(file, true) && !self.has_later(file, past));
         let is_known = read.is_some();
+        self.long_ago = Notes::default();
         self.past = read.unwrap_or_else(|| self.can_be_read());
         self.file = String::new();
         match self.past.closest(file) {
@@ -938,7 +942,7 @@ impl Song {
             }
             Some(_) if is_known => Adopted::New,
             Some(_) if self.lacks(file).iter().all(|(who, _)| [called(&self.me), ""].contains(&called(who))) => {
-                self.past = Past::default();
+                (self.past, self.long_ago) = Default::default();
                 self.past.add((self.version(), Vec::new()), &self.text);
                 Adopted::New
             }
@@ -951,7 +955,8 @@ impl Song {
 
     /// Did whoever saves this read the file before all that is known to have stood there? (Somebody
     /// had it before us, and an editor may still have it open since then.)
-    pub fn is_from_before(&self, file: &str) -> bool {
+    pub fn is_from_before(&mut self, file: &str) -> bool {
+        self.go_back();
         self.older.and(&self.past).may_be_older(file, false)
     }
 

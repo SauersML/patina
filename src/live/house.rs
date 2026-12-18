@@ -763,8 +763,8 @@ impl Host {
             }
             // (an editor may still have the file open that nobody could place, or one from before
             // all that is known)
-            let from_there = |song: &Song, text: &str| song.is_from_unclear(text) || song.is_from_before(text);
-            let is_unclear = |text: &&String| stood.is_none() && from_there(&self.inner.room.lock().song, text);
+            let from_there = |song: &mut Song, text: &str| song.is_from_unclear(text) || song.is_from_before(text);
+            let is_unclear = |text: &&String| stood.is_none() && from_there(&mut self.inner.room.lock().song, text);
             if let Some(text) = text.as_ref().ok().filter(is_unclear) {
                 match sheet.keep(text) {
                     Ok(there) => {
