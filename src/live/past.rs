@@ -187,12 +187,22 @@ impl Past {
         let with_text = |i: usize| (i, self.text(&self.texts[i].1));
         // Words decide where whole lines don't. But nobody has read what had only just come: they
         // went on from an older one, even if this one has more of their words. (If all of them
-        // are as new it was the oldest, and nothing goes that nobody saw)
-        let near = (0..far.len()).rev().filter(|i| far[*i] == least).map(with_text);
-        let (at, text) = near.min_by_key(|(i, text)| {
-            let is_new = self.can_have_read(*i, when) == Some(false);
+        // are as new it was the oldest, and nothing goes that nobody saw.) Unless all that came
+        // with it is still there: a program reads faster than that
+        let has_read = |i: usize| i > 0 && words::has_what_came(&with_text(i - 1).1, &with_text(i).1, file);
+        let near = (0..far.len()).rev().filter(|i| far[*i] == least);
+        let (at, text) = near.clone().map(with_text).min_by_key(|(i, text)| {
+            let is_new = self.can_have_read(*i, when) == Some(false) && !has_read(*i);
             (is_new, differs(text), if is_new { *i } else { 0 })
         })?;
+        // Two lines came, and the first of them was taken out: without both it's as many lines
+        // away. But who has the second one had read both, however long each of them is
+        let many = |i: usize, n: &u32| self.texts[i].1.iter().filter(|m| *m == n).count();
+        let mut more = has.clone();
+        self.texts[at].1.iter().for_each(|n| more[*n as usize] = more[*n as usize].saturating_sub(1));
+        let is_one = |i: usize, n: &u32| more[*n as usize] > 0 && many(i, n) > many(at, n);
+        let brings = |i: &usize| *i > at && self.texts[*i].1.iter().any(|n| is_one(*i, n));
+        let (at, text) = near.clone().filter(brings).find(|i| has_read(*i)).map_or((at, text), with_text);
         // A line that came later and has been changed since is one more in the file and one
         // less, so whole lines speak for the text before it. But who has changed it has read it.
         // (Two that were put there at the same moment look just like that, and both have to
@@ -266,6 +276,41 @@ mod tests {
             past.came(when);
             assert_eq!([from(&past, when + UNREAD / 2), from(&past, when + UNREAD * 2)], [old.to_string(), there.clone()]);
         }
+    }
+
+    /// Two lines come, and at the same moment somebody takes out the first one, or changes another
+    /// word of a line that has only just changed. They had read what came: it is in their file.
+    #[test]
+    fn who_has_what_has_just_come_has_read_it() {
+        let song = "bpm 120\ntrack bass\nC4:1 D4 E4\n".to_string();
+        let one = |line: &str| [song.clone(), format!("{song}{line}"), format!("{song}{line}# two\n")];
+        let word = [song.clone(), song.replace("E4", "G4"), song.replace("E4", "G4").replace("D4", "A4")];
+        for (texts, file) in [
+            (one("# one\n"), format!("{song}# two\n")),
+            (one("# one that is longer than the other\n"), format!("{song}# two\n")),
+            (one("A4:1 B4\n"), format!("{song}# two\n")),
+            (one("# one\n").map(|text| text.replace("# two", "(A4:1 B4)x2")), format!("{song}(A4:1 B4)x2\n")),
+            (word.clone(), word[2].replace("C4", "B4")),
+        ] {
+            for seconds in [0, 1, 4] {
+                let (mut past, when) = (Past::default(), SystemTime::now());
+                for (n, text) in texts.iter().enumerate() {
+                    past.add((n + 1, Vec::new()), text);
+                    past.came(if n == 0 { SystemTime::UNIX_EPOCH } else { when });
+                }
+                let read = past.closest_at(&file, Some(when + Duration::from_secs(seconds))).unwrap().1;
+                assert_eq!(read, texts[2], "{seconds} s later: {file}");
+            }
+        }
+        // (who has only the first one, and changes that, may have had it from there)
+        let mut past = Past::default();
+        let when = SystemTime::now();
+        for (n, text) in word.iter().enumerate() {
+            past.add((n + 1, Vec::new()), text);
+            past.came(when);
+        }
+        let read = past.closest_at(&word[1].replace("D4", "F4"), Some(when)).unwrap().1;
+        assert_eq!(read, word[1]);
     }
 
     /// Somebody changes a note in the same moment in which somebody else wishes something of it.

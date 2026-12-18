@@ -285,6 +285,22 @@ fn who_saves_the_same_note_at_once_takes_nothing_out() {
     wait("their A4", || window.news(0).text == theirs);
 }
 
+/// Two lines come into the file, and at once an editor takes the first of them out. It has the
+/// second one, so it had read both, and nobody puts the first one back.
+#[test]
+fn who_takes_a_line_out_as_the_next_one_comes_has_read_both() {
+    let file = File::new("as-one-comes", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    change(&window, "C4:1 D4\n", "C4:1 D4\n# one\n");
+    wait("the first line in the file", || file.text().contains("# one\n"));
+    change(&window, "# one\n", "# one\n# two\n");
+    wait("the second one", || file.text().contains("# two\n"));
+    let theirs = file.text().replace("# one\n", "");
+    file.save(&theirs);
+    wait("the first one to go", || window.news(0).text == theirs);
+    assert_eq!(file.text(), theirs);
+}
+
 /// What the hand has taken back is nobody's beginning any more.
 #[test]
 fn a_save_after_a_step_back_counts() {

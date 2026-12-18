@@ -383,6 +383,21 @@ pub(super) fn went_on(before: &str, there: &str, file: &str) -> bool {
     !came.is_empty() && came.iter().all(&mut became)
 }
 
+/// Does `file` still have all that `there` brought where `before` had something else or nothing,
+/// in the same place? Whoever wrote it had read that. (What was only taken out doesn't show.)
+pub(super) fn has_what_came(before: &str, there: &str, file: &str) -> bool {
+    let came = differences(there, before);
+    let kept = Kept::new(there, file);
+    let stands = |at: &Range<usize>| {
+        // (with the rest of a word, but not with the first one of the next line)
+        let (said, whole) = (&there[at.clone()], around(there, at.clone()));
+        let from = if said.starts_with(in_word) { whole.start } else { at.start };
+        let to = if said.ends_with(in_word) { whole.end } else { at.end };
+        kept.to(from..to).is_some()
+    };
+    came.iter().any(|(at, _)| there[at.clone()].contains(letter)) && came.iter().all(|(at, _)| stands(at))
+}
+
 /// Whether a line is still that one, with something put behind it or less than half of its
 /// words changed: of two new lines in one place neither is the other.
 fn is_still(old: &str, new: &str) -> bool {
