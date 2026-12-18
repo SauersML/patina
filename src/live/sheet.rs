@@ -166,7 +166,7 @@ pub(super) fn had_read(
     // other way round it would be gone without a word)
     let has_name = |new: u64| were.iter().any(|(_, it, was)| (*it, *was) == (new, new));
     let came = |before: Option<u64>, new: u64| {
-        new == is || !has_name(new) && (!wait.contains(&new) || has_all(before, new))
+        !has_name(new) && !wait.contains(&new)
     };
     let noted = (0..noted.len()).find(|i| came(noted.get(i + 1).copied(), noted[*i])).map(|i| noted[i]);
     // (0: whoever put it there didn't know either)
