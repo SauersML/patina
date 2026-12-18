@@ -779,6 +779,40 @@ fn what_never_got_into_the_file_is_not_lost() {
     wait("both changes", || house.news(0).text == two && file.text() == two);
 }
 
+/// Newt saved where the file had stood before, and the program was killed. The next one heard that and
+/// one line more, and was killed as well before the old file had gone. To the one after that it's no
+/// news: Newt's later line stays, what somebody has changed since does too, and nobody is told of a
+/// save that came too late.
+#[test]
+fn a_late_save_is_heard_once_however_many_programs_are_killed() {
+    let file = File::new("thrice", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    wait("Newt's file", || says(&own) == BASS);
+    change(&window, "C4", "E4");
+    let read = BASS.replace("C4", "E4");
+    wait("ada's note", || says(&own) == read);
+    kill(newt, &own);
+    let lies_there = || leave_of("x.newt.song", &file, 1000, BASS, &read, format!("{BASS}# late\n"));
+    lies_there();
+
+    let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    let all = format!("{read}# late\n");
+    wait("the late line", || window.news(0).text == all && says(&own) == all);
+    let all = format!("{all}# newt\n");
+    std::fs::write(&own, &all).unwrap();
+    wait("Newt's next line", || window.news(0).text == all && file.text() == all);
+    kill(newt, &own);
+    lies_there();
+    change(&window, "# late\n", "# later\n");
+
+    let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    let all = all.replace("# late\n", "# later\n");
+    file.has_only(&["x.newt.song", "x.song"]);
+    wait("the same in both files", || says(&own) == all && file.text() == all);
+    assert_eq!((window.news(0).text, newt.news(0).left), (all, None));
+}
+
 /// Newt's program was killed before it had read what Newt saved. The others have gone on
 /// since. Whoever comes back as Newt brings it, and nothing is taken back.
 #[test]

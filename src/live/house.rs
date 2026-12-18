@@ -742,8 +742,11 @@ impl Host {
             if let (Ok(text), Some(_)) = (&text, stood) {
                 let room = self.inner.room.lock();
                 let song = &room.song;
+                // (a program of mine that is gone has heard this save, and noted it first. The song has
+                // gone on since, and what came later was in no text that this one was made from)
+                let is_heard = sheet.is_left() && song.has_noted(text) && !song.has_lost(hash(text.as_bytes()));
                 // (it never got into the file, but the song has it from who made it)
-                if sheet.is_own() && (song.has_said(text) || song.has_noted(text)) {
+                if is_heard || sheet.is_own() && (song.has_said(text) || song.has_noted(text)) {
                     return;
                 }
                 stood = stood.filter(|what| song.remembers(*what));
