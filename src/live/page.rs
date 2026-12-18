@@ -110,7 +110,10 @@ impl Page {
                 Old::These(chars) => (chars.clone(), None),
                 Old::Between(left, right) => {
                     let new = &edits[i].brings[piece.new.clone()];
-                    let (chars, behind) = self.between(*left, *right, new, edits).map_err(|why| (p, why))?;
+                    // (what belongs to a note stands in its line)
+                    let in_line = is_behind(piece, new, edits).is_some();
+                    let found = self.between(*left, *right, new, in_line, edits);
+                    let (chars, behind) = found.map_err(|why| (p, why))?;
                     (chars, Some(behind))
                 }
             };
@@ -163,42 +166,76 @@ impl Page {
     fn torn(&self, places: &[[usize; 2]], was: &[bool], i: usize, edits: &[Edit]) -> Option<(usize, usize)> {
         let pieces = places.iter().zip(was).enumerate().filter(|(_, (_, was))| **was);
         pieces.flat_map(|(p, (ends, _))| ends.map(|k| (p, k))).find_map(|(p, k)| {
-            let makers = self.broken(k, edits)?;
-            let other = makers.iter().copied().find(|by| *by != i)?;
-            makers.iter().any(|by| *by != other).then_some((p, other))
+            // Who else wrote there, rather than the text it all began with
+            let other = |makers: &[usize]| {
+                let others = makers.iter().copied().filter(|by| *by != i);
+                others.clone().find(|by| *by != 0).or(others.min())
+            };
+            let word = self.broken(k, edits).and_then(|makers| {
+                let other = other(&makers)?;
+                makers.iter().any(|by| *by != other).then_some(other)
+            });
+            let arrow = || other(&self.astray(k, edits)?);
+            word.or_else(arrow).map(|other| (p, other))
         })
     }
 
     /// Whether there is no broken word at either end of these places.
     fn whole(&self, places: &[[usize; 2]], edits: &[Edit]) -> Vec<bool> {
-        places.iter().map(|ends| ends.iter().all(|k| self.broken(*k, edits).is_none())).collect()
+        let is_whole = |k: &usize| self.broken(*k, edits).is_none() && self.astray(*k, edits).is_none();
+        places.iter().map(|ends| ends.iter().all(is_whole)).collect()
+    }
+
+    /// A `>` right behind a note says where it glides, and anywhere else it is a jump. The one
+    /// this run begins with has become the other of the two: whose it is, and who did that.
+    fn astray(&self, k: usize, edits: &[Edit]) -> Option<[usize; 2]> {
+        let part = |run: &Run| &edits[run.by].brings[run.from..run.to];
+        let mark = self.runs[k..].iter().find(|r| r.stands()).filter(|r| part(r).starts_with('>'))?;
+        let left = self.runs[..k].iter().rev().find(|r| r.stands());
+        let note = note_of(mark.by, mark.from, edits);
+        if note.is_some() == left.is_some_and(|r| part(r).ends_with(words::in_word)) {
+            return None;
+        }
+        let gone = note.and_then(|(by, at)| self.runs[self.at(by, at)?].gone);
+        Some([mark.by, gone.or(left.map(|r| r.by)).unwrap_or(mark.by)])
     }
 
     /// Who made the word before this run, or in it, letter by letter, if no song can have it.
     fn broken(&self, k: usize, edits: &[Edit]) -> Option<Vec<usize>> {
-        let part = |run: &Run| &edits[run.by].brings[run.from..run.to];
-        // The word, up to the first characters that aren't in it
-        let mut near: Vec<(char, usize)> = Vec::new();
-        let left = self.runs[..k].iter().rev().filter(|r| r.stands());
-        for (c, by) in left.flat_map(|r| part(r).chars().rev().map(move |c| (c, r.by))) {
-            near.push((c, by));
-            if !words::in_word(c) {
-                break;
-            }
-        }
-        near.reverse();
-        let at: usize = near.iter().map(|(c, _)| c.len_utf8()).sum();
-        let right = self.runs[k..].iter().filter(|r| r.stands());
-        for (c, by) in right.flat_map(|r| part(r).chars().map(move |c| (c, r.by))) {
-            near.push((c, by));
-            if !words::in_word(c) {
-                break;
-            }
+        // The word, up to the first characters that aren't in it. In a chord it depends on the
+        // others in the line too
+        let (mut near, mut at) = self.near(k, |c| !words::in_word(c), edits);
+        if near.iter().any(|(c, _)| "[]>".contains(*c)) {
+            (near, at) = self.near(k, |c| c == '\n', edits);
         }
         let text: String = near.iter().map(|(c, _)| *c).collect();
         let word = words::broken(&text, at)?;
         let of_word = text.char_indices().zip(&near).filter(|((at, _), _)| word.contains(at));
         Some(of_word.map(|(_, (_, by))| *by).collect())
+    }
+
+    /// What stands before this run and from it on, each up to where it `stops`, with who made
+    /// it, and how many bytes of that are before it.
+    fn near(&self, k: usize, stops: impl Fn(char) -> bool, edits: &[Edit]) -> (Vec<(char, usize)>, usize) {
+        let part = |run: &Run| &edits[run.by].brings[run.from..run.to];
+        let mut near: Vec<(char, usize)> = Vec::new();
+        let left = self.runs[..k].iter().rev().filter(|r| r.stands());
+        for (c, by) in left.flat_map(|r| part(r).chars().rev().map(move |c| (c, r.by))) {
+            near.push((c, by));
+            if stops(c) {
+                break;
+            }
+        }
+        near.reverse();
+        let at = near.iter().map(|(c, _)| c.len_utf8()).sum();
+        let right = self.runs[k..].iter().filter(|r| r.stands());
+        for (c, by) in right.flat_map(|r| part(r).chars().map(move |c| (c, r.by))) {
+            near.push((c, by));
+            if stops(c) {
+                break;
+            }
+        }
+        (near, at)
     }
 
     /// Put back what stood there before the edit `of`, which may have been
@@ -284,12 +321,14 @@ impl Page {
     }
 
     /// Where something new goes: behind its left neighbour, or before the
-    /// right one if only that still stands. It may not break a line.
+    /// right one if only that still stands. It may not break a line, unless it is for the
+    /// middle of one.
     fn between(
         &mut self,
         left: Option<Chars>,
         right: Option<Chars>,
         new: &str,
+        in_line: bool,
         edits: &[Edit],
     ) -> Result<(Vec<Chars>, bool), Why> {
         // What is gone says more than what is in the way
@@ -312,7 +351,7 @@ impl Page {
             let byte = |run: &Run, at: usize| edits[run.by].brings.as_bytes()[at];
             let before = self.runs[..point].iter().rev().find(|r| r.stands()).map(|r| byte(r, r.to - 1));
             let after = self.runs[point..].iter().find(|r| r.stands());
-            if words::whole_lines(new, (before, after.map(|r| byte(r, r.from)))) {
+            if in_line || words::whole_lines(new, (before, after.map(|r| byte(r, r.from)))) {
                 return Ok((chars, behind));
             }
             let by = self.runs[..point].iter().rev().find(|r| r.stands()).or(after).map_or(0, |r| r.by);
@@ -376,10 +415,15 @@ impl Page {
     /// Where these characters are in the text, or what came in their place, and whether that
     /// is sure. None: they were never in it.
     pub fn place(&self, chars: &[Chars], edits: &[Edit]) -> Option<(Range<usize>, bool)> {
+        self.place_of(chars, false, edits)
+    }
+
+    /// The same, and of a note that is in a chord with others now only its `own` place.
+    pub fn place_of(&self, chars: &[Chars], own: bool, edits: &[Edit]) -> Option<(Range<usize>, bool)> {
         let mut chars = chars.to_vec();
         loop {
-            let (start, first) = chars.iter().find_map(|c| self.edge((c.by, c.from), false, edits))?;
-            let (end, last) = chars.iter().rev().find_map(|c| self.edge((c.by, c.to - 1), true, edits))?;
+            let (start, first) = chars.iter().find_map(|c| self.edge((c.by, c.from), false, own, edits))?;
+            let (end, last) = chars.iter().rev().find_map(|c| self.edge((c.by, c.to - 1), true, own, edits))?;
             let found = Some((start..end.max(start), first && last));
             if first && last {
                 return found;
@@ -394,7 +438,13 @@ impl Page {
     }
 
     /// Where this byte of an edit is, or the `end` of it, or of the word that came in its place.
-    pub fn edge(&self, (mut by, mut byte): (usize, usize), mut end: bool, edits: &[Edit]) -> Option<(usize, bool)> {
+    pub fn edge(
+        &self,
+        (mut by, mut byte): (usize, usize),
+        mut end: bool,
+        own: bool,
+        edits: &[Edit],
+    ) -> Option<(usize, bool)> {
         let mut sure = true;
         loop {
             let k = self.at(by, byte)?;
@@ -406,7 +456,7 @@ impl Page {
             if new.is_empty() {
                 return Some((before, false));
             }
-            let (word, is) = words::became(&old, &new, offset(&was, by, byte)?);
+            let (word, is) = words::became(&old, &new, offset(&was, by, byte)?, own);
             sure &= is;
             // Where nothing came it's before what is next, or behind the last
             let mut to = if end { word.end.saturating_sub(1) } else { word.start };
@@ -438,6 +488,29 @@ impl Page {
         let pair = both.chunks(2).find(|pair| has(&pair[0]) || has(&pair[1]))?;
         let (was, now) = if has(&pair[0]) { (&pair[0], &pair[1]) } else { (&pair[1], &pair[0]) };
         Some((was.clone(), now.clone()))
+    }
+}
+
+/// The note that this piece belongs to, if it is a length, a velocity or a glide behind one.
+pub(super) fn is_behind(piece: &Piece, new: &str, edits: &[Edit]) -> Option<Chars> {
+    let Old::Between(Some(note), _) = piece.old else { return None };
+    (new.starts_with(words::MARKS) && said(&[note], edits).ends_with(words::in_word)).then_some(note)
+}
+
+/// The last character of the note that this mark came behind. (A jump came behind none.)
+fn note_of(by: usize, at: usize, edits: &[Edit]) -> Option<(usize, usize)> {
+    let What::Pieces(pieces) = &edits[by].what else { return None };
+    let piece = pieces.iter().find(|piece| piece.new.contains(&at))?;
+    let brings = &edits[by].brings;
+    if piece.new.start < at {
+        let before = brings[piece.new.start..at].chars().next_back().filter(|c| words::in_word(*c))?;
+        return Some((by, at - before.len_utf8()));
+    }
+    match &piece.old {
+        // (a mark in a mark's place came behind the same as that one)
+        Old::These(chars) if said(chars, edits).starts_with(words::MARKS) => note_of(chars[0].by, chars[0].from, edits),
+        Old::These(_) => None,
+        Old::Between(..) => is_behind(piece, &brings[piece.new.clone()], edits).map(|note| (note.by, note.from)),
     }
 }
 
