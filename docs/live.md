@@ -21,6 +21,11 @@ If Patina is killed in the instant in which it writes x.song, and an editor save
 Patina starts again, your last line isn't in the song but in `x.before.song`. Patina says so at every
 start until that file is gone. `patina join x.song --take x.before.song` puts the line back, and what
 stood in its place stays under it as a comment.
+If an editor saves over a line that somebody else has only just changed, and Patina is killed right
+then, the change is taken out at the next start. Everybody in the song is told, with the line as it
+was: write it back from there.
+On disks where a file can have two names but two files can't change places in one step, a line that
+you change around a kill can come back in its old form beside the new one. Take out the old one.
 
 ## You
 
