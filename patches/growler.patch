@@ -1,0 +1,32 @@
+# Growler: a bass with one knob. `growl` takes it from a dull sub to a snarl:
+# the filter climbs, the drive stage bites, and oscillator 2, reset by
+# oscillator 1 at every cycle, slides up through its overtones. The mod
+# wheel opens it too. `room` is how far away it stands. Made for C1 to C3.
+macro growl=0.3 wheel cutoff=160..3600 resonance=0.3..1.6 shaper=0..18 osc2_pitch=0..19 osc_fm=0..0.2
+macro room reverb_wet=0..0.35
+waveform 2
+osc2_wave 2
+osc2_level 0.7
+osc3_wave 0
+osc3_pitch -12
+osc3_level 0.4
+sync 1
+key_sync 1
+sub 0.3
+mono 1
+glide 0.04
+attack 0.004
+decay 0.3
+sustain 0.85
+release 0.12
+filter_env 0.8
+filter_attack 0.002
+filter_decay 0.2
+filter_sustain 0.3
+filter_release 0.12
+key_track 0.4
+drive 1.6
+saturation 0.8
+vel_filter 1
+volume 0.5
+octave 2

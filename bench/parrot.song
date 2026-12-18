@@ -1,0 +1,22 @@
+# Parrot, a test and not music: everything that takes a recording from disk
+# plays the same one, bench/take.song as bench/compare.py recorded it.
+#
+#   beats  0-8    the voice box follows it, on each of its three circuits
+#   beats  8-16   the vocal tuner sings it in C minor
+#   beats 16-20   the sampler holds it across a chord
+
+bpm 120
+gate 0.95
+tail 0
+automate reverb_wet
+0
+
+track parrot vox wav=renders/bench-take.wav wav_at=0
+[A2 E3 A3]:4 [F2 C3 F3]:4
+automate vox_mode
+0 R:3 1 R:3 2
+
+track tuned vocal=renders/bench-take.wav at=8 scale=C:minor
+
+track keys sample=renders/bench-take.wav root=A2 loop=0.3:0.8
+>16 [A2 C3 E3]:4
