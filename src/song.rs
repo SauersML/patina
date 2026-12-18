@@ -1333,9 +1333,20 @@ pub fn load_song_with_patch(path: &str, patch: Option<&str>) -> Result<Song, Str
             name, path
         ));
     }
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("could not read song file '{}': {}", path, e))?;
+    let text = text_of(std::path::Path::new(path)).map_err(|e| format!("could not read song file {e}"))?;
     read_song(path, &text)
+}
+
+/// What a song's file says. If a byte in it is no text (from an old editor, or a disk that
+/// fails), this says where it is, so that somebody can mend it.
+pub(crate) fn text_of(path: &std::path::Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    String::from_utf8(bytes).map_err(|e| {
+        let good = String::from_utf8_lossy(&e.as_bytes()[..e.utf8_error().valid_up_to()]);
+        let (line, before) = good.split('\n').enumerate().last().unwrap_or((0, ""));
+        let place = if before.is_empty() { "its beginning".to_string() } else { format!("what follows `{before}`") };
+        format!("{}: line {}: {place} is no text. Write it again there, and save the file as UTF-8", path.display(), line + 1)
+    })
 }
 
 /// The song this text says, if it stands in the file at `path`: it finds what

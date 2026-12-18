@@ -766,7 +766,7 @@ pub(crate) fn fill(path: &Path, text: &[u8]) -> std::io::Result<()> {
 }
 
 pub(crate) fn read(path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| format!("{}: {}", path.display(), e))
+    crate::song::text_of(path)
 }
 
 /// Write beside the song, then let the two change places, if the song still says `was`.

@@ -1729,6 +1729,22 @@ fn typos_do_not_vanish() {
     assert!(e.starts_with("line 2:") && e.contains("no note here"), "{e}");
 }
 
+/// One wrong byte in a long song, and one can still find it.
+#[test]
+fn a_byte_that_is_no_text_is_found_by_its_line() {
+    let path = std::env::temp_dir().join(format!("patina-byte-{}.song", std::process::id()));
+    let says = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).unwrap();
+        load_song(path.to_str().unwrap()).err().unwrap()
+    };
+    let after = says(b"bpm 120\ntrack a\nC4 D4 # caf\xe9\nE4\n");
+    assert!(after.contains(": line 3: what follows `C4 D4 # caf` is no text"), "{after}");
+    let first = says(b"bpm 120\n\xfftrack a\nC4\n");
+    assert!(first.contains(": line 2: its beginning is no text"), "{first}");
+    std::fs::remove_file(&path).unwrap();
+    assert!(load_song(path.to_str().unwrap()).is_err());
+}
+
 #[test]
 fn parse_errors() {
     assert!(parse_song("track a\nnot_a_note\n").is_err());
