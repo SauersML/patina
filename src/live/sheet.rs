@@ -146,27 +146,37 @@ fn make_way(path: &Path, stood: u64, new: u64) -> io::Result<()> {
 
 /// What had been read in this file, which `is` something else by now or still the same: the last
 /// that came there of those in its note, or a text that the song `remembers`, or what the name of
-/// an older one says. 0: nothing says which it was.
-pub(super) fn had_read(path: &Path, is: u64, remembers: impl Fn(u64) -> bool, noted: &[u64]) -> u64 {
+/// an older one says. 0: nothing says which it was. (`has_all`: does the file have all that the
+/// second text brought where the first had something else?)
+pub(super) fn had_read(
+    path: &Path,
+    is: u64,
+    remembers: impl Fn(u64) -> bool,
+    noted: &[u64],
+    has_all: impl Fn(Option<u64>, u64) -> bool,
+) -> u64 {
     let path = end_of(path);
     let read = |was: &PathBuf| std::fs::read(was).map_or(0, |text| hash(&text));
     let were: Vec<_> = were(&path).into_iter().map(|(_, stood, new, was)| (stood, new, read(&was))).collect();
     let wait: Vec<u64> = waiting(&path).iter().map(|text| hash(text)).collect();
     // (killed before the new one had come here: it still has the name of the one that is to make
-    // way, or it lies there and nothing has made way. So this was made from the one that stood here.
-    // But where it comes as a second name it may be here and still lie there too, once the place was
-    // free. Then the closer one of the two was read, and `outside_before` finds that)
-    let has_way = |new: u64| !cfg!(windows) && were.iter().any(|(_, it, was)| *it == new && *was != new);
+    // way. Or it lies there, but where it comes as a second name it may be here too, and then
+    // nobody can tell which of the two this was made from. The new one only counts if all that it
+    // brought is still here. If that's wrong something is there twice, and everybody sees it. The
+    // other way round it would be gone without a word)
     let has_name = |new: u64| were.iter().any(|(_, it, was)| (*it, *was) == (new, new));
-    let never_came = |new: u64| new != is && !has_way(new) && (wait.contains(&new) || has_name(new));
+    let came = |before: Option<u64>, new: u64| {
+        new == is || !has_name(new) && (!wait.contains(&new) || has_all(before, new))
+    };
+    let noted = (0..noted.len()).find(|i| came(noted.get(i + 1).copied(), noted[*i])).map(|i| noted[i]);
     // (0: whoever put it there didn't know either)
     match were.iter().rev().find(|(stood, new, _)| *stood != 0 && *new != 0) {
         // (two that say the same: that is read once, and only what comes later is new)
         Some((stood, _, was)) if *was == is && *stood != is => is,
-        last => match (noted.iter().find(|text| !never_came(**text)), last) {
-            (Some(noted), _) => *noted,
+        last => match (noted, last) {
+            (Some(noted), _) => noted,
             _ if remembers(is) => is,
-            (_, Some((stood, new, _))) if never_came(*new) => *stood,
+            (_, Some((stood, new, _))) if !came(Some(*stood), *new) => *stood,
             (_, Some((_, new, _))) if *new != is => *new,
             _ => 0,
         },
@@ -211,12 +221,21 @@ pub(super) fn clear_up(
         let is_half = || meant.is_some_and(|meant| meant != is);
         let begins = || std::fs::read(song).is_ok_and(|song| song.starts_with(&text));
         let own = song.with_extension(format!("{name}.song"));
-        if stood == Some(is) || remembers(is) || is_half() && begins() {
-            // (if nobody has heard what the file itself says, the names of these tell what that
-            // was made from)
-            if !std::fs::read(&own).is_ok_and(|own| !remembers(hash(&own))) {
-                let _ = std::fs::remove_file(&left);
-            }
+        let says = std::fs::read(&own).ok().map(|own| hash(&own));
+        let is_known = stood == Some(is) || remembers(is) || is_half() && begins();
+        // (if nobody has heard what the file itself says, the names of these tell what that was
+        // made from)
+        if is_known && says.is_some_and(|says| !remembers(says)) {
+            return None;
+        }
+        // (only this one shows that the last text in the note may never have come there. So the
+        // note goes first: then what somebody saves there later is from a text that nobody knows)
+        let is_last = says != Some(is) && last_noted(&own) == Some(is);
+        if is_last && noted::write(noted::note_of(&own).as_deref(), "").is_err() {
+            return None;
+        }
+        if is_known {
+            let _ = std::fs::remove_file(&left);
             return None;
         }
         put_away(&left, &own).ok()
@@ -225,6 +244,12 @@ pub(super) fn clear_up(
     let mut all = [beside(&own, ".was"), beside(&own, ".tmp")].concat();
     all.sort();
     all.into_iter().filter_map(show).collect()
+}
+
+/// The last text that the note of this file tells of.
+fn last_noted(path: &Path) -> Option<u64> {
+    let text = |line: &str| u64::from_str_radix(line.split(' ').next()?, 16).ok();
+    noted::find(path).lines().filter_map(text).last()
 }
 
 /// What a new file with this text is called until it has come: `.x.song.NUMBER-HASH.tmp`.
@@ -1015,9 +1040,9 @@ fn come(new: &Path, path: &Path) -> io::Result<()> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::{bring_back, change_places, clear_up, coming, give_way, had_read, hash, make_way, named, now, patiently};
-    use super::{place, put_away, stands, take_place, Sheet, BLINK, STAYS, TICK};
+    use super::{noted, place, put_away, stands, take_place, Sheet, BLINK, STAYS, TICK};
     use crate::hand::Splice;
-    use crate::live::house::House;
+    use crate::live::{house::House, words};
     use std::cell::RefCell;
     use std::fs::File;
     use std::path::{Path, PathBuf};
@@ -1254,7 +1279,7 @@ pub(super) mod tests {
         std::fs::write(begun("x.newt.song", 4000, "bpm 91\n"), "bp").unwrap();
         std::fs::write(begun("x.crow.song", 3000, "bpm 66\n"), "bpm 66\n").unwrap();
         // (nobody has heard what Moth's file says, and it takes both to tell what that was
-        // made from. Where the new one would have come as a second name it may be that one)
+        // made from)
         leave("x.moth.song", 1000, "bpm 120\n");
         let moths = begun("x.moth.song", 3000, "bpm 121\n");
         std::fs::write(&moths, "bpm 121\n").unwrap();
@@ -1275,11 +1300,84 @@ pub(super) mod tests {
         assert_eq!(names(&dir), left);
         assert!(clear().is_empty());
         let moth = dir.join("x.moth.song");
-        let stood = had_read(&moth, hash(&std::fs::read(&moth).unwrap()), remembers, &[]);
+        let stood = had_read(&moth, hash(&std::fs::read(&moth).unwrap()), remembers, &[], |_, _| false);
         make_way(&moth, stood, new).unwrap();
         let last = super::were(&moth).pop().unwrap();
-        let read = if cfg!(windows) { had } else { new };
-        assert_eq!((last.1, last.2, std::fs::read_to_string(last.3).unwrap()), (read, new, "bpm 55\n".to_string()));
+        assert_eq!((last.1, last.2, std::fs::read_to_string(last.3).unwrap()), (had, new, "bpm 55\n".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Killed while the file changed, and then somebody saves there. The new text counts as read
+    /// only if nothing it brought is missing, whatever the disk can do.
+    #[test]
+    fn what_a_file_was_made_from_shows_in_what_lies_beside_it() {
+        let dir = std::env::temp_dir().join(format!("patina-made-from-{}", std::process::id()));
+        let path = dir.join("x.song");
+        let [old, new, newer] = ["bpm 120\n", "bpm 97\n", "bpm 97\n# newer\n"];
+        let is = |text: &str| hash(text.as_bytes());
+        // (what lies there, what the file says, and what that was made from)
+        let way = [(".was", old), (".tmp", new)];
+        let twice = [(".was", old), (".tmp", new), (".tmp", newer)];
+        let rows: [(&[(&str, &str)], &[&str], &str, &str); 14] = [
+            (&way, &[new, old], new, new),
+            (&way, &[new, old], "bpm 97\n# more\n", new),
+            (&way, &[new, old], "bpm 143\n", old),
+            (&way[1..], &[new, old], new, new),
+            (&way[1..], &[new, old], "bpm 97\n# more\n", new),
+            (&way[1..], &[new, old], "bpm 143\n", old),
+            (&way[1..], &[new, old], old, old),
+            (&[(".was", new)], &[new, old], "bpm 97\n# more\n", old),
+            (&twice, &[newer, new, old], "bpm 97\n# newer\n# more\n", newer),
+            (&twice, &[newer, new, old], "bpm 97\n# more\n", new),
+            (&twice, &[newer, new, old], "bpm 143\n", old),
+            (&[], &[new, old], "bpm 143\n", new),
+            (&way[1..], &[new], "bpm 143\n", ""),
+            (&way, &[], "bpm 143\n", old),
+        ];
+        for (n, (beside, noted, says, read)) in rows.into_iter().enumerate() {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&path, says).unwrap();
+            for (end, text) in beside {
+                let was = named(&path, 1, is(old), is(new));
+                let file = if *end == ".was" { was } else { coming(&path, 1, text.as_bytes()) };
+                std::fs::write(file, text).unwrap();
+            }
+            let text = |it: u64| [old, new, newer].into_iter().find(|text| is(text) == it).unwrap();
+            let has_all = |before: Option<u64>, there| {
+                words::has_what_came(before.map_or("", text), text(there), says)
+            };
+            let hashes: Vec<_> = noted.iter().map(|text| is(text)).collect();
+            let found = had_read(&path, is(says), |_| false, &hashes, has_all);
+            assert_eq!(found, if read.is_empty() { 0 } else { is(read) }, "row {n}: {says:?}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// Lark was killed while the file changed, and stays away for more than a minute. What lies
+    /// beside it goes, and then the note may not say any more that the new text came there.
+    #[test]
+    fn a_note_goes_with_what_shows_that_its_last_text_never_came() {
+        let dir = std::env::temp_dir().join(format!("patina-note-goes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let own = dir.join("x.lark.song");
+        let [old, new] = ["bpm 120\n", "bpm 97\n"];
+        let [had, is] = [old, new].map(|text| hash(text.as_bytes()));
+        let note = format!("{had:016x}\n{is:016x} crow.aaaaa/1\n");
+        for (says, beside, stays) in [
+            (None, coming(&own, 1000, new.as_bytes()), false),
+            (Some(old), coming(&own, 1000, new.as_bytes()), false),
+            (Some(old), named(&own, 1000, had, is), false),
+            (Some(new), coming(&own, 1000, new.as_bytes()), true),
+        ] {
+            let _ = std::fs::remove_file(&own);
+            says.into_iter().for_each(|says| std::fs::write(&own, says).unwrap());
+            std::fs::write(&beside, new).unwrap();
+            noted::write(noted::note_of(&own).as_deref(), &note).unwrap();
+            assert!(clear_up(&dir.join("x.song"), |_| false, |text| [had, is].contains(&text)).is_empty());
+            assert_eq!((beside.exists(), noted::find(&own) == note), (false, stays), "{says:?}, {beside:?}");
+        }
+        noted::write(noted::note_of(&own).as_deref(), "").unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

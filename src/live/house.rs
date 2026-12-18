@@ -987,7 +987,9 @@ impl Host {
                     room.song.is_behind(&text);
                 } else {
                     let song = &room.song;
-                    let stood = had_read(&self.song, hash(text.as_bytes()), |text| song.remembers(text), &noted);
+                    let has_all = |before, there| song.has_what_came(before, there, &text);
+                    let is = hash(text.as_bytes());
+                    let stood = had_read(&self.song, is, |text| song.remembers(text), &noted, has_all);
                     match room.song.adopt(&text, stood) {
                         Adopted::Behind => {}
                         Adopted::Another if far => {
@@ -1010,7 +1012,9 @@ impl Host {
                 if path.exists() {
                     let left = patiently(|| std::fs::read(path)).map_err(|e| format!("{}: {e}", path.display()))?;
                     let song = &room.song;
-                    let last = had_read(path, hash(&left), |text| song.remembers(text), &noted);
+                    let says = String::from_utf8_lossy(&left);
+                    let has_all = |before, there| song.has_what_came(before, there, &says);
+                    let last = had_read(path, hash(&left), |text| song.remembers(text), &noted, has_all);
                     self.before = String::from_utf8(left).ok().map(|left| (left, song.text_noted(last)));
                     stood = Some(last);
                 }

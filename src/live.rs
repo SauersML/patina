@@ -655,6 +655,14 @@ impl Song {
         self.known().contains(&stood)
     }
 
+    /// Does the file have all that this text brought where the one `before` had something else?
+    /// (Both by their hashes. The note has to tell of them)
+    fn has_what_came(&self, before: Option<u64>, there: u64, file: &str) -> bool {
+        let before = before.map_or(Some(String::new()), |before| self.text_noted(before));
+        let both = before.zip(self.text_noted(there));
+        both.is_some_and(|(before, there)| words::has_what_came(&before, &there, file))
+    }
+
     /// The hashes of all texts from which it can tell that.
     fn known(&self) -> HashSet<u64> {
         self.past.hashes().chain(self.all_noted()).chain(self.recalled().hashes()).collect()

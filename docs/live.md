@@ -15,6 +15,8 @@ instant as Patina's can get lost.
 A program that keeps the song's file open for more than two seconds after Patina has put a
 new one there, and only then writes, writes where nobody looks any more. Editors that open
 the file when they save aren't affected.
+If a program is killed after the others have changed more than 32 things since you last read the
+song, and you save only then, some of their lines can go without a word.
 
 ## You
 
