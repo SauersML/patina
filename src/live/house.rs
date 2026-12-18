@@ -861,8 +861,9 @@ impl Host {
                 self.book.came(&room.song, version, put.stood, put.seen);
                 passes_on(&self.inner, &mut self.book, &mut room);
                 drop(room);
+                let beside = self.beside.take().and_then(|stood| sheet.that_said(stood));
                 self.trouble(None);
-                if let Some(aside) = self.beside.take().and_then(|stood| sheet.that_said(stood)) {
+                if let Some(aside) = beside {
                     self.set_aside(&aside);
                 }
             }
@@ -1110,7 +1111,7 @@ impl Host {
             Paper::Nowhere | Paper::Open(_) => return Ok(()),
         };
         let (mut begin, mut far) = (false, false);
-        let mut room = self.inner.room.lock();
+        let room = self.inner.room.lock();
         let (has, others) = (room.song.version() > 0, room.ways.len() > 1);
         if let Paper::Its(beginning) = &mut self.paper {
             if let Some(guest) = beginning.guest.upgrade() {
@@ -1218,7 +1219,7 @@ impl Host {
     /// one save, and where there is no note yet nobody loses any.
     fn has_to_ask(&self, text: &str) -> bool {
         let beside = self.guest.upgrade().is_some_and(|guest| guest.room.lock().own);
-        let room = self.inner.room.lock();
+        let mut room = self.inner.room.lock();
         if !room.song.takes_all(text) {
             return false;
         }

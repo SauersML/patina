@@ -395,8 +395,8 @@ impl Book {
     /// Now it is, or `why` says why not. Then it's tried again the next time.
     pub fn flush(&mut self) {
         let Some(journal) = &mut self.journal else { return };
-        let says = |e: io::Error| format!("what is done to the song {UNWRITTEN}: {}: {e}", journal.path.display());
-        self.why = journal.add(&[]).map_err(says).err();
+        let done = journal.add(&[]);
+        self.why = done.err().map(|e| format!("what is done to the song {UNWRITTEN}: {}: {e}", journal.path.display()));
     }
 
     /// Is this file's text in here?
