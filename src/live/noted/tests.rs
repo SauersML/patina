@@ -1,0 +1,117 @@
+//! Somebody's program is stopped at every step in which their file gets a new text, or in which
+//! it hears what they have saved. And notes that aren't whole.
+
+use super::super::house::House;
+use super::super::sheet::tests::{hold_every_step, stop, stopped};
+use super::{find, note_of, write};
+use crate::hand::Splice;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const BASS: &str = "bpm 120\ntrack bass\nC4:1 D4\n";
+const SOON: Duration = Duration::from_secs(5);
+
+fn wait(what: &str, is_so: impl Fn() -> bool) {
+    let since = Instant::now();
+    while !is_so() {
+        assert!(since.elapsed() < Duration::from_secs(15), "{what}: it never came");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("patina-noted-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::canonicalize(dir).unwrap()
+}
+
+/// Somebody writes a line there.
+fn says(house: &House, after: &str, line: &str) {
+    let news = house.news(0);
+    let at = news.text.find(after).unwrap() + after.len();
+    house.edit(news.version, &[Splice { at, old: String::new(), new: line.to_string() }]).unwrap().unwrap();
+}
+
+fn text(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// crow's program is stopped there, and crow's editor saves once more what the file says, with
+/// one line more. ada writes another one. Then crow comes back. Every line is there, once, in
+/// crow's file and in the song's.
+fn is_stopped(at: &'static str, saves: bool, every_step: bool) {
+    let dir = folder(if saves { "reads" } else { "writes" });
+    let song = dir.join("x.song");
+    std::fs::write(&song, BASS).unwrap();
+    let window = House::open(&song, Some("ada")).unwrap();
+    let (crow, own) = House::join(&song, Some("crow"), SOON).unwrap();
+    wait("crow's file", || text(&own) == BASS);
+    if every_step {
+        hold_every_step(&own);
+    }
+    stop(&own, at);
+    if saves {
+        std::fs::write(&own, format!("{BASS}# saved\n")).unwrap();
+    } else {
+        says(&window, "track bass\n", "# ada\n");
+    }
+    wait(at, || stopped(&own));
+    let has = text(&own);
+    if !has.is_empty() {
+        std::fs::write(&own, format!("{has}# more\n")).unwrap();
+    }
+    drop(crow);
+    says(&window, "bpm 120\n", "# later\n");
+
+    let (crow, own) = House::join(&song, Some("crow"), SOON).unwrap();
+    let mut lines = vec!["# later\n", if saves { "# saved\n" } else { "# ada\n" }];
+    lines.extend((!has.is_empty()).then_some("# more\n"));
+    let long = BASS.len() + lines.iter().map(|line| line.len()).sum::<usize>();
+    let is_whole = |text: &str| text.len() == long && lines.iter().all(|line| text.matches(line).count() == 1);
+    let all = || [window.news(0).text, crow.news(0).text, text(&own), text(&song)];
+    let since = Instant::now();
+    while !all().iter().all(|text| is_whole(text)) {
+        assert!(since.elapsed() < Duration::from_secs(15), "{at}, {every_step}: {has:?}, and then {:?}", all());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(crow.news(0).left.is_none(), "{at}: {:?}", crow.news(0).left);
+    drop((crow, window));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn who_is_stopped_while_the_file_changes_loses_nothing() {
+    for every_step in [false, true] {
+        for at in ["it lies beside the file", "the note tells of it", "it has its place"] {
+            is_stopped(at, false, every_step);
+        }
+    }
+    is_stopped("the old one has gone", false, true);
+}
+
+#[test]
+fn who_is_stopped_while_a_save_is_heard_loses_nothing() {
+    for at in ["somebody has saved", "the note tells of the save"] {
+        is_stopped(at, true, false);
+    }
+}
+
+/// A note that is cut off anywhere, or has a letter more, says nothing.
+#[test]
+fn half_a_note_is_none() {
+    let dir = folder("half");
+    let (song, says) = (dir.join("x.song"), "00000000000000aa\n00000000000000ab lark.k3x9a/1\n");
+    let note = note_of(&song).unwrap();
+    write(Some(&note), says).unwrap();
+    assert_eq!(find(&song), says);
+    let whole = text(&note);
+    for n in 0..whole.len() {
+        std::fs::write(&note, &whole[..n]).unwrap();
+        assert_eq!(find(&song), "", "the first {n} of it");
+    }
+    std::fs::write(&note, whole + "0").unwrap();
+    assert_eq!(find(&song), "");
+    write(Some(&note), "").unwrap();
+    assert!(!note.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

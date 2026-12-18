@@ -12,9 +12,10 @@
 // next one that opens the song brings it back.
 //
 // The old one keeps a name for that long, and it says what had been read there. So
-// if this program is gone by then, whoever has the file next reads it.
+// if this program is gone by then, whoever has the file next reads it. And which edits
+// each of these texts held is in a note (noted.rs).
 
-use super::lines::hash;
+use super::{lines::hash, noted};
 use crate::watch::stamp;
 use parking_lot::Mutex;
 use std::io;
@@ -68,6 +69,9 @@ pub(super) struct Sheet {
     half: bool,
     /// Since when nothing can be written there.
     stuck: Option<Instant>,
+    /// Where it's written down what the texts here held, and what is said there by now.
+    note: Option<PathBuf>,
+    noted: String,
 }
 
 /// A file that has given its place to a new one. Who had it open by then writes
@@ -132,27 +136,37 @@ fn was(path: &Path, last: u64, stood: u64, new: u64) -> (u64, PathBuf) {
 
 /// One's own file is there already, so whoever had it was killed, and may not have come to
 /// all that was saved there. It gives its place to one with this text, and `look` reads it
-/// then like any other. What had been read there is a text that the song `remembers`, or
-/// else the one that came there last. 0: nothing says which that was. It had been quiet, or
-/// they had put this there themselves, and perhaps nobody has heard what is new in it.
-pub(super) fn make_way(path: &Path, text: &str, remembers: impl Fn(u64) -> bool) -> io::Result<()> {
+/// then like any other.
+pub(super) fn make_way(path: &Path, text: &str, remembers: impl Fn(u64) -> bool, noted: &[u64]) -> io::Result<()> {
     let is = hash(&patiently(|| std::fs::read(path))?);
-    let all = were(path);
-    let number = all.last().map_or(0, |(number, ..)| *number);
-    // (0: whoever put it there didn't know either)
-    let last = all.into_iter().rev().find(|(_, stood, new, _)| *stood != 0 && *new != 0);
-    let last = last.map(|(_, stood, new, was)| (stood, new, std::fs::read(was).map_or(0, |text| hash(&text))));
-    let stood = match last {
-        // (two that say the same: that is read once, and only what comes later is new)
-        Some((stood, _, was)) if was == is && stood != is => is,
-        _ if remembers(is) => is,
-        // (killed before the new one had come here: it lies there, or it still has its first
-        // name. So this was made from the one that stood here)
-        Some((stood, new, was)) if was == new || waiting(path).iter().any(|text| hash(text) == new) => stood,
-        Some((_, new, _)) if new != is => new,
-        _ => 0,
-    };
+    let stood = had_read(path, is, remembers, noted);
+    let number = were(path).last().map_or(0, |(number, ..)| *number);
     patiently(|| std::fs::rename(path, was(path, number, stood, hash(text.as_bytes())).1))
+}
+
+/// What had been read in this file, which `is` something else by now or still the same: the last
+/// that came there of those in its note, or a text that the song `remembers`, or what the name of
+/// an older one says. 0: nothing says which it was.
+pub(super) fn had_read(path: &Path, is: u64, remembers: impl Fn(u64) -> bool, noted: &[u64]) -> u64 {
+    let path = end_of(path);
+    let read = |was: &PathBuf| std::fs::read(was).map_or(0, |text| hash(&text));
+    let were: Vec<_> = were(&path).into_iter().map(|(_, stood, new, was)| (stood, new, read(&was))).collect();
+    let wait: Vec<u64> = waiting(&path).iter().map(|text| hash(text)).collect();
+    // (killed before the new one had come here: it lies there, or it still has its first name.
+    // So this was made from the one that stood here)
+    let never_came = |new: u64| wait.contains(&new) || were.iter().any(|(_, it, was)| (*it, *was) == (new, new));
+    // (0: whoever put it there didn't know either)
+    match were.iter().rev().find(|(stood, new, _)| *stood != 0 && *new != 0) {
+        // (two that say the same: that is read once, and only what comes later is new)
+        Some((stood, _, was)) if *was == is && *stood != is => is,
+        last => match (noted.iter().find(|text| !never_came(**text)), last) {
+            (Some(noted), _) => *noted,
+            _ if remembers(is) => is,
+            (_, Some((stood, new, _))) if never_came(*new) => *stood,
+            (_, Some((_, new, _))) if *new != is => *new,
+            _ => 0,
+        },
+    }
 }
 
 /// What was set aside beside this file and is still there. Whoever was to say so may have
@@ -236,14 +250,23 @@ fn begin(path: &Path, text: &[u8]) -> io::Result<()> {
 }
 
 /// The same for the song's file, and it's whole from the first moment: an editor that finds
-/// it empty may save, and then we would write over that.
-fn make(path: &Path, text: &[u8]) -> io::Result<()> {
-    let new = coming(path, now(), text);
-    match begin(&new, text).and_then(|()| come(&new, path).inspect_err(|_| drop(std::fs::remove_file(&new)))) {
+/// it empty may save, and then we would write over that. Its `note` is there before it is.
+fn make(path: &Path, text: &[u8], note: &str) -> io::Result<()> {
+    let (new, there, before) = (coming(path, now(), text), noted::note_of(path), noted::find(path));
+    begin(&new, text)?;
+    let noted = noted::write(there.as_deref(), note);
+    let is_noted = noted.is_ok();
+    let done = noted.and_then(|()| come(&new, path)).or_else(|e| match e.kind() {
         // (this disk can't say that a name is taken)
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => begin(path, text),
-        done => done,
-    }
+        io::ErrorKind::Unsupported if is_noted => begin(path, text).map(|()| drop(std::fs::remove_file(&new))),
+        _ => Err(e),
+    });
+    // (as long as it lies here it hasn't come, whatever the note says)
+    done.inspect_err(|_| {
+        if !is_noted || noted::write(there.as_deref(), &before).is_ok() {
+            drop(std::fs::remove_file(&new));
+        }
+    })
 }
 
 fn named(path: &Path, number: u64, stood: u64, new: u64) -> PathBuf {
@@ -252,7 +275,7 @@ fn named(path: &Path, number: u64, stood: u64, new: u64) -> PathBuf {
 }
 
 /// Where the file would be: a link may point to one that is gone.
-fn end_of(path: &Path) -> PathBuf {
+pub(super) fn end_of(path: &Path) -> PathBuf {
     let mut path = path.to_path_buf();
     for _ in 0..8 {
         let Ok(to) = std::fs::read_link(&path) else { break };
@@ -279,7 +302,7 @@ pub(super) fn bring_back(path: &Path) {
     // (a copy comes there, and another one waits: somebody may save over the first before we
     // have read it. `inherit` finds the other one then)
     if wait.contains(&text) || begin(&coming(&path, now(), &text), &text).is_ok() {
-        let _ = make(&path, &text);
+        let _ = make(&path, &text, &noted::find(&path));
     }
 }
 
@@ -344,20 +367,57 @@ impl Sheet {
         let (path, since, were, told) = (path.to_path_buf(), Instant::now(), Vec::new(), PathBuf::new());
         let (sure, moved, blank, gone, half) = (false, false, false, false, false);
         let (says, odd, number, saved, ours, stuck) = (Some(text), false, 0, None, None, None);
-        Self { path, seen, since, sure, moved, saved, ours, blank, says, odd, were, number, told, gone, half, stuck }
+        let (note, noted) = (noted::note_of(&path), String::new());
+        Self {
+            path,
+            seen,
+            since,
+            sure,
+            moved,
+            saved,
+            ours,
+            blank,
+            says,
+            odd,
+            were,
+            number,
+            told,
+            gone,
+            half,
+            stuck,
+            note,
+            noted,
+        }
     }
 
-    /// A new one with this text. A file that is there already stays as it is.
-    pub fn new(path: &Path, text: &str) -> Result<Self, String> {
+    /// A new one with this text, and this `note` of what it holds. A file that is there already
+    /// stays as it is.
+    pub fn new(path: &Path, text: &str, note: String) -> Result<Self, String> {
         let began = Instant::now();
-        make(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+        make(path, text.as_bytes(), &note).map_err(|e| format!("{}: {e}", path.display()))?;
         #[cfg(test)]
         tests::hold(path);
         // (not read again: if it says something else by now, somebody has saved, and that
         // is news)
         let mut sheet = Self::with(path, None, text.to_string());
+        sheet.noted = note;
         sheet.has_come(began);
         Ok(sheet)
+    }
+
+    /// The file says something new, and this is what it holds. (Before anybody hears of it. If it
+    /// can't be written, nothing can come into the file either, and that is said.)
+    pub fn note(&mut self, note: String) {
+        if self.noted == note {
+            return;
+        }
+        #[cfg(test)]
+        tests::step(&self.path, "somebody has saved");
+        if noted::write(self.note.as_deref(), &note).is_ok() {
+            self.noted = note;
+        }
+        #[cfg(test)]
+        tests::step(&self.path, "the note tells of the save");
     }
 
     /// What it says is news, though it has been read.
@@ -409,6 +469,7 @@ impl Sheet {
         let was = self.was(&self.path.clone(), (self.stood(), hash(b"")));
         self.gone = std::fs::rename(&self.path, &was).is_ok();
         if self.gone {
+            let _ = noted::write(self.note.as_deref(), "");
             // (if it has been quiet for long it goes at once, but an editor that has only
             // just opened it gets an instant)
             let instant = Instant::now().checked_sub(STAYS - BLINK).unwrap_or(self.since);
@@ -601,10 +662,10 @@ impl Sheet {
         Some((Ok(text), None))
     }
 
-    /// Put this text there. False: somebody else has just written, or the file
-    /// isn't there for an instant, so look first.
-    pub fn write(&mut self, text: &str) -> Result<bool, String> {
-        match self.put(text, (self.stood(), hash(text.as_bytes()))) {
+    /// Put this text there, and this `note` of what it holds. False: somebody else has just
+    /// written, or the file isn't there for an instant, so look first.
+    pub fn write(&mut self, text: &str, note: String) -> Result<bool, String> {
+        match self.put(text, (self.stood(), hash(text.as_bytes())), note) {
             Ok(done) => {
                 self.stuck = None;
                 Ok(done)
@@ -623,7 +684,7 @@ impl Sheet {
         let stood = told.map_or(0, |at| self.were[at].stood);
         // (until this is mended nobody writes in the song's file, and it hasn't got ours any
         // more. So ours stays, under a name that says from the start: it never got there)
-        let is_back = is_ours && matches!(self.put(text, (stood, ours)), Ok(true));
+        let is_back = is_ours && matches!(self.put(text, (stood, ours), self.noted.clone()), Ok(true));
         // (also if somebody was quicker: then their text is there, and ours isn't either)
         if let Some(before) = self.were.last_mut().filter(|before| (before.stood, before.new) == (ours, back)) {
             before.only = true;
@@ -663,7 +724,7 @@ impl Sheet {
     }
 
     /// Put this text there, and what gives its place to it says these two in its name.
-    fn put(&mut self, text: &str, name: (u64, u64)) -> io::Result<bool> {
+    fn put(&mut self, text: &str, name: (u64, u64), note: String) -> io::Result<bool> {
         // (a link stays a link: what it points to is replaced. If the new one couldn't come
         // the last time there is nothing to replace, unless somebody has put one there)
         self.half &= !self.path.exists();
@@ -697,10 +758,20 @@ impl Sheet {
         };
         let began = Instant::now();
         let done = begin(&new, text.as_bytes()).and_then(|()| {
-            let done = fill();
-            if !matches!(done, Ok(true)) {
+            #[cfg(test)]
+            tests::step(&self.path, "it lies beside the file");
+            let noted = noted::write(self.note.as_deref(), &note);
+            #[cfg(test)]
+            tests::step(&self.path, "the note tells of it");
+            let is_noted = noted.is_ok();
+            let done = noted.and_then(|()| fill());
+            // (as long as it lies here it hasn't come, whatever the note says)
+            let is_back = || !is_noted || noted::write(self.note.as_deref(), &self.noted).is_ok();
+            if !matches!(done, Ok(true)) && is_back() {
                 let _ = std::fs::remove_file(&new);
             }
+            #[cfg(test)]
+            tests::step(&self.path, "it has its place");
             done
         });
         // (it may have left its place, and then somebody was quicker than the new one)
@@ -709,7 +780,7 @@ impl Sheet {
         }
         self.half = half.get();
         if matches!(done, Ok(true)) {
-            self.says = Some(text.to_string());
+            (self.says, self.noted) = (Some(text.to_string()), note);
             self.has_come(began);
         } else {
             self.sure = false;
@@ -909,7 +980,7 @@ fn come(new: &Path, path: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{bring_back, change_places, clear_up, coming, give_way, hash, make_way, named, now, patiently};
     use super::{place, put_away, stands, take_place, Sheet, BLINK, STAYS, TICK};
     use crate::hand::Splice;
@@ -942,10 +1013,36 @@ mod tests {
     /// A new file that somebody writes in before `Sheet::new` is done.
     static HELD_NEW: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
+    /// Whose program is stopped, and at which step.
+    static STOPS: std::sync::Mutex<Vec<(PathBuf, &str)>> = std::sync::Mutex::new(Vec::new());
+
+    pub fn stop(path: &Path, at: &'static str) {
+        STOPS.lock().unwrap().push((path.to_path_buf(), at));
+    }
+
+    pub fn stopped(path: &Path) -> bool {
+        STOPS.lock().unwrap().iter().all(|(stops, _)| stops != path)
+    }
+
+    /// The thread that has the file ends here, and cleans nothing up.
+    pub fn step(path: &Path, at: &str) {
+        let mut stops = STOPS.lock().unwrap();
+        let Some(n) = stops.iter().position(|stop| *stop == (path.to_path_buf(), at)) else { return };
+        stops.remove(n);
+        drop(stops);
+        panic!("stopped, as it should be: {at}");
+    }
+
+    /// This one changes in two steps on every disk, with a second in between.
+    pub fn hold_every_step(path: &Path) {
+        HELD.lock().unwrap().push(path.to_path_buf());
+    }
+
     pub(super) fn hold(path: &Path) {
         if let Some(between) = BETWEEN.take() {
             between();
         }
+        step(path, "the old one has gone");
         if is_held(path) || HELD_NEW.lock().unwrap().as_deref() == Some(path) {
             std::thread::sleep(Duration::from_secs(1));
         }
@@ -967,7 +1064,7 @@ mod tests {
     }
 
     fn put(sheet: &mut Sheet, text: &str) {
-        while !sheet.write(text).unwrap() {
+        while !sheet.write(text, String::new()).unwrap() {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -1010,7 +1107,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("patina-back-{}.song", std::process::id()));
         std::fs::write(&path, "one\n").unwrap();
         let (mut sheet, _) = Sheet::open(&path).unwrap();
-        assert_eq!(sheet.write("two\n"), Ok(true));
+        assert_eq!(sheet.write("two\n", String::new()), Ok(true));
         assert!(sheet.put_back("one?\n"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "one?\n");
         assert_eq!(sheet.look(), Some((Ok("one?\n".to_string()), None)), "and is news");
@@ -1083,7 +1180,7 @@ mod tests {
         assert_eq!(names(&dir), left);
         assert!(clear().is_empty());
         let moth = dir.join("x.moth.song");
-        make_way(&moth, "bpm 121\n", remembers).unwrap();
+        make_way(&moth, "bpm 121\n", remembers, &[]).unwrap();
         let last = super::were(&moth).pop().unwrap();
         assert_eq!((last.1, last.2, std::fs::read_to_string(last.3).unwrap()), (had, new, "bpm 55\n".to_string()));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1270,11 +1367,11 @@ mod tests {
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), "bpm 120\n");
                 std::fs::write(&path, "bpm 121\n").unwrap();
             });
-            Sheet::new(&path, "bpm 120\n").unwrap()
+            Sheet::new(&path, "bpm 120\n", String::new()).unwrap()
         });
         assert_eq!(heard(&mut sheet), (Ok("bpm 121\n".to_string()), None));
         assert!(sheet.answered());
-        assert!(Sheet::new(&path, "bpm 122\n").is_err());
+        assert!(Sheet::new(&path, "bpm 122\n", String::new()).is_err());
         assert_eq!((names(&dir), std::fs::read_to_string(&path).unwrap()), (vec!["x.song".to_string()], "bpm 121\n".to_string()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1293,7 +1390,7 @@ mod tests {
         std::fs::write(&path, "bpm 120\n").unwrap();
         let (mut sheet, _) = Sheet::open(&path).unwrap();
         let began = Instant::now();
-        assert_eq!(sheet.write("bpm 121\n"), Ok(true));
+        assert_eq!(sheet.write("bpm 121\n", String::new()), Ok(true));
         std::fs::write(&path, "bpm 122\n").unwrap();
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(SystemTime::now() + Duration::from_secs(3600)).unwrap();
@@ -1410,7 +1507,7 @@ mod tests {
             let left: Vec<_> = std::thread::scope(|scope| {
                 let done = scope.spawn(|| match comes_back {
                     true => sheet.put_back("bpm what\n"),
-                    false => sheet.write("bpm 122\n") == Ok(true),
+                    false => sheet.write("bpm 122\n", String::new()) == Ok(true),
                 });
                 while path.exists() {
                     assert!(!done.is_finished(), "there was always a file");
@@ -1449,7 +1546,7 @@ mod tests {
                     patiently(|| std::fs::rename(&new, &path)).unwrap();
                 });
                 at_once.wait();
-                make_way(&path, "", |_| true).unwrap();
+                make_way(&path, "", |_| true, &[]).unwrap();
             });
             let left: Vec<_> = names(&dir).iter().map(|name| std::fs::read_to_string(dir.join(name)).unwrap()).collect();
             assert!(left.iter().any(|text| text == "new"), "round {round}: {:?} {left:?}", names(&dir));
@@ -1471,7 +1568,7 @@ mod tests {
         let to = put_away(&ours, &path).unwrap();
         assert_eq!((to.as_path(), read(&to).as_str()), (dir.join("x.before-2.song").as_path(), "ours"));
         assert_eq!(names(&dir), ["x.before-2.song", "x.before.song"]);
-        assert!(Sheet::new(&theirs, "ours").is_err() && Sheet::new(&path, "new").is_ok());
+        assert!(Sheet::new(&theirs, "ours", String::new()).is_err() && Sheet::new(&path, "new", String::new()).is_ok());
         assert_eq!((read(&theirs).as_str(), read(&path).as_str()), ("theirs", "new"));
         assert_eq!(names(&dir), ["x.before-2.song", "x.before.song", "x.song"]);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1536,7 +1633,7 @@ mod tests {
             BETWEEN.set(Some(Box::new(move || editor.borrow_mut().go_on(then))));
         }
         // (if there is nothing or somebody was faster, ours has to wait for a look)
-        let ours = sheet.write("ours\n");
+        let ours = sheet.write("ours\n", String::new());
         BETWEEN.take();
         editor.borrow_mut().go_on(steps);
 
