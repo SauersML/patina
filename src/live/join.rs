@@ -13,6 +13,7 @@
 
 use super::effect::{self, Hands};
 use super::house::{House, News};
+use super::noted::UNNOTED;
 use super::wish::{wishes, About, Wish};
 use super::{called, new_name, Aside, Change};
 use crate::hand::{Hand, Splice};
@@ -59,6 +60,8 @@ const NOTHING: &str = "nothing of yours has arrived: your file was saved, and sa
                        and if what you wrote is missing, write it again";
 /// If my text is refused, so long what the others do doesn't get into my file.
 const LATER: &str = "that isn't in your file yet: it comes once you have corrected yours";
+/// If what my file holds can't be written down.
+const UNTIL: &str = "Until it can, nothing new comes into your file, but what you save there everyone hears";
 /// So much of a line is said, of so many places, and so many lines of one.
 const SHOWN: usize = 200;
 const PLACES: usize = 8;
@@ -105,11 +108,23 @@ fn cable(song: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Some may write only in the song's folder. Without a note nothing comes into their file, so
+/// this says how they get one.
+fn with_a_way(why: String, song: &Path, name: Option<&str>) -> String {
+    if !why.contains(UNNOTED) {
+        return why;
+    }
+    let who = name.map_or(String::new(), |name| format!(" --as {name}"));
+    let how = format!("PATINA_CACHE=/a/folder/you/may/write patina join {}{who}", song.display());
+    format!("{why}. To give it another folder for that, start `{how}`")
+}
+
 fn join(song: &Path, name: Option<&str>) -> Result<(), String> {
     if !song.exists() {
         println!("{} isn't here yet. I wait for it for a minute", song.display());
     }
-    let (house, own) = House::join(song, name, PATIENCE)?;
+    let way = |why: String| with_a_way(why, song, name);
+    let (house, own) = House::join(song, name, PATIENCE).map_err(way)?;
     let rang = bell(&house);
     until_told_to_stop();
     let said = Said::begin(own.with_extension("said"))?;
@@ -465,7 +480,13 @@ impl<'a> Told<'a> {
         self.broken = news.broken;
         if news.trouble != self.trouble {
             let better = || "that is all right again".to_string();
-            say.push(news.trouble.clone().unwrap_or_else(better));
+            let song = self.folder.unwrap_or(Path::new("")).join(&self.song);
+            let way = |why: String| {
+                let is_note = why.contains(UNNOTED);
+                let why = if is_note { format!("{why}. {UNTIL}") } else { why };
+                with_a_way(why, &song, Some(called(&news.me)))
+            };
+            say.push(news.trouble.clone().map_or_else(better, way));
             self.trouble = news.trouble;
         }
         let unread = read.map(|hand| self.hand = Some(hand)).err();

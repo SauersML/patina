@@ -16,7 +16,9 @@
 //
 // The files lie where the system keeps such things, or in `PATINA_CACHE`
 // (`PATINA_CACHE=off`: nowhere). The ones not used for longest go when there
-// is more than KEEP of them; all of them may be deleted at any time.
+// is more than KEEP of them; all of them may be deleted at any time. The small
+// notes on songs that are played together (live/) lie there too. They don't
+// count for that, and stay for NOTED.
 
 use crate::song::{dispatch, EventKind, Song};
 use crate::voice_manager::VoiceManager;
@@ -24,11 +26,13 @@ use std::fs::{self, File};
 use std::hash::Hasher;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// Bytes on disk, at most: three quarters of an hour of one instrument.
 const KEEP: u64 = 1 << 30;
 const ENDING: &str = "patina-played";
+/// So long a note stays that nobody has changed: 90 days.
+const NOTED: Duration = Duration::from_secs(90 * 24 * 3600);
 /// What the last ones who had a song open have changed in it (live/since.rs).
 const LEFT: &str = "patina-left";
 /// An instrument asleep, whose strip is skipped.
@@ -107,15 +111,21 @@ impl Shelf {
         }
     }
 
-    /// Delete what was not used for longest, down to `keep` bytes.
+    /// Delete the notes that are too old, and of the rest what was not used for longest, down to
+    /// `keep` bytes.
     pub fn tidy(&self, keep: u64) {
         let Ok(all) = fs::read_dir(&self.0) else { return };
         let mut files: Vec<(SystemTime, u64, PathBuf)> = all
             .filter_map(|e| {
                 let (path, about) = (e.as_ref().ok()?.path(), e.as_ref().ok()?.metadata().ok()?);
-                let ending = path.extension().unwrap_or_default();
-                let is_ours = [ENDING, LEFT, Self::READ].iter().any(|it| ending == *it);
-                is_ours.then_some((about.modified().ok()?, about.len(), path))
+                let (ending, when) = (path.extension()?, about.modified().ok()?);
+                if [LEFT, Self::READ].iter().any(|note| ending == *note) {
+                    if when.elapsed().is_ok_and(|age| age > NOTED) {
+                        let _ = fs::remove_file(&path);
+                    }
+                    return None;
+                }
+                (ending == ENDING).then_some((when, about.len(), path))
             })
             .collect();
         files.sort_by(|a, b| b.0.cmp(&a.0));
@@ -308,5 +318,28 @@ mod tests {
         shelf.tidy(0);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         fs::remove_dir(dir).unwrap();
+    }
+
+    /// Large songs are rendered for an hour, and nothing changes in the one that two are writing.
+    /// Its note is the oldest file here by then, and it stays. One from last winter goes.
+    #[test]
+    fn a_note_does_not_make_way_for_played_instruments() {
+        let dir = std::env::temp_dir().join(format!("patina-notes-{}", std::process::id()));
+        let shelf = Shelf::at(dir.clone()).unwrap();
+        let file = |name: &str, days: u64| {
+            fs::write(dir.join(name), [0; 100]).unwrap();
+            let when = SystemTime::now() - Duration::from_secs(days * 24 * 3600);
+            File::options().write(true).open(dir.join(name)).unwrap().set_modified(when).unwrap();
+        };
+        for (name, days) in [("a", 89), ("b", 91)] {
+            [LEFT, Shelf::READ].iter().for_each(|note| file(&format!("{name}.{note}"), days));
+        }
+        (0..4).for_each(|n| file(&format!("{n}.{ENDING}"), n));
+        shelf.tidy(250);
+        let names = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+        let mut names: Vec<String> = names.collect();
+        names.sort();
+        assert_eq!(names, ["0.patina-played", "1.patina-played", "a.patina-left", "a.patina-read"]);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -23,6 +23,9 @@ use std::path::{Path, PathBuf};
 /// The longest note that is kept of what the file was before a song began with it.
 const MOST: usize = 1 << 16;
 
+/// What is said if a note can't be written.
+pub(super) const UNNOTED: &str = "what it holds can't be written down in";
+
 /// A text that stood in the file.
 #[derive(Clone)]
 pub(super) struct Noted {
@@ -211,7 +214,7 @@ pub(super) fn write(note: Option<&Path>, says: &str) -> io::Result<()> {
     let there = folder.and_then(|()| std::fs::write(&new, format!("{:016x}\n{says}", hash(says.as_bytes()))));
     there.and_then(|()| std::fs::rename(&new, note)).map_err(|e| {
         let _ = std::fs::remove_file(&new);
-        io::Error::new(e.kind(), format!("what it holds can't be written down in {}: {e}", note.display()))
+        io::Error::new(e.kind(), format!("{UNNOTED} {}: {e}", note.display()))
     })
 }
 
