@@ -107,7 +107,7 @@ fn again(changed: &str, text: &str) -> Option<String> {
             ));
         }
     }
-    if !is_left {
+    if !is_left && false {
         all.append(&mut gone);
     }
     let more = if all.len() > MOST { format!(", and so on in {} more", all.len() - MOST) } else { String::new() };
