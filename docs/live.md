@@ -55,7 +55,8 @@ is put beside the song as `x.lark.before.song`, and the command says so, at ever
 file is gone. The same if the note is older than the file. If it only says what the song has said before, nothing changes, and the command lists
 the lines it didn't have, so whoever had taken one out can do it again. If the note can't be
 written, nothing new comes into the file, though what is saved there is still heard. The command says
-why, and how to start it with another folder for the notes. (With `PATINA_CACHE=off` there are none.)
+why, and how to start it with another folder for the notes. (Whoever is alone with a song needs no
+note, and it is saved as ever.) (With `PATINA_CACHE=off` there are none.)
 If nobody of that name comes back, look into `x.lark.song` for what was saved last.
 
 Everybody needs a file of their own, and `patina join` gives them one. Two who open x.song
