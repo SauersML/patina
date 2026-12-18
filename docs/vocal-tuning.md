@@ -358,8 +358,9 @@ none. The key was only guessed there, and everything the singers sang counted as
 meant, except the wrong notes we had put in. With the right key it was not
 tested.
 
-So name the notes that are wrong, and move those. Without `scale=`, or with
-`correct=0` beside it, all others stay as sung:
+So name the notes that are wrong, and move those. Without `scale=` all others
+stay as sung. With `correct=0` beside it they do too, except a note under 100 ms
+slurred to a neighbour: it goes along when that one moves.
 
     tune lead @5.80s pitch=A4
 
