@@ -10,14 +10,19 @@
 // somebody is singing, and that moment counts less in that band (a few rounds of weighted
 // least squares). What the filter explains only by chance is taken off it again, so with
 // headphones on nothing happens at all.
+//
+// A song with few notes says nothing about the room between them, and a filter that is cut
+// to the room's length carries what was guessed there over to the notes. So what the first
+// filter leaves is explained by a second one, and so on: each time less is left to guess.
 
 use crate::spectral::{fft, FFT_MAX};
 
 /// The room answers for this long, and it may begin this much before the loudest path.
 const ROOM_S: f64 = 0.16;
 const BEFORE_S: f64 = 0.006;
-/// Rounds of looking where the voice is.
-const ROUNDS: usize = 6;
+/// So many filters, one after the other, each for what the ones before it left; and for each
+/// the rounds of looking where the voice is. (After the first one that is nearly known.)
+const FILTERS: [usize; 4] = [6, 2, 2, 2];
 /// Under this share of a band's power everything is equally quiet.
 const QUIET: f64 = 1e-3;
 /// How much two loudspeakers that play the same are kept apart.
@@ -113,23 +118,25 @@ pub fn without(take: &[f32], played: [&[f32]; 2], rate: u32) -> Vec<f32> {
     let later = late - (BEFORE_S * rate as f64) as isize;
 
     let heard = played.map(|x| Spectra::of(x, later, n, count));
-    let rooms = rooms(&mic, &heard);
     let long = ((ROOM_S * rate as f64) as usize).min(n / 2);
+    let ease = (0.5 * BEFORE_S * rate as f64) as usize;
     let mut left = take.to_vec();
-    for (x, room) in played.iter().zip(rooms) {
-        let mut room = sound(&room, n);
-        room.truncate(long);
-        let ease = (0.5 * BEFORE_S * rate as f64) as usize;
-        for i in 0..long {
-            room[i] *= (i as f32 / ease as f32).min(1.0) * ((long - i) as f32 / (long / 4) as f32).min(1.0);
+    for (k, rounds) in FILTERS.into_iter().enumerate() {
+        let rest = (k > 0).then(|| Spectra::of(&left, 0, n, count));
+        for (x, room) in played.iter().zip(rooms(rest.as_ref().unwrap_or(&mic), &heard, rounds)) {
+            let mut room = sound(&room, n);
+            room.truncate(long);
+            for i in 0..long {
+                room[i] *= (i as f32 / ease as f32).min(1.0) * ((long - i) as f32 / (long / 4) as f32).min(1.0);
+            }
+            take_out(&mut left, x, later, &room, n);
         }
-        take_out(&mut left, x, later, &room, n);
     }
     left
 }
 
 /// The filters from both loudspeakers to the microphone, band by band.
-fn rooms(mic: &Spectra, heard: &[Spectra; 2]) -> [Vec<C>; 2] {
+fn rooms(mic: &Spectra, heard: &[Spectra; 2], rounds: usize) -> [Vec<C>; 2] {
     let (bins, count) = (mic.n / 2 + 1, mic.all.len());
     let mut rooms = [vec![C::default(); bins], vec![C::default(); bins]];
     let rest = |rooms: &[Vec<C>; 2], k: usize, bin: usize| {
@@ -138,7 +145,7 @@ fn rooms(mic: &Spectra, heard: &[Spectra; 2]) -> [Vec<C>; 2] {
     };
     // How much each moment counts in each band
     let mut counts = vec![0.0f64; bins * count];
-    for round in 0..ROUNDS {
+    for round in 0..rounds {
         for bin in 0..bins {
             let quiet = QUIET * (0..count).map(|k| mic.at(k, bin).power()).sum::<f64>() / count as f64 + f64::MIN_POSITIVE;
             for k in 0..count {
@@ -170,7 +177,7 @@ fn rooms(mic: &Spectra, heard: &[Spectra; 2]) -> [Vec<C>; 2] {
                 ry.by(ll).minus(lr.turned().times(ly)).by(1.0 / size),
             ];
             (rooms[0][bin], rooms[1][bin]) = (own[0], own[1]);
-            if round + 1 < ROUNDS {
+            if round + 1 < rounds {
                 continue;
             }
             // What two filters explain by chance: that much is not the room's

@@ -54,7 +54,7 @@ pub struct Heard {
 const NEXT_ROOM: f64 = 25.0;
 /// A note that stands less than this over what was taken out at its own pitch is what is
 /// left of the song there, dB.
-const LEFT_OVER: f64 = -8.0;
+const LEFT_OVER: f64 = -10.0;
 /// A note is compared with the song in pieces this long, seconds.
 const PIECE_S: f64 = 0.064;
 /// The notes around a take say more about its key than those far away, beats.
