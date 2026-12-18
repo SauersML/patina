@@ -644,12 +644,13 @@ fn the_key_in_a_round(n: u32) -> Result<(&'static str, &'static str, i64), Strin
         let saved = if text.contains(old) { text.replace(old, new) } else { text.replace(&was, &is) };
         assert!(saved != text, "neither {old} nor {was} is in {text}");
         if in_place {
-            std::fs::write(&its, saved).unwrap();
+            std::fs::write(&its, &saved).unwrap();
         } else {
             let beside = its.with_extension("new");
-            std::fs::write(&beside, saved).unwrap();
+            std::fs::write(&beside, &saved).unwrap();
             std::fs::rename(&beside, &its).unwrap();
         }
+        saved
     });
     player.frame(vec![Event::PointerMoved(words)]);
     while start.elapsed() < Duration::from_millis(presses) {
@@ -661,7 +662,7 @@ fn the_key_in_a_round(n: u32) -> Result<(&'static str, &'static str, i64), Strin
     } else {
         player.page.errand(Errand::PutBack(edits), None);
     }
-    saver.join().map_err(|_| "the save itself failed".to_string())?;
+    let saved = saver.join().map_err(|_| "the save itself failed".to_string())?;
     let text = all_say_the_same(&mut player, &files, "after the key")?;
 
     // Is it beside the song, and has whoever wrote it been told?
@@ -693,7 +694,8 @@ fn the_key_in_a_round(n: u32) -> Result<(&'static str, &'static str, i64), Strin
         text if *text == with(&both) && by_hand => "the words were gone from under the key, and all stands",
         text if place != "the same note" && *text == with(&back) => "the old one is back, and the save is in the song",
         text if *text == back && lies_beside(&player) => "the old one is back, and the save lies beside the song",
-        text if *text == both && by_hand && lies_beside(&player) => "the words were gone from under the key, and the save lies beside the song",
+        // (whose text is older than the old copy's save may not have read Lark's note either)
+        text if *text == both && by_hand && !saved.contains("(D4:1") && lies_beside(&player) => "the words were gone from under the key, and the save lies beside the song",
         text => return story(&player, "that is none of what it may be", text),
     };
     let is_back = text.contains("A4:1");
