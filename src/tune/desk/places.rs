@@ -13,6 +13,12 @@ pub(crate) const SWAP: u32 = 2;
 #[cfg(not(windows))]
 pub(crate) const FREE: u32 = if cfg!(target_os = "macos") { 4 } else { 1 };
 
+/// A step on the disk is done. (A test kills the program here.)
+#[cfg(not(test))]
+pub(crate) fn did(_: &str) {}
+#[cfg(test)]
+pub(crate) use super::tests::did;
+
 /// Rename in one step, with one of these. If the error is `Unsupported` this disk never can.
 #[cfg(any(target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 pub(crate) fn rename(from: &Path, to: &Path, how: u32) -> io::Result<()> {
@@ -70,22 +76,26 @@ pub(crate) fn hold(path: &Path) -> io::Result<std::fs::File> {
 /// they put there between these two calls is lost. After `Unsupported` nothing has happened:
 /// a file has only one name on this disk, or this is Windows, where `hold` loses less.
 pub(crate) fn exchange(new: &Path, path: &Path, old: &Path) -> io::Result<()> {
+    #[cfg(not(test))]
+    use std::fs::hard_link;
     #[cfg(test)]
-    let rename = super::tests::swap_or_not;
+    use super::tests::{link_or_not as hard_link, swap_or_not as rename};
     match rename(new, path, SWAP) {
         Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
-        done => return done,
+        done => return done.inspect(|_| did("the two have changed places")),
     }
     if cfg!(windows) {
         return Err(io::ErrorKind::Unsupported.into());
     }
-    std::fs::hard_link(path, old).map_err(|e| match e.kind() {
+    hard_link(path, old).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists => e,
         _ => io::ErrorKind::Unsupported.into(),
     })?;
+    did("the song has a second name");
     std::fs::rename(new, path).inspect_err(|_| drop(std::fs::remove_file(old)))?;
+    did("the new file has the song's name");
     let left = |e: io::Error| io::Error::new(e.kind(), format!("{e}. What stood there before is in {}", old.display()));
-    std::fs::rename(old, new).map_err(left)
+    std::fs::rename(old, new).map_err(left).inspect(|_| did("what stood there has the new file's name"))
 }
 
 /// A file gets this name, unless there is one already.
@@ -109,7 +119,9 @@ pub(crate) fn place(file: &Path, path: &Path) -> io::Result<()> {
         Ok(()) => return Ok(()),
         // (then as a second name, and the first one goes. To look whether the name is free
         // and then rename would replace what somebody has put there in between)
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => std::fs::hard_link(file, path),
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+            std::fs::hard_link(file, path).inspect(|_| did("somebody's save has a second name"))
+        }
         done => done,
     };
     match done {
