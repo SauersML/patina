@@ -2,7 +2,7 @@
 //! file. Nobody's work is taken back by that, and what was saved there comes in.
 
 use patina::hand::Splice;
-use patina::live::Song;
+use patina::live::{hash, Song};
 
 const SONG: &str = "bpm 120\ntrack bass\nC4:1 D4\n# one\n# two\n# three\n";
 
@@ -510,6 +510,37 @@ fn what_was_heard_and_not_written_down_before_a_kill_stays() {
         all_there(&next, &by_hand.iter().map(String::as_str).collect::<Vec<_>>());
         all_there(&next, &["# lark\n", "# more\n"]);
         all_there(&next, if has_saved { &["# saved\n"][..] } else { &[] });
+    }
+}
+
+/// crow saves in the file while it gets a new text, so that save stands in the old one. It is
+/// heard, or not yet. Then crow saves another line in the new one, and the program is killed. Whoever
+/// has the file next finds the old one once more. That is older than the other line, and takes
+/// nothing out.
+#[test]
+fn an_old_file_found_after_a_kill_does_not_know_what_was_saved_later() {
+    let nobody_yet = ["crow.bbbbb", "robin.bbbbb"].map(|name| (false, name));
+    for (was_heard, name) in nobody_yet.into_iter().chain(nobody_yet.map(|(_, name)| (true, name))) {
+        let mut three = Three::new(SONG);
+        let crow = &mut three.songs[CROW];
+        let stood = crow.save().unwrap().to_string();
+        says(crow, "# two\n", "# by hand\n");
+        crow.save().unwrap();
+        let saved = with(&stood, "# three\n", "# saved\n");
+        if was_heard {
+            crow.outside_before(&saved, hash(stood.as_bytes())).unwrap().unwrap();
+            crow.save().unwrap();
+        }
+        let later = with(crow.text(), "# one\n", "# later\n");
+        crow.outside(&later).unwrap().unwrap();
+        let note = crow.note(None);
+        let mut next = three.next(name);
+        let now = next.text().to_string();
+        assert_eq!(next.recall(&note).first(), Some(&hash(later.as_bytes())));
+        next.save_anew(std::time::SystemTime::now());
+        next.outside_before(&saved, hash(stood.as_bytes())).unwrap();
+        let all = if was_heard { now } else { with(&now, "# three\n", "# saved\n") };
+        assert_eq!(next.text(), all, "{was_heard} {name}");
     }
 }
 

@@ -661,9 +661,11 @@ impl Song {
     }
 
     /// What somebody can have read in the file while the text with this `hash` stood there last.
+    /// (What was saved there later isn't in that. Only the note has them in the order in which
+    /// they came: of `past` each text knows of every save, for whoever writes there now does)
     fn had_read(&self, stood: u64) -> Option<Past> {
-        let known = self.past.up_to(stood).map(|past| self.older.and(&past));
-        known.or_else(|| self.noted_up_to(stood)).or_else(|| self.recalled().up_to(stood))
+        let known = || self.past.up_to(stood).map(|past| self.older.and(&past));
+        self.noted_up_to(stood).or_else(known).or_else(|| self.recalled().up_to(stood))
     }
 
     /// Does the file leave nothing of the song, or next to nothing? An editor that has
