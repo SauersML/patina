@@ -819,3 +819,46 @@ fn what_looks_nearly_as_it_did_long_ago_is_not_taken_back() {
     assert!(finds(&mut next, &note, &with(&read, "# three\n", "# more\n")));
     assert_eq!(next.text(), with(&new, "# three\n", "# more\n"));
 }
+
+#[test]
+fn measure_a_long_note() {
+    for (lines, texts, both) in [(300, 1000, false), (1000, 1000, false), (1000, 1000, true), (8000, 1000, false)] {
+        let mut three = Three::new(&(SONG.to_string() + &"C4:1 D4 E4 F4 G4 A4\n".repeat(lines)));
+        for n in 0..texts {
+            says(&mut three.songs[LARK], "# one\n", &format!("# {n}\n"));
+            if both {
+                says(&mut three.songs[WREN], "# two\n", &format!("# w {n}\n"));
+            }
+            three.meet(&EVERYBODY);
+            three.songs[CROW].save();
+        }
+        let t = std::time::Instant::now;
+        let began = t();
+        let note = three.songs[CROW].note(None);
+        let written = began.elapsed();
+        let left = with(three.songs[CROW].text(), "# three\n", "# crow\n");
+        says(&mut three.songs[LARK], "# one\n", "# last\n");
+        let mut next = three.next("crow.bbbbb");
+        let began = t();
+        let stood = next.recall(&note)[0];
+        let recalled = began.elapsed();
+        let began = t();
+        next.save_anew(std::time::SystemTime::now());
+        let anew = began.elapsed();
+        let began = t();
+        let goes_on = next.goes_on_from(&left, stood);
+        let asked = began.elapsed();
+        let began = t();
+        next.outside_before(&left, stood).unwrap();
+        let heard = began.elapsed();
+        let began = t();
+        let more = with(next.text(), "# two\n", "# late\n");
+        next.outside(&more).unwrap();
+        println!(
+            "error: {lines} lines, {texts} texts, both {both}: note {} bytes {written:?}, recall {recalled:?}, anew {anew:?}, \
+             goes_on_from {asked:?} {goes_on}, before {heard:?}, first save {:?}",
+            note.len(),
+            began.elapsed()
+        );
+    }
+}
