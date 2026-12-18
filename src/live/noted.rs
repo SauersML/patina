@@ -15,7 +15,8 @@ use super::lines::{hash, is_edit};
 use super::page::Page;
 use super::past::{Knew, Past};
 use super::sheet::{did, end_of};
-use super::{called, Song, LATELY, LATER};
+use super::words::lines_apart;
+use super::{called, lines_beyond, Song, LATELY, LATER};
 use crate::shelf::Shelf;
 use std::collections::BTreeMap;
 use std::io;
@@ -24,6 +25,9 @@ use std::path::{Path, PathBuf};
 /// The longest note that is kept of what the file was before a song began with it. And so much of
 /// what others may not have heard.
 const MOST: usize = 1 << 16;
+
+/// So many texts are compared at once.
+const FEW: usize = 32;
 
 /// What is said if a note can't be written.
 pub(super) const UNNOTED: &str = "what it holds can't be written down in";
@@ -115,6 +119,58 @@ impl Song {
         // (what was said in that song is in this one's beginning)
         let texts: String = note.split_inclusive('\n').filter(|line| !is_edit(line)).collect();
         self.began_with = if texts.is_empty() || texts.len() > MOST { String::new() } else { texts + "\n" };
+    }
+
+    /// Can somebody have made this file from the text with the hash `stood`? Not if nobody
+    /// remembers that, nor if they have gone on from a later one.
+    pub fn goes_on_from(&self, file: &str, stood: u64) -> bool {
+        let read = self.had_read(stood).map(|past| self.with_what_came(past, file));
+        self.remembers(stood) && !read.is_some_and(|past| self.has_later(file, &past))
+    }
+
+    /// Would this file bring in lines that others have written since, because it goes on from
+    /// something that the song has said after all of these texts? Then they are older than the file:
+    /// it has come here another way, or its note lies in another folder by now. (Two may have
+    /// written the same line. So the later text has to be nearer, by whole lines and their places.)
+    pub(super) fn has_later(&self, file: &str, past: &Past) -> bool {
+        let Some(((version, also), read)) = past.closest(file) else { return false };
+        let Ok((pieces, new)) = self.missing(&self.page_in(version, &also), file) else { return false };
+        let since = lines_beyond(&self.text, &read);
+        let is_there = |line: &str| since.iter().any(|(_, it)| *it == line.trim_end());
+        if !pieces.iter().any(|piece| new[piece.new.clone()].lines().any(is_there)) {
+            return false;
+        }
+        let had = |i: &usize| *i < version || also.binary_search(i).is_ok();
+        let done = self.order.iter().take_while(|i| had(i)).count();
+        self.nearest_after(done, file).is_some_and(|later| lines_apart(&later, file) < lines_apart(&read, file))
+    }
+
+    /// Of all that the song has said after so many of its edits, what is nearest to this file. (There
+    /// may be thousands. So first it's a few of them, then a few around the nearest of those.)
+    fn nearest_after(&self, done: usize, file: &str) -> Option<String> {
+        let mut page = Page::default();
+        self.order[..done].iter().for_each(|i| page.apply(*i, &self.edits));
+        let (mut from, mut to) = ((done, page), self.order.len());
+        loop {
+            let step = (to - from.0).div_ceil(FEW);
+            let (mut least, mut nearest) = (usize::MAX, None);
+            while from.0 < to {
+                let next = (from.0 + step).min(to);
+                let mut page = from.1.clone();
+                self.order[from.0..next].iter().for_each(|i| page.apply(*i, &self.edits));
+                let text = page.text(&self.edits);
+                let far = lines_beyond(&text, file).len() + lines_beyond(file, &text).len();
+                let before = std::mem::replace(&mut from, (next, page));
+                if far < least {
+                    (least, nearest) = (far, Some((before, text)));
+                }
+            }
+            let (before, text) = nearest?;
+            if step == 1 {
+                return Some(text);
+            }
+            (to, from) = ((before.0 + 2 * step).min(to), before);
+        }
     }
 
     /// Somebody has left the file, and this note. Gives back the hashes of those texts from

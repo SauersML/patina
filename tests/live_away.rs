@@ -158,3 +158,22 @@ fn a_file_that_lacks_nothing_of_the_others_is_the_song() {
     next.undo().unwrap();
     assert_eq!(next.text(), now);
 }
+
+/// Somebody has got a newer x.song from a friend, by mail or through git, and the note that lies
+/// here is from before. The file has all that the others wrote, and one line more.
+#[test]
+fn a_note_that_is_older_than_the_file_doubles_no_line() {
+    let mut bad = Vec::new();
+    for many in [3, 20, 60, 300] {
+        let (mut next, note, all) = went_on(many, 3);
+        let file = next.text().to_string() + "# back\n";
+        let what = adopt(&mut next, &note, &file);
+        let done = next.outside(&file).is_ok();
+        let twice = all.iter().filter(|line| next.text().matches(line.as_str()).count() != 1).count();
+        println!("{many} lines: {what:?} {done}, {twice} not there once");
+        if twice > 0 {
+            bad.push((many, twice));
+        }
+    }
+    assert!(bad.is_empty(), "lines, and how many of them aren't there once: {bad:?}");
+}
