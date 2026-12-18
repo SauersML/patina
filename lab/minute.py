@@ -38,6 +38,9 @@ THINKS, HOLDS = float(os.environ.get("THINKS", "13" if REAL else "0")), 40 if SH
 AHEAD = float(os.environ.get("AHEAD", "19" if REAL else "0"))
 # With ENTER=no the hand leaves the other one's note where it is
 PRESS = os.environ.get("ENTER") != "no"
+# For rehearsals. SCENE=take2: the stand-in plays the bass as a real player once did, see scene.py. ANEW=no: the hand holds on to its note even if the
+# bass is written anew under it, as it did then
+SCENE, ANEW = os.environ.get("SCENE") == "take2" and not REAL, os.environ.get("ANEW") != "no"
 # So long the last card stands, over the music that goes on
 CARD = 5.2 if REAL else 3.6
 # So long the hand waits for an answer to the wish for all
@@ -312,7 +315,7 @@ def play_short():
     for note in THEN + FIRST:
         puts(*note)
     s.mark("the hand's five notes", still=True)
-    lark.brings(2, "floor")
+    lark.brings(2, "floor", **scene(0))
     s.far()
     aside()
     the_bass()
@@ -528,9 +531,12 @@ def higher_note_was_heard():
         missing.append("the hand's own higher note, heard before the step back")
 
 
-def from_the_bar_before(beat, what):
-    """Space twice: the song from the bar before this beat, so that the note there is heard within some four seconds. Has it been?"""
+def from_the_bar_before(beat):
+    """Space twice: the song from the bar before this beat, so that the note there is heard two seconds later. Gives the number of the first picture."""
     start = max(beat // 4 * 4 - 4, 0)
+    # (when the line gets to the picture's right edge the view goes along with it, and then another bar is under the pointer: so not just before that)
+    s.calm(3)
+    s.still_view()
     if not s.seen()[0] <= start or not beat + 3 <= s.seen()[1]:
         s.far()
     f, layout = s.eyes.layout["field"], s.eyes.layout
@@ -540,13 +546,45 @@ def from_the_bar_before(beat, what):
     s.space()
     s.eyes.until(lambda e: e.beat is None, 1, "the song stopped")
     s.space()
-    s.mark("plays from beat %s" % start)
-    return s.eyes.until(lambda e: passed(beat, first), 12, "the line past beat %s: %s" % (beat, what))
+    # (for one picture the window may still show the line somewhere else, at beat 0.56 in one rehearsal: the bar counts, not that picture)
+    s.eyes.until(lambda e: e.beat is not None and start - 0.1 <= e.beat < start + 1, 1.5, "the song plays again, from beat %s" % start)
+    began = s.eyes.beat
+    s.mark("plays from beat %s" % began)
+    if began is None or not start - 0.1 <= began < start + 1:
+        missing.append("the song from the bar before the note: it began at beat %s and not %s" % (began, start))
+    return first
+
+
+def comes_by(beat, first, key, what):
+    """Does the line come to the bass note on this beat, and is it this key at that moment? (Somebody may just have changed it.)"""
+    there = set()
+
+    def by(eyes):
+        if eyes.beat is not None and beat - 0.1 <= eyes.beat <= beat + 0.5:
+            there.add((bass_note(beat) or [None] * 3)[2])
+        return passed(beat, first)
+    if not s.eyes.until(by, 12, "the line past beat %s: %s" % (beat, what)):
+        missing.append(what)
+    elif there != {key}:
+        missing.append("%s: when the line came, key %s was there and not %s" % (what, " and ".join(map(str, there)) or "none", key))
+    else:
+        return True
+    return False
+
+
+# So many beats before the note the hand takes its own back: enough for the sound to follow (it did within one beat), and short enough that hardly
+# anybody writes something else there in between
+JUST_BEFORE = 1.5
 
 
 def enter_and_one_step_back(beat, theirs, wanted):
     """The other one was first. Enter puts the hand's note there all the same, and one hears it; one step back, and one hears the other one's again."""
     n, let_go = s.note("floor", beat), time.monotonic()
+    if not s.eyes.layout.get("enter", True):
+        # (the window says that the hand's note has no place there any more)
+        did("no Enter: for the window there is nothing to put in on beat %s" % beat)
+        missing.append("a place for the hand's note, so no Enter")
+        return only_one_step_back()
     hand("key", ENTER)
     there = s.eyes.until(lambda e: s.has("floor", beat, wanted), 2, "the hand's note after Enter")
     did("Enter, for the floor's note on beat %s: is it key %s now? %s" % (beat, wanted, there))
@@ -556,22 +594,22 @@ def enter_and_one_step_back(beat, theirs, wanted):
     s.heard = dict(track="floor", beat=beat, was=theirs, now=wanted, long=n[1] - n[0], written=let_go, pulled=time.monotonic(), first=len(s.eyes.beats))
     s.mark("Enter: the hand's note is in the song", still=0.4)
     hand.rest(0.6)
-    if from_the_bar_before(beat, "the hand's higher note"):
+    if comes_by(beat, from_the_bar_before(beat), wanted, "the hand's higher note, heard before the step back"):
         s.mark("the hand's higher note was heard")
-    else:
-        missing.append("the hand's higher note, heard before the step back")
+    first = from_the_bar_before(beat)
+    s.eyes.until(lambda e: beat - JUST_BEFORE <= (e.beat or 0) < beat, 6, "the line just before the note")
+    own = s.has("floor", beat, wanted)
     s.heard["undone"] = time.monotonic()
     s.undo()
     back = s.eyes.until(lambda e: s.has("floor", beat, theirs), 6, "the other one's note after the step back")
     did("Ctrl-Z, for that note: does the other one's key %s stand there again? %s" % (theirs, back))
-    if not back:
+    if not back and not own:
+        missing.append("one step back: the other one had changed the hand's note before it")
+    elif not back:
         missing.append("THE OTHER ONE'S NOTE AFTER CTRL-Z: key %s is there and not %s. That is a fault in Patina" % (s.note("floor", beat)[2], theirs))
     s.mark("BIG 3: one step back, and the other one's note stands there again", still=0.8)
-    hand.rest(1.6)
-    if from_the_bar_before(beat, "the other one's note, once more"):
+    if comes_by(beat, first, theirs, "the other one's note, heard again after the step back"):
         s.mark("the other one's note was heard again")
-    else:
-        missing.append("the other one's note, heard again after the step back")
     aside()
 
 
@@ -699,6 +737,36 @@ def wish_higher(note, beats=14.5, first=17.5, quiet=9):
     return beat, now[2] if now else key
 
 
+def scene(n):
+    """In a rehearsal of that scene: the bass as the real player wrote it the n-th time."""
+    if not SCENE:
+        return {}
+    from scene import TAKE_2
+    return dict(but=lambda _: TAKE_2[n][1])
+
+
+def plays_the_scene(taken):
+    """The stand-in writes the bass anew and then answers the wish, as long after the hand has taken the note as it was then."""
+    from scene import TAKE_2, TAKEN
+    for n in (1, 2):
+        time.sleep(max(taken + TAKE_2[n][0] - TAKEN - time.monotonic(), 0))
+        lark.brings(2, "floor", **scene(n), answers=n == 2)
+        print("         the stand-in has written version %d of the bass" % (n + 1), flush=True)
+
+
+def takes_it_anew(beat, key, wanted):
+    """The other one has written its bass anew under the hand, with this note as high as before. In the new words the hand's change would have no
+    place any more, and Enter could do nothing. So the hand puts the note down and takes it up once more."""
+    s.pull_by("floor", key - wanted)
+    hand.rest(0.2)
+    hand("up")
+    hand.rest(0.3)
+    s.take("floor", beat, key)
+    s.pull_by("floor", wanted - key)
+    did("puts the floor's note on beat %s down and takes it anew: the other one has written its bass anew" % beat)
+    s.mark("the hand takes the note anew", still=True)
+
+
 def one_note(note):
     """Everything about the one note that two want, and all of it from close by."""
     beat, was = note
@@ -738,9 +806,12 @@ def one_note(note):
     s.pull_by("floor", wanted - key)
     s.mark("the hand holds the note", still=True)
     hand.rest(1.5)
-    lark.brings(2, "floor", but=higher, answers=True)
+    if SCENE:
+        threading.Thread(target=plays_the_scene, args=(time.monotonic() - 1.5,), daemon=True).start()
+    else:
+        lark.brings(2, "floor", but=higher, answers=True)
     # (a hand can hold a note as long as it likes, but this one sounds)
-    held = [before]
+    held, anew = [before], [False]
 
     def answer(_):
         """The answer: the note is at another height. What else is written anew in the bass isn't one, but from then on that is the bass."""
@@ -749,9 +820,26 @@ def one_note(note):
             return True
         if now != held[0]:
             print("         the bass is another one while the hand holds the note, but the note is as high as before", flush=True)
-            held[0] = now
-        return False
-    if s.eyes.until(answer, HOLDS, "the other one's change to the bass"):
+            held[0], anew[0] = now, SHORT and ANEW
+        return anew[0]
+    end = time.monotonic() + HOLDS
+    while True:
+        came = s.eyes.until(answer, max(end - time.monotonic(), 0.1), "the other one's change to the bass")
+        if not (came and anew[0]):
+            break
+        anew[0] = False
+        # (not while the view is about to turn the page; and if the answer comes in the meantime, the hand keeps the note)
+        s.calm(2.5)
+        if answered(before, floor(), beat):
+            break
+        try:
+            takes_it_anew(beat, key, wanted)
+        except Gone as what:
+            print("         the answer came while the hand took the note anew: %s" % what, flush=True)
+            missing.append("both at the same note: the answer was there while the hand took it anew")
+            s.far()
+            return only_one_step_back()
+    if came:
         # (the window shows what the hand holds, so what the other one has written is read from the song)
         theirs = key_in(floor(), beat)
         print("         the other one's note is key %s, the hand holds %s" % (theirs, wanted), flush=True)

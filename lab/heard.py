@@ -49,6 +49,8 @@ if undone is None:
     print("heard: this take has no step back for that note")
 elif clear:
     print("heard: YES, %d times before the step back" % len(clear))
+elif found["higher"] and min(found["higher"]) > 3 and found["after"] and max(found["after"]) > max(found["higher"]) - 6:
+    print("heard: THE SAME NOTE before and after the step back, so there is nothing to compare it with")
 else:
     print("heard: NO, the higher note isn't clearly in the sound before the step back")
 if track == "floor" and undone is not None:

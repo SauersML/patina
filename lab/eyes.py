@@ -44,9 +44,9 @@ text = text.replace(HERE, '''    /// Lab only: what is where, for the film's han
         let at = clock();
         let f = view.field;
         let mut all = format!(
-            "\\"zoom\\": {}, \\"field\\": [{}, {}, {}, {}], \\"from\\": {}, \\"beat\\": {}, \\"lane\\": {}, \\"note\\": {}, \\"end\\": {}, \\"held\\": {}, \\"bands\\": [",
+            "\\"zoom\\": {}, \\"field\\": [{}, {}, {}, {}], \\"from\\": {}, \\"beat\\": {}, \\"lane\\": {}, \\"note\\": {}, \\"end\\": {}, \\"held\\": {}, \\"enter\\": {}, \\"bands\\": [",
             ui.ctx().zoom_factor(), f.left(), f.top(), f.right(), f.bottom(), view.from, view.zoom, view.lane, view.note,
-            self.score.end, self.drag.is_some()
+            self.score.end, self.drag.is_some(), self.others.again().is_some()
         );
         for (lane, _) in self.score.bands.iter().enumerate() {
             let band = self.band(lane);
