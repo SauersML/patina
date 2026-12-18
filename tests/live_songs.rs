@@ -1307,7 +1307,9 @@ fn newt_is_killed(is_older: bool) {
         let is_aside = |line: &String| aside.contains(line.trim_start_matches("# ").trim_end());
         let wrote = || unheard.iter().map(|[_, new]| new).filter(|new| !new.is_empty());
         let new = wrote().filter(|new| file.contains(*new) && !is_aside(new));
-        let old = lines(&now).into_iter().filter(|line| !unheard.iter().any(|[old, _]| old == line));
+        // (two may have changed the same line, and the second one is told)
+        let is_taken = |line: &String| unheard.iter().any(|[old, _]| old == line) || is_aside(line);
+        let old = lines(&now).into_iter().filter(|line| !is_taken(line));
         let there = lines(newt.text());
         let lost: Vec<String> = old.chain(new.cloned()).filter(|line| !there.contains(line)).collect();
         // (and nothing that somebody has taken out stands there again)
@@ -1321,6 +1323,8 @@ fn newt_is_killed(is_older: bool) {
             let what = format!("the file {file} the song {now} and then {is} set aside {aside:?}");
             bad.push(format!("{n}: lost {lost:?}, back {back:?}, {what}"));
         }
+        // Everybody hears that, and has the same song
+        room.meet();
     }
     assert!(whole * 20 < told, "{whole} of {told} were set aside");
     bad.sort_by_key(String::len);

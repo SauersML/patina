@@ -8,8 +8,6 @@ that is saved at the very moment somebody else's change arrives can still vanish
 word. In our hardest trial, six of them with about twenty saves a second, that was none on
 Linux, fewer than one save in a hundred on a Mac and on Windows, and up to four in a hundred
 on network drives. So look once at the end whether what you saved is there.
-If two change the same line, and the program of one of them is killed before anybody has heard
-of that, the other one's line can go without a word.
 On network drives, on Windows and on some other disks the song's file is gone for an instant
 each time Patina writes it. An editor that opens it just then finds nothing; open it again.
 On a disk that can neither swap two files nor say that a name is taken, a save at the same
@@ -48,7 +46,8 @@ An agent that can't keep a command open while it works asks with
 under the same name.
 If the program is killed, start it again under the same name. What had been saved in `x.lark.song`
 and heard by nobody comes in then. For each of these files Patina writes down, in the folder where
-it keeps recorded tracks, what had come there from the others. If that note is gone, or
+it keeps recorded tracks, what had come there from the others, and the last changes made there. If
+two had changed the same line, the first stands as always, and the other one is told. If that note is gone, or
 `x.lark.song` is from another computer, it can't tell what a save was meant to change. Then the file
 is put beside the song as `x.lark.before.song`, and the command says so, at every start until that
 file is gone. If it only says what the song has said before, nothing changes, and the command lists

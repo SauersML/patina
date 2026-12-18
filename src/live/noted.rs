@@ -4,23 +4,25 @@
 // same one. So there is a note for each file, with the last texts that stood in it, and of each
 // its hash and how many edits of every maker it held. A new text lies there whole, under a name
 // of its own, before the note tells of it, and only then it gets its place (sheet.rs). And what
-// somebody has saved is in the note before the others hear of it. So wherever a program is
-// killed, the next one goes on as that one would have.
+// somebody has saved is in the note before the others hear of it, and so is what they will hear:
+// the last edits of whoever has the file, line by line as they are sent. So wherever a program is
+// killed, the next one goes on as that one would have, and says what it had yet to say.
 //
 // The note changes in one step, and lies where Patina keeps such things (shelf.rs). If it's
 // gone, or tells only of what others did and nobody knows, nobody can tell what had been read.
 
-use super::lines::hash;
+use super::lines::{hash, is_edit};
 use super::page::Page;
 use super::past::{Knew, Past};
 use super::sheet::end_of;
-use super::{called, Song, LATELY};
+use super::{called, Song, LATELY, LATER};
 use crate::shelf::Shelf;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The longest note that is kept of what the file was before a song began with it.
+/// The longest note that is kept of what the file was before a song began with it. And so much of
+/// what others may not have heard.
 const MOST: usize = 1 << 16;
 
 /// What is said if a note can't be written.
@@ -64,7 +66,7 @@ impl Song {
     /// line for each text, and in it the makers of whom it held more or fewer edits than the
     /// one before: `HASH lark.k3x9a/12`. A `+` is a single edit, without one that its maker did
     /// before, and a `!` the one that somebody made by saving this there. Behind an empty line
-    /// another song begins.
+    /// another song begins. The last lines are edits of mine.
     pub fn note(&self, next: Option<(usize, &str)>) -> String {
         let next = next.map(|(version, text)| Noted::new((version, Vec::new()), text, None));
         let mut had: BTreeMap<&str, usize> = BTreeMap::new();
@@ -84,19 +86,50 @@ impl Song {
             noted.lost.iter().for_each(|(who, n)| out += &format!(" +{who}/{n}"));
             out.push('\n');
         }
-        out
+        out + &self.may_be_unheard()
+    }
+
+    /// The last edits I have made and sent, for nobody says whether they have come. (What hasn't
+    /// got its count yet nobody can have heard. It's in the text, and that is enough)
+    fn may_be_unheard(&self) -> String {
+        let own = self.makers.get(&self.me).map_or(&[][..], Vec::as_slice).iter().rev();
+        let mut bytes = 0;
+        let lines = own.map(|i| &self.edits[*i]).skip_while(|edit| edit.count == LATER).take(LATELY);
+        let mut lines: Vec<String> = lines.map(|edit| self.line(edit) + "\n").collect();
+        lines.retain(|line| {
+            bytes += line.len();
+            bytes <= MOST
+        });
+        lines.into_iter().rev().collect()
     }
 
     /// The song began with a file that has this note. It stays, for others may still have the
     /// song that the file was before.
     pub fn began_with(&mut self, note: String) {
-        self.began_with = if note.is_empty() || note.len() > MOST { String::new() } else { note + "\n" };
+        // (what was said in that song is in this one's beginning)
+        let texts: String = note.split_inclusive('\n').filter(|line| !is_edit(line)).collect();
+        self.began_with = if texts.is_empty() || texts.len() > MOST { String::new() } else { texts + "\n" };
     }
 
     /// Somebody has left the file, and this note. Gives back the hashes of those texts from
     /// which one can go on, the last one first. (If nobody knows an edit in it, whoever had
-    /// made that was gone before anybody heard of it. Then it's the text without that.)
+    /// made that was gone before anybody heard of it. Then everybody hears of it now, or if that
+    /// can't be it's the text without that.)
     pub fn recall(&mut self, note: &str) -> Vec<u64> {
+        let all = self.find_noted(note);
+        let known = self.edits.len();
+        // (only if it's the note of this song)
+        if !self.noted.is_empty() {
+            note.lines().filter(|line| is_edit(line)).for_each(|line| drop(self.hear_edit(line, 0)));
+        }
+        if self.edits.len() == known {
+            return all;
+        }
+        self.settle();
+        self.find_noted(note)
+    }
+
+    fn find_noted(&mut self, note: &str) -> Vec<u64> {
         let (mut had, mut all) = (BTreeMap::new(), Vec::new());
         self.noted = note.lines().filter_map(|line| self.noted_in(line, &mut had, &mut all)).collect();
         // (one page that is in all of them, for the way from the start is long)

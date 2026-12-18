@@ -16,6 +16,11 @@ fn is_name(who: &str) -> bool {
     (1..=48).contains(&who.chars().count()) && who.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
 }
 
+/// Does this line say an edit?
+pub(super) fn is_edit(line: &str) -> bool {
+    line.starts_with("edit ") || line.starts_with("back ")
+}
+
 /// FNV-1a, to tell two songs apart.
 pub fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
@@ -82,32 +87,38 @@ impl Song {
                     }
                 }
             }
-            "edit" | "back" if self.edits.is_empty() => return Err(Refused::NoSong),
-            "edit" | "back" => {
-                let edit = self.read(line)?;
-                let own = self.makers.get(&edit.who).map_or(&[][..], Vec::as_slice);
-                let known = own.get(edit.n - 1).map(|i| &self.edits[*i]);
-                if known == Some(&edit) {
-                    return Ok(());
-                }
-                if edit.who == self.me {
-                    return Err(Refused::SameName);
-                }
-                if known.is_some() {
-                    return Err(Refused::Twice);
-                }
-                let before = own.last().map_or(0, |i| self.edits[*i].count);
-                if edit.n > own.len() + 1 {
-                    return Err(Refused::Missing);
-                }
-                if edit.count <= before || edit.count > self.highest + 1 {
-                    return Err(Refused::Untrue);
-                }
-                self.keep(edit, line.len())?;
-                self.tell(line, link);
-            }
+            _ if is_edit(line) => return self.hear_edit(line, link),
             _ => return Err(Refused::Unclear),
         }
+        Ok(())
+    }
+
+    /// An edit, as somebody said it on this link. (0: it was written down)
+    pub(super) fn hear_edit(&mut self, line: &str, link: usize) -> Result<(), Refused> {
+        if self.edits.is_empty() {
+            return Err(Refused::NoSong);
+        }
+        let edit = self.read(line)?;
+        let own = self.makers.get(&edit.who).map_or(&[][..], Vec::as_slice);
+        let known = own.get(edit.n - 1).map(|i| &self.edits[*i]);
+        if known == Some(&edit) {
+            return Ok(());
+        }
+        if edit.who == self.me {
+            return Err(Refused::SameName);
+        }
+        if known.is_some() {
+            return Err(Refused::Twice);
+        }
+        let before = own.last().map_or(0, |i| self.edits[*i].count);
+        if edit.n > own.len() + 1 {
+            return Err(Refused::Missing);
+        }
+        if edit.count <= before || edit.count > self.highest + 1 {
+            return Err(Refused::Untrue);
+        }
+        self.keep(edit, line.len())?;
+        self.tell(line, link);
         Ok(())
     }
 

@@ -2,7 +2,7 @@
 //! file. Nobody's work is taken back by that, and what was saved there comes in.
 
 use patina::hand::Splice;
-use patina::live::{hash, Song};
+use patina::live::{called, hash, Song};
 
 const SONG: &str = "bpm 120\ntrack bass\nC4:1 D4\n# one\n# two\n# three\n";
 
@@ -541,6 +541,42 @@ fn an_old_file_found_after_a_kill_does_not_know_what_was_saved_later() {
         next.outside_before(&saved, hash(stood.as_bytes())).unwrap();
         let all = if was_heard { now } else { with(&now, "# three\n", "# saved\n") };
         assert_eq!(next.text(), all, "{was_heard} {name}");
+    }
+}
+
+/// crow and lark change the same line. crow's program hears of lark's, and is killed before
+/// anybody has heard of crow's. The next one says it from the note. One of the two stands, the
+/// other one lies beside it with the name of who wrote it, and what crow saved since comes in.
+#[test]
+fn two_changes_of_a_line_meet_though_one_was_never_heard() {
+    for (first, second) in [("crow", "lark"), ("lark", "crow")] {
+        let mut three = Three::new(SONG);
+        let mut alone = Song::join("crow.ccccc");
+        let ends = [three.file.connect(), alone.connect()];
+        talk(&mut three.file, &mut alone, ends);
+        alone.save();
+        // (whoever has done something else before comes second)
+        let mut file = SONG.to_string();
+        if first == "lark" {
+            file = with(&file, "# three\n", "# before\n");
+            alone.outside(&file).unwrap().unwrap();
+        } else {
+            says(&mut three.songs[LARK], "# three\n", "# before\n");
+        }
+        alone.outside(&file.replace("# two\n", "# crow\n")).unwrap().unwrap();
+        let new = three.songs[LARK].text().replace("# two\n", "# lark\n");
+        writes(&mut three.songs[LARK], new);
+        three.meet(&[LARK]);
+        let said = three.file.lines(ends[0]).join("\n");
+        alone.hear(ends[1], &said).unwrap();
+        let left = with(alone.save().unwrap(), "# one\n", "# more\n");
+        let note = alone.note(None);
+
+        let mut next = three.next("crow.bbbbb");
+        assert!(finds(&mut next, &note, &left));
+        all_there(&next, &["# before\n", "# more\n", &format!("# {first}\n")]);
+        assert!(!next.text().contains(&format!("# {second}\n")), "{}", next.text());
+        assert_eq!(next.aside().iter().map(|aside| called(&aside.by)).collect::<Vec<_>>(), [second]);
     }
 }
 
