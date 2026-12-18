@@ -8,7 +8,9 @@
 // not at all than in the wrong bar.
 
 use super::page::{said, Chars, Edit, Page, What};
-use super::words::{self, around, broken, ends, in_word, is_note, put, Change, MARKS};
+use super::words::{
+    self, around, broken, ends, in_word, is_note, is_rest, letter, put, turns, whole_lines, Change, MARKS,
+};
 use std::ops::Range;
 
 /// A byte of what an edit brought.
@@ -36,7 +38,7 @@ pub(super) fn place(
     let mut old = bytes(old);
     let (mut at, mut mine) = core(&said(&chars(&old), edits), new);
     if let Some(note) = note(&old, at.clone(), &mine, edits) {
-        let (now, sure) = page.place(&chars(&[note.first]), edits)?;
+        let (now, sure) = page.place_of(&chars(&[note.first]), true, edits)?;
         let (changes, end) = new_ends(text, now.end, &note.was, &note.now).filter(|_| sure)?;
         // (nothing, if somebody has given it just that)
         let nothing = changes.is_empty().then(|| (end..end, String::new()));
@@ -44,7 +46,7 @@ pub(super) fn place(
         let (gone, more) = note.rest;
         if gone.is_empty() {
             if !more.is_empty() {
-                all.push(beside(text, end..end, more)?);
+                all.push(beside(text, end..end, more, false)?);
             }
             return Some(all);
         }
@@ -60,7 +62,12 @@ pub(super) fn place(
         let point = point(page, text, &old, at.start, edits)?;
         point..point
     } else {
-        let (range, sure) = page.place(&chars(&old[at.clone()]), edits)?;
+        let goes = chars(&old[at.clone()]);
+        let (mut range, mut sure) = page.place_of(&goes, true, edits)?;
+        // (one end of a chord goes only with all of it)
+        if turns(&said(&goes, edits), &text[range.clone()])[1] != 0 {
+            (range, sure) = page.place(&goes, edits)?;
+        }
         if sure {
             range
         } else {
@@ -73,7 +80,13 @@ pub(super) fn place(
             range
         }
     };
-    all.push(beside(text, range, mine)?);
+    // A length is one only behind its mark, and what a glide goes to now is no note any more
+    let (was, now) = (before(&old, at.start, edits), &text[..range.start]);
+    let [had, has] = [was, now].map(|s| s.ends_with(MARKS));
+    if had != has && (had || !range.is_empty()) {
+        return None;
+    }
+    all.push(beside(text, range, mine, was.ends_with(in_word))?);
     Some(all)
 }
 
@@ -96,6 +109,12 @@ fn chars(bytes: &[Byte]) -> Vec<Chars> {
 fn came_with((by, at): Byte, edits: &[Edit]) -> Option<Range<usize>> {
     let What::Pieces(pieces) = &edits[by].what else { return None };
     pieces.iter().map(|piece| piece.new.clone()).find(|new| new.contains(&at))
+}
+
+/// What came before number `at` of these bytes, together with it.
+fn before<'a>(old: &[Byte], at: usize, edits: &'a [Edit]) -> &'a str {
+    let near = if at > 0 { Some(old[at - 1]) } else { old.first().and_then(|first| next(*first, false, edits)) };
+    near.map_or("", |(by, at)| &edits[by].brings[..=at])
 }
 
 /// The byte before or behind this one, if it came together with it.
@@ -131,7 +150,12 @@ pub(super) fn whole(old: &[Chars], new: &str, edits: &[Edit]) -> String {
 fn core(old: &str, new: &str) -> (Range<usize>, String) {
     let (a, b) = (words::words(old), words::words(new));
     let top = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let tail = a[top..].iter().rev().zip(b[top..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let mut tail = a[top..].iter().rev().zip(b[top..].iter().rev()).take_while(|(x, y)| x == y).count();
+    // (a note that a glide goes to now is something else)
+    let glides = |words: &[&str]| words[..words.len() - tail].ends_with(&[">"]);
+    if tail > 0 && a[a.len() - tail].starts_with(letter) && glides(&a) != glides(&b) {
+        tail -= 1;
+    }
     let start: usize = a[..top].iter().map(|s| s.len()).sum();
     let len: usize = a[top..a.len() - tail].iter().map(|s| s.len()).sum();
     (start..start + len, b[top..b.len() - tail].concat())
@@ -190,8 +214,8 @@ fn new_ends(text: &str, end: usize, was: &str, now: &str) -> Option<(Vec<Change>
 /// are there and still in one line.
 fn between(page: &Page, text: &str, first: Byte, last: Byte, edits: &[Edit]) -> Option<Range<usize>> {
     let (left, right) = (next(first, false, edits)?, next(last, true, edits)?);
-    let (from, left_is) = page.edge(left, true, edits)?;
-    let (mut to, right_is) = page.edge(right, false, edits)?;
+    let (from, left_is) = page.edge(left, true, false, edits)?;
+    let (mut to, right_is) = page.edge(right, false, false, edits)?;
     let mut from = word_end(text, from);
     if !left_is || !right_is || from > to || text[from..to].contains('\n') {
         return None;
@@ -213,7 +237,7 @@ fn word_end(text: &str, at: usize) -> usize {
 /// first of its neighbours that is still there.
 fn point(page: &Page, text: &str, old: &[Byte], at: usize, edits: &[Edit]) -> Option<usize> {
     let is_at = |near: Option<Byte>, end: bool| {
-        let (at, sure) = page.edge(near?, end, edits)?;
+        let (at, sure) = page.edge(near?, end, false, edits)?;
         sure.then_some(at)
     };
     let (left, right) = (at.checked_sub(1).map(|i| old[i]), old.get(at).copied());
@@ -227,9 +251,21 @@ fn point(page: &Page, text: &str, old: &[Byte], at: usize, edits: &[Edit]) -> Op
         .or_else(|| is_at(further(right, old.last(), true), false))
 }
 
+/// Where whole lines can come in that had their place here, and how: between two lines. Behind
+/// somebody's notes a wish would only be a comment.
+pub(super) fn on_lines(text: &str, at: usize, new: &str) -> (usize, String) {
+    let fits = |at: &usize| whole_lines(new, (text[..*at].bytes().next_back(), text[*at..].bytes().next()));
+    let ends = text[at..].match_indices('\n').flat_map(|(i, _)| [at + i, at + i + 1]);
+    match [at].into_iter().chain(ends).chain([text.len()]).find(fits) {
+        Some(at) => (at, new.to_string()),
+        // (the last line has no end)
+        None => (text.len(), format!("\n{}", new.strip_suffix('\n').unwrap_or(new))),
+    }
+}
+
 /// Words for this place, with a space where they would run into others. None: they would be
-/// in the middle of a note.
-pub(super) fn beside(text: &str, mut at: Range<usize>, mut new: String) -> Option<Change> {
+/// in the middle of a note, or a glide (`behind` a note, then) would have none and be a jump.
+pub(super) fn beside(text: &str, mut at: Range<usize>, mut new: String, behind: bool) -> Option<Change> {
     let in_note = |c: char| in_word(c) && !"[]|".contains(c);
     let (before, rest) = (&text[..at.start], &text[at.end..]);
     if at.is_empty() && before.ends_with(in_note) && rest.starts_with(in_note) && !new.chars().all(in_word) {
@@ -239,19 +275,34 @@ pub(super) fn beside(text: &str, mut at: Range<usize>, mut new: String) -> Optio
         // (what is left would be how far it glides)
         return None;
     }
+    // (beside an odd chord as well)
     let breaks = |new: &str, place: usize| broken(&[before, new, rest].concat(), place).is_some();
     let meet = before.ends_with(in_word) && new.starts_with(in_word);
-    if meet && broken(text, at.start).is_none() && breaks(&new, at.start) {
+    if behind && new.starts_with('>') {
+        if !meet {
+            return None;
+        }
+    } else if meet && new.starts_with('>') && !text[at.clone()].starts_with(MARKS) {
+        new.insert(0, ' ');
+    } else if meet && (before.ends_with(']') || broken(text, at.start).is_none()) && breaks(&new, at.start) {
         if new.starts_with(MARKS) {
             return None;
         }
         new.insert(0, ' ');
     }
     let theirs = rest.starts_with(MARKS);
-    if theirs && !at.is_empty() && text[at.clone()].ends_with(in_word) && !new.ends_with(in_word) {
+    if rest.starts_with('>') && !text[..at.end].ends_with(in_word) {
+        // Their jump would be a glide right behind a note
+        if new.ends_with(in_word) || new.is_empty() && before.ends_with(in_word) {
+            new.push(' ');
+        }
+    } else if theirs && !at.is_empty() && text[at.clone()].ends_with(in_word) && !new.ends_with(in_word) {
         // The note goes, with all that others gave it
         at.end = around(text, at.end..at.end).end;
-    } else if rest.starts_with(in_word) && broken(text, at.end).is_none() && breaks(&new, at.start + new.len()) {
+    } else if rest.starts_with(in_word)
+        && (rest.starts_with('[') || broken(text, at.end).is_none())
+        && breaks(&new, at.start + new.len())
+    {
         if theirs {
             at.end = around(text, at.end..at.end).end;
         } else if new.ends_with(MARKS) {
@@ -269,6 +320,11 @@ pub(super) fn fits(text: &str, changes: &[Change], closed: bool) -> bool {
     if changes.windows(2).any(|two| two[0].0.end > two[1].0.start) {
         return false;
     }
+    // No bracket goes without its other half
+    let turned = |k: usize| changes.iter().map(|(at, new)| turns(&text[at.clone()], new)[k]).sum::<isize>();
+    if closed && (turned(0) != 0 || turned(1) != 0) {
+        return false;
+    }
     let now = put(text, changes);
     let mut start = 0;
     let mut done = 0;
@@ -280,8 +336,9 @@ pub(super) fn fits(text: &str, changes: &[Change], closed: bool) -> bool {
         let was_whole = [range.start, range.end].iter().all(|at| broken(text, *at).is_none());
         // (what is broken in the new words alone is their maker's)
         let torn = |at: usize| broken(&now, at).is_some_and(|word| word.start < own.start || own.end < word.end);
-        let was_closed = closed && closes(lines_with(text, range));
-        !(was_whole && (torn(own.start) || torn(own.end))) && (!was_closed || closes(lines_with(&now, &own)))
+        let [was, is] = [lines_with(text, range), lines_with(&now, &own)].map(closes);
+        let worse = was.iter().zip(is).any(|(was, is)| *was && !is);
+        !(was_whole && (torn(own.start) || torn(own.end)) || closed && worse)
     })
 }
 
@@ -290,31 +347,32 @@ fn lines_with<'a>(text: &'a str, at: &Range<usize>) -> &'a str {
     &text[start..text[at.end..].find('\n').map_or(text.len(), |i| at.end + i)]
 }
 
-/// Whether every bracket closes, and what is in a chord can be there: pitches, with a glide
-/// each or one for all of them.
-fn closes(line: &str) -> bool {
+/// Whether every bracket closes and no chord is in another one, whether what is in a chord can
+/// be there (pitches, with a glide each or one for all of them), and whether no jump is in one:
+/// it can be read, but says nothing there.
+fn closes(line: &str) -> [bool; 3] {
     let (mut open, mut glides, mut before) = (Vec::new(), false, ' ');
+    let [mut pairs, mut pitches, mut no_jump] = [true; 3];
     for (i, c) in line.char_indices() {
-        let in_chord = open.last() == Some(&']');
-        if in_chord && (":@|([".contains(c) || c == '>' && " [".contains(before)) {
-            return false;
-        }
+        let in_chord = open.contains(&']');
+        let rest = !letter(before) && is_rest(&line[i..line.len() - line[i..].trim_start_matches(letter).len()]);
+        pitches &= !(in_chord && (":@|".contains(c) || rest));
+        no_jump &= !(in_chord && c == '>' && " [(".contains(before));
         match c {
             '(' => open.push(')'),
             '[' => {
+                pairs &= !in_chord;
                 open.push(']');
                 glides = false;
             }
             ')' | ']' => {
-                let twice = c == ']' && glides && line[i..around(line, i..i).end].contains('>');
-                if open.pop() != Some(c) || twice {
-                    return false;
-                }
+                pitches &= !(c == ']' && glides && line[i..around(line, i..i).end].contains('>'));
+                pairs &= open.pop() == Some(c);
             }
             '>' => glides |= in_chord,
             _ => {}
         }
         before = c;
     }
-    open.is_empty()
+    [pairs && open.is_empty(), pitches, no_jump]
 }
