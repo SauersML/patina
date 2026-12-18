@@ -1,0 +1,6 @@
+build/
+*.wav
+*.mp4
+*.o
+__pycache__/
+tools/title.ttf

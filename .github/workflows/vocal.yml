@@ -1,0 +1,109 @@
+name: vocal
+
+# The vocal tuner on real sung takes, downloaded here and never committed:
+# note tables, a scale correction and pitch shifts with their checks, and
+# the tuned takes as a workflow artifact to listen to.
+#   - "citation", a soprano singing one word (Wikimedia Commons, CC0)
+#   - "Twinkle Twinkle Little Star" sung with full lyrics (Wikimedia Commons)
+#   - snowflake, "I Miss You" a cappella (ccMixter, CC BY), 209 s
+# And how well it hears (examples/hearing.rs): made-up singers, and vocadito,
+# 40 solo takes with pitch and notes marked by hand (Bittner et al. 2021,
+# CC BY 4.0, https://zenodo.org/records/5578807). Its two annotators agree
+# with each other to an onset F1 of 80.5, 72.8 with pitch: the ceiling there.
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/tune/**", "examples/tune.rs", "examples/hearing.rs", ".github/workflows/vocal.yml"]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "a commit to run the same corrections on, for an A/B"
+        required: false
+        default: ""
+
+env:
+  CARGO_TERM_COLOR: always
+
+# (named, bash runs with pipefail: a crash in front of `| tee` fails the step)
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  takes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Tuner tests
+        run: "cargo test --release --no-default-features --lib tune::"
+      - name: Build
+        run: cargo build --release --no-default-features --example tune --example hearing
+      - name: Build the base for an A/B
+        if: inputs.base != ''
+        run: |
+          git worktree add ../base "${{ inputs.base }}"
+          cp examples/tune.rs examples/hearing.rs ../base/examples/
+          cd ../base && cargo build --release --no-default-features --example tune --example hearing --target-dir "$GITHUB_WORKSPACE/target/base"
+      - name: How well it hears
+        run: |
+          curl -sSfL --retry 5 --retry-all-errors -o vocadito.zip "https://zenodo.org/api/records/5578807/files/vocadito.zip/content" && unzip -q vocadito.zip -d vocadito || echo "could not fetch vocadito"
+          mkdir -p marked
+          for i in $(seq 40); do
+            [ -s "vocadito/Audio/vocadito_$i.wav" ] || continue
+            mv "vocadito/Audio/vocadito_$i.wav" "marked/$i.wav"
+            mv "vocadito/Annotations/F0/vocadito_${i}_f0.csv" "marked/$i.f0.csv"
+            mv "vocadito/Annotations/Notes/vocadito_${i}_notesA1.csv" "marked/$i.notes.csv"
+          done
+          for h in target/base/release/examples/hearing target/release/examples/hearing; do
+            [ -x $h ] || continue
+            echo "== $h: made-up singers"; $h
+            if [ -s marked/1.wav ]; then echo "== $h: vocadito"; $h marked/*.wav; fi
+          done
+      - name: Fetch takes
+        run: |
+          command -v ffmpeg || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)
+          mkdir -p vox out
+          ua="audio-study/1.0"
+          get() { curl -sSfL --retry 3 --retry-delay 5 -A "$ua" -e "$3" -o "$1" "$2" || echo "could not fetch $1"; }
+          get vox/cit.wav "https://commons.wikimedia.org/wiki/Special:FilePath/Citation_sound_effect_-_the_English_word_citation_sung_by_a_soprano_singer.wav"
+          get vox/twinkle.ogg "https://commons.wikimedia.org/wiki/Special:FilePath/Twinkle_Twinkle_Little_Star_-_sung_with_full_lyrics.ogg"
+          get vox/imy1.flac "https://ccmixter.org/content/snowflake/snowflake_-_I_Miss_You_1.flac" "https://ccmixter.org/files/snowflake/"
+          [ -s vox/twinkle.ogg ] && ffmpeg -v error -y -i vox/twinkle.ogg -c:a pcm_s16le vox/twinkle.wav
+          [ -s vox/imy1.flac ] && ffmpeg -v error -y -i vox/imy1.flac -c:a pcm_s16le vox/imy1.wav
+          [ -s vox/cit.wav ] && ffmpeg -v error -y -i vox/cit.wav -c:a pcm_s16le vox/cit16.wav
+          for f in vox/*.wav; do ffprobe -v error -show_entries format=duration:stream=sample_rate,channels -of csv=p=0 "$f" | tr '\n' ' '; echo " $f"; done
+      - name: What the tracker hears in the long take
+        if: hashFiles('vox/imy1.wav') != ''
+        run: target/release/examples/tune --voicing vox/imy1.wav
+      - name: Note tables
+        run: |
+          for t in cit16 twinkle imy1; do [ -s vox/$t.wav ] || continue; echo "== $t"; target/release/examples/tune vox/$t.wav; done
+      - name: Corrections and checks
+        run: |
+          T=target/release/examples/tune
+          for t in twinkle cit16 imy1; do
+            [ -s vox/$t.wav ] || continue
+            opts="scale=chromatic pitch=+3 pitch=-4 pitch=-7"
+            [ $t = imy1 ] && opts="pitch=-4 pitch=-7"
+            for o in $opts; do
+              echo "== $t $o"
+              o1=(--out "out/$t ${o/=/_}.wav"); o2=(--out "out/base $t ${o/=/_}.wav")
+              [ $t = imy1 ] && o1=() && o2=()
+              $T vox/$t.wav $o "${o1[@]}" | sed -n '/^pitch:/,$p'
+              B=target/base/release/examples/tune
+              if [ -x $B ]; then
+                echo "-- base"
+                $B vox/$t.wav $o "${o2[@]}" | sed -n '/^pitch:/,$p'
+              fi
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tuned-takes
+          path: out/
+          retention-days: 14

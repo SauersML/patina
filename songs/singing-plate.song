@@ -1,0 +1,48 @@
+# Singing plate, 60 bpm, D minor, about a minute. A demo of the metal plate
+# (src/plate/): every sound is a square of metal, struck or bowed.
+#
+#   beats  0-12   STILL   a big bronze plate, struck soft; the bow finds the
+#                         first note out of its ring
+#   beats 12-28   SING    a violin bow on a steel plate, a figure for each
+#                         note; small brass plates answer
+#   beats 28-34   SWELL   the beaters roll, louder, and the bow with them
+#   beats 34-52   BLOOM   as hard as the bronze will take: it starts dark and
+#                         boils up into the treble; the bow comes back out of it
+
+bpm 60
+gate 1
+tail 7
+
+section SING 12..28
+section SWELL 28..34
+section BLOOM 34..52
+
+automate reverb_wet
+0.24
+automate reverb_decay
+0.82
+
+# --- one bronze plate, its own ring under every blow
+track gong plate root=D1 plt_hard=0.12 plt_x=0.3 plt_y=0.36 gain=0.9 reverb_send=0.3
+D1:6@0.6 D1:6@0.48
+>SING D1:8@0.6 D1:8@0.54
+>SWELL (D1:0.25@0.2)x4 (D1:0.25@0.26)x4 (D1:0.25@0.32)x4 (D1:0.25@0.38)x4 (D1:0.25@0.44)x4 (D1:0.25@0.5)x4
+>BLOOM D1:18@1
+automate gong.plt_x
+0.3 >SWELL 0.24:1.5 0.37:1.5 0.22:1.5 0.3:1.5
+automate gong.plt_bloom
+0.8 >SWELL 0.8 1.6:6
+
+# --- the bow, on whichever figure of a 17 Hz steel plate is nearest the note
+track disc plate=steel root=17hz plt_excite=1 attack=2.2 release=0.5 vel=0.42 gain=1.3 pan=-0.12 reverb_send=0.5
+R:4 A4:8
+>SING D5:5 C5:3 A4:4 F4:2 E4:2
+>SWELL D4:6@0.6
+>BLOOM R:5 A5:5@0.4 D5:8@0.45
+automate disc.plt_speed
+1 >SWELL 0.5 1.15:5.5@smooth R:0.5 1
+
+# --- small brass plates, one a note
+track chime plate=brass plt_hard=0.62 plt_bloom=0 plt_decay=1.3 vel=0.3 gain=0.6 pan=0.3 reverb_send=0.6
+>SING R:3 D5:4 R:0.5 F5:4 R:0.5 A5:4
+>BLOOM R:10 A5:3 D5:5
