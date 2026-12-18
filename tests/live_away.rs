@@ -158,3 +158,98 @@ fn a_file_that_lacks_nothing_of_the_others_is_the_song() {
     next.undo().unwrap();
     assert_eq!(next.text(), now);
 }
+
+/// Somebody has got a newer x.song from a friend, by mail or through git, and the note that lies
+/// here is from before. The file has all that the others wrote, and one line more.
+#[test]
+fn a_note_that_is_older_than_the_file_doubles_no_line() {
+    let mut bad = Vec::new();
+    for many in [3, 20, 60, 300] {
+        let (mut next, note, all) = went_on(many, 3);
+        let file = next.text().to_string() + "# back\n";
+        let what = adopt(&mut next, &note, &file);
+        let done = next.outside(&file).is_ok();
+        let twice = all.iter().filter(|line| next.text().matches(line.as_str()).count() != 1).count();
+        println!("{many} lines: {what:?} {done}, {twice} not there once");
+        if twice > 0 {
+            bad.push((many, twice));
+        }
+    }
+    assert!(bad.is_empty(), "lines, and how many of them aren't there once: {bad:?}");
+}
+
+/// Without a cable somebody works on it alone, evening after evening, with forty saves in each.
+/// Then the friend is there again. What was done alone comes in, however long that took.
+#[test]
+fn what_somebody_did_alone_for_many_evenings_comes_in() {
+    let mut bad = Vec::new();
+    for evenings in [10, 40, 80, 120] {
+        let (mut next, mut note, _) = went_on(30, 3);
+        let mut file = format!("{SONG}# take 0\n");
+        for evening in 0..evenings {
+            let mut alone = Song::join(&format!("file.{evening:05}"));
+            alone.start(&file).unwrap();
+            alone.began_with(note);
+            for n in 1..=40 {
+                let old = alone.text().to_string();
+                let at = old.find("# take").unwrap();
+                let new = format!("{}# take {}\n", &old[..at], evening * 40 + n);
+                alone.edit(alone.version(), &[Splice { at: 0, old, new }]).unwrap().unwrap();
+                alone.save();
+            }
+            (file, note) = (alone.text().to_string(), alone.note(None));
+        }
+        let long = note.len();
+        let what = adopt(&mut next, &note, &file);
+        println!("{evenings} evenings: a note of {long} bytes, {what:?}");
+        if what != Adopted::New {
+            bad.push(evenings);
+        }
+    }
+    assert!(bad.is_empty(), "not after so many evenings: {bad:?}");
+}
+
+/// The cable breaks. Somebody goes on in the same song, and then works on it alone for many
+/// evenings. The friend's program has been running all the time, and has never heard of any of
+/// that. All of it comes in, once.
+#[test]
+fn what_was_done_after_the_cable_broke_comes_in() {
+    for evenings in [1, 40, 90] {
+        let (mut here, mut friend) = (Song::open("file.aaaaa", SONG).unwrap(), Song::join("lark.aaaaa"));
+        let ends = [here.connect(), friend.connect()];
+        talk(&mut here, &mut friend, ends);
+        says(&mut friend, "# one\n", "# lark\n");
+        talk(&mut here, &mut friend, ends);
+        here.save();
+        let mut all = vec!["# lark\n".to_string()];
+        for n in 0..10 {
+            all.push(format!("# broken {n}\n"));
+            says(&mut here, "# two\n", &all[all.len() - 1]);
+            here.save();
+        }
+        let (mut file, mut note) = (here.text().to_string(), here.note(None));
+        for evening in 0..evenings {
+            let mut alone = Song::join(&format!("file.{evening:05}"));
+            alone.start(&file).unwrap();
+            alone.began_with(note);
+            all.push(format!("# evening {evening}\n"));
+            says(&mut alone, "# three\n", &all[all.len() - 1]);
+            alone.save();
+            for n in 0..40 {
+                let old = alone.text().to_string();
+                let new = old.replacen(if n % 2 == 0 { "C4" } else { "E4" }, if n % 2 == 0 { "E4" } else { "C4" }, 1);
+                alone.edit(alone.version(), &[Splice { at: 0, old, new }]).unwrap().unwrap();
+                alone.save();
+            }
+            (file, note) = (alone.text().to_string(), alone.note(None));
+        }
+        let mut next = Song::join("file.bbbbb");
+        let ends = [friend.connect(), next.connect()];
+        talk(&mut friend, &mut next, ends);
+        assert_eq!(adopt(&mut next, &note, &file), Adopted::New, "{evenings}: a note of {} bytes", note.len());
+        next.outside(&file).unwrap().unwrap();
+        assert_eq!(next.text(), file, "{evenings}");
+        let twice: Vec<_> = all.iter().filter(|line| next.text().matches(line.as_str()).count() != 1).collect();
+        assert!(twice.is_empty(), "{evenings}: {twice:?}");
+    }
+}
