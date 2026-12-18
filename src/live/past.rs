@@ -88,6 +88,21 @@ impl Past {
         self.came.extend(last.map(|knew| (knew, when)));
     }
 
+    /// All of them, the oldest first, and when they came.
+    pub fn all(&self) -> impl Iterator<Item = (Knew, String, Option<SystemTime>)> + '_ {
+        self.texts.iter().map(|(knew, text)| (knew.clone(), self.text(text), self.came.get(knew).copied()))
+    }
+
+    /// These, and then those.
+    pub fn and(&self, later: &Past) -> Past {
+        let mut all = self.clone();
+        for (knew, text, came) in later.all() {
+            all.add(knew, &text);
+            came.into_iter().for_each(|when| all.came(when));
+        }
+        all
+    }
+
     pub fn last(&self) -> Option<&Knew> {
         self.texts.last().map(|(knew, _)| knew)
     }

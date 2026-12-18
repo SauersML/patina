@@ -969,6 +969,24 @@ fn whoever_wrote_from_one_of_two_had_read_the_older() {
     assert_eq!(made_from("crow", &read), None);
 }
 
+/// The line is Lark's. Somebody has read it in the song's file, has saved something else
+/// there since, and takes it out now. That is no old copy.
+#[test]
+fn whoever_has_read_a_line_in_the_file_can_take_it_out() {
+    let mut room = Room::new(vec![open("file.1", BASS), open("lark.1", BASS)], 1);
+    room.meet();
+    change(&mut room.songs[1], "D4\n", "D4\n# lark\n");
+    room.meet();
+    let song = &mut room.songs[0];
+    let read = song.save().unwrap().to_string();
+    let more = format!("{read}# more\n");
+    song.outside(&more).unwrap().unwrap();
+    song.save();
+    let without = more.replace("# lark\n", "");
+    song.outside(&without).unwrap();
+    assert_eq!(song.text(), without);
+}
+
 /// The hand's note wasn't in the file yet when somebody wrote there. So they can't
 /// have read it: both took the same note, and one of them is told.
 #[test]
