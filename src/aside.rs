@@ -606,7 +606,7 @@ mod tests {
     #[test]
     fn who_is_stopped_after_any_step_leaves_a_whole_song() {
         for (way, cannot) in WAYS.into_iter().enumerate() {
-            let mut missing = 0;
+            let (mut missing, mut two) = (0, false);
             for last in 1.. {
                 let folder = empty(&format!("stops-{way}-{last}"));
                 let song = folder.join("x.song");
@@ -620,7 +620,9 @@ mod tests {
                 let back = back(&song, |_| None);
                 assert_eq!(back.is_some(), at.contains("x.was-") && !at.contains("\"x.song\""), "{at}: {back:?}");
                 assert!(["old\n", "new\n"].contains(&says(&song).as_str()), "{at}");
-                let (_, done) = Places::new().put(&song, b"newer\n");
+                let mut next = Places::new();
+                let (_, done) = next.put(&song, b"newer\n");
+                two |= next.two;
                 assert!(done.is_ok() && says(&song) == "newer\n", "{at}: {done:?}");
                 assert!(clear(&song, |_| true).is_empty(), "{at}");
                 assert_eq!(names(&folder), ["x.song"], "{at}");
@@ -630,8 +632,9 @@ mod tests {
                     break;
                 }
             }
-            // (in one step nobody ever finds it missing)
-            assert_eq!(missing > 0, cannot.contains(&SWAP) || cfg!(windows), "way {way}: {missing}");
+            // (in one step nobody ever finds it missing. Not every disk can do that)
+            assert!(two || !cannot.contains(&SWAP), "way {way}");
+            assert_eq!(missing > 0, two, "way {way}: {missing}");
         }
     }
 
