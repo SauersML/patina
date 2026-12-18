@@ -1722,26 +1722,6 @@ struct Serial<'a> {
 pub(crate) const OFFLINE_CARDS: usize = 64;
 
 impl OfflineRender<'_> {
-    /// Render this bounce's voice cards on `lanes` threads (see
-    /// `VoiceManager::set_card_lanes`). Bit-identical to the serial loop.
-    /// (A threaded render takes its lanes when it is built.)
-    pub fn with_card_lanes(mut self, lanes: usize) -> Self {
-        if let OfflineEngine::Serial(s) = &mut self.engine {
-            s.vm.set_card_lanes(lanes);
-        }
-        self
-    }
-
-    /// The lanes as if they had just stalled: the first `rounds` samples'
-    /// cards render on one thread, then the lanes resume (tests).
-    #[cfg(test)]
-    fn with_stalled_lanes(mut self, rounds: usize) -> Self {
-        if let OfflineEngine::Serial(s) = &mut self.engine {
-            s.vm.stall_card_lanes(rounds);
-        }
-        self
-    }
-
     pub fn peak_voices(&self) -> usize {
         match &self.engine {
             OfflineEngine::Serial(s) => s.peak_voices,
@@ -1871,20 +1851,6 @@ impl Iterator for OfflineRender<'_> {
 impl ExactSizeIterator for OfflineRender<'_> {}
 impl std::iter::FusedIterator for OfflineRender<'_> {}
 
-/// Threads a full offline bounce renders its voice cards on: the
-/// `PATINA_LANES` environment variable, default 1. Measured on an M5 Pro,
-/// 4 lanes bounce ~1.3x faster for ~3x the CPU (the lanes spin through
-/// every sample's serial bus work), so it is opt-in for when wall time
-/// matters more than heat. Stems run serially inside and in parallel with
-/// one another instead (see `render_stems`).
-pub fn card_lanes() -> usize {
-    std::env::var("PATINA_LANES")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(1)
-        .max(1)
-}
-
 /// Stream a song through the full engine, including its configured tail.
 pub fn render_offline(song: &Song, sample_rate: f32) -> OfflineRender<'_> {
     render_offline_solo(song, sample_rate, None)
@@ -1965,7 +1931,6 @@ pub fn render_offline_threads(
             threads,
             solo,
             crate::pipeline::Outputs::Mix,
-            card_lanes(),
         );
         OfflineEngine::Threads(pipe, [Vec::new()], 0)
     } else {

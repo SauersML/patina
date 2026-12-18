@@ -123,8 +123,7 @@ physical instruments (guitar, violin, string, modal, additive) that no
 every card reads the rail that last sample's mix pulled down; the effects,
 then the compressor, tape and output stage, run behind it. Stages hand over
 512-frame blocks and sleep when starved, so a busy machine costs them nothing
-but their share. `PATINA_LANES` additionally splits the cards inside the desk
-with a spin barrier every sample; it pays only on idle cores.
+but their share.
 
 `--render-stems` plays the song once on one desk and runs one master chain per
 strip behind it.

@@ -32,9 +32,7 @@
 // change a bit (tests::threads_are_bit_identical).
 //
 // Any thread runs any stage that has input and room, the costliest work
-// left first; threads with nothing to do sleep. (The card lanes,
-// `PATINA_LANES`, split the desk itself with a spin barrier per sample, and
-// need idle cores to pay; this needs none.)
+// left first; threads with nothing to do sleep.
 
 use crate::physical::INSTRUMENT_CHANNEL_BASE;
 use crate::shelf::{Kept, Shelf};
@@ -348,9 +346,8 @@ impl Pipeline {
         threads: usize,
         solo: Option<Vec<u16>>,
         outputs: Outputs,
-        card_lanes: usize,
     ) -> Self {
-        Self::graph(song, sample_rate, total, threads, solo, outputs, None, card_lanes)
+        Self::graph(song, sample_rate, total, threads, solo, outputs, None)
     }
 
     /// The whole mix, and these channels' strips beside it (`next_heard`).
@@ -364,7 +361,7 @@ impl Pipeline {
         strips: &[u16],
         shelf: Option<&Shelf>,
     ) -> Self {
-        Self::graph(song, sample_rate, total, threads, solo, Outputs::Heard(strips), shelf, 1)
+        Self::graph(song, sample_rate, total, threads, solo, Outputs::Heard(strips), shelf)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -376,7 +373,6 @@ impl Pipeline {
         solo: Option<Vec<u16>>,
         outputs: Outputs,
         shelf: Option<&Shelf>,
-        card_lanes: usize,
     ) -> Self {
         let ahead: Vec<usize> =
             (0..song.instruments.len()).filter(|&i| song.instruments[i].excite.is_none()).collect();
@@ -416,7 +412,6 @@ impl Pipeline {
         if let Outputs::Stems(channels) | Outputs::Strips(channels) | Outputs::Heard(channels) = outputs {
             desk.tap_stems(channels);
         }
-        desk.set_card_lanes(card_lanes);
 
         let mut stages: Vec<Stage> = ahead
             .iter()

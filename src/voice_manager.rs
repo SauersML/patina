@@ -16,10 +16,7 @@ use crate::tape::Tape;
 use crate::voice::Voice;
 use crate::vox::{Boundary, LyricPhone, VoxBox, VOX_CHANNEL};
 use std::collections::{HashMap, VecDeque};
-use std::cell::UnsafeCell;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
 
 /// Capacitive trace-to-trace coupling between adjacent voice cards. The
 /// coupling differentiates (it is a capacitor), so the bleed is presence-
@@ -1636,82 +1633,9 @@ fn run_cards(
     flush(voices, outputs, CircuitModel::Arp, &waiting[1][..n[1]]);
 }
 
-#[derive(Clone, Copy)]
-struct CardJob {
-    voices: *mut Voice,
-    inputs: *const CardIn,
-    outputs: *mut Option<(f32, f32)>,
-    len: usize,
-    shared: CardShared,
-}
-
-struct PoolShared {
-    epoch: AtomicUsize,
-    done: AtomicUsize,
-    quit: AtomicBool,
-    lanes: usize,
-    job: UnsafeCell<Option<CardJob>>,
-}
-
-// SAFETY: `job` is written only by the owning thread between rounds (no
-// worker reads it until the next epoch is published with Release), and each
-// worker dereferences only the cards of its own lane, disjoint from every
-// other lane's, until it reports done.
-unsafe impl Sync for PoolShared {}
-unsafe impl Send for PoolShared {}
-
-/// Cards on several cores, for offline bounces. Within one sample the cards
-/// do not read one another (see `render_next`), so lane k renders cards
-/// k, k+lanes, k+2*lanes, ... into their own output slots, and the owner
-/// sums the slots in voice order afterwards: the result is bit-identical to
-/// the serial loop. Workers spin between samples, which is right for a
-/// render that keeps them fed and wrong for an audio callback, so only the
-/// offline renderer ever builds one.
-///
-/// A spin barrier per sample is only as fast as its slowest lane: on a
-/// machine with more runnable threads than cores, one preempted lane holds
-/// every sample for a scheduler quantum (milliseconds against a few
-/// microseconds of work), and a bounce that takes seconds alone took most
-/// of an hour. So the owner times any round that outlasts a few thousand
-/// spins; past `STALL` it yields to the stalled lane and renders the next
-/// `SERIAL_ROUNDS` samples' cards alone while the workers sleep, then tries
-/// the lanes again. Either way every card renders into its own slot, so the
-/// output stays bit-identical.
-pub struct CardPool {
-    shared: Arc<PoolShared>,
-    workers: Vec<std::thread::JoinHandle<()>>,
-    /// Rounds the owner still renders alone after a stall.
-    serial_left: AtomicUsize,
-}
-
-/// A round that has not finished this long after the owner's own lane is
-/// stalled on a preempted worker, not on work: a sample's cards take
-/// microseconds.
-const STALL: std::time::Duration = std::time::Duration::from_millis(1);
-/// Samples rendered on the owner alone after a stall (a second at 48 kHz)
-/// before the lanes are tried again.
-const SERIAL_ROUNDS: usize = 48_000;
-
-/// Render one lane's cards of a published job.
-///
-/// # Safety
-/// `job`'s pointers must be valid for `job.len` elements, and no other
-/// thread may touch the cards or output slots of this lane meanwhile.
-unsafe fn run_lane(job: &CardJob, lane: usize, lanes: usize) {
-    let mut i = lane;
-    while i < job.len {
-        unsafe {
-            let voice = &mut *job.voices.add(i);
-            *job.outputs.add(i) = run_card(voice, *job.inputs.add(i), &job.shared);
-        }
-        i += lanes;
-    }
-}
-
 /// Ask the scheduler for this thread to run as user-interactive work. On
-/// Apple silicon that is what keeps a lane on a performance core; a lane
-/// left on an efficiency core runs at a third of the speed and every
-/// other lane waits for it at the end of each sample.
+/// Apple silicon that is what keeps it on a performance core; on an
+/// efficiency core it runs at a third of the speed.
 pub fn prefer_performance_cores() {
     #[cfg(target_os = "macos")]
     {
@@ -1722,140 +1646,6 @@ pub fn prefer_performance_cores() {
         // SAFETY: plain libpthread call on the current thread
         unsafe {
             pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-        }
-    }
-}
-
-fn card_worker(shared: &PoolShared, lane: usize) {
-    let mut seen = 0usize;
-    loop {
-        let mut spins = 0u32;
-        let epoch = loop {
-            let e = shared.epoch.load(Ordering::Acquire);
-            if e != seen {
-                break e;
-            }
-            if shared.quit.load(Ordering::Acquire) {
-                return;
-            }
-            // Stay hot across the owner's serial bus work (a few us per
-            // sample): a yielded thread costs far more to wake than it
-            // saves. Only a long gap (the owner rendering alone after a
-            // stall, or between renders) sleeps, so idle lanes stop taking
-            // cores from the ones doing work.
-            spins = spins.saturating_add(1);
-            if spins < 1 << 20 {
-                std::hint::spin_loop();
-            } else {
-                std::thread::sleep(std::time::Duration::from_micros(100));
-            }
-        };
-        seen = epoch;
-        // SAFETY: published before the epoch this thread just acquired
-        let job = unsafe { *shared.job.get() };
-        if let Some(job) = job {
-            unsafe { run_lane(&job, lane, shared.lanes) };
-        }
-        shared.done.fetch_add(1, Ordering::Release);
-    }
-}
-
-impl CardPool {
-    /// `lanes` threads in all: this one plus `lanes - 1` workers.
-    pub fn new(lanes: usize) -> Self {
-        prefer_performance_cores();
-        let lanes = lanes.max(2);
-        let shared = Arc::new(PoolShared {
-            epoch: AtomicUsize::new(0),
-            done: AtomicUsize::new(0),
-            quit: AtomicBool::new(false),
-            lanes,
-            job: UnsafeCell::new(None),
-        });
-        let workers = (1..lanes)
-            .map(|lane| {
-                let s = Arc::clone(&shared);
-                std::thread::Builder::new()
-                    .name(format!("patina-cards-{lane}"))
-                    .spawn(move || {
-                        prefer_performance_cores();
-                        card_worker(&s, lane)
-                    })
-                    .expect("spawn card worker")
-            })
-            .collect();
-        Self {
-            shared,
-            workers,
-            serial_left: AtomicUsize::new(0),
-        }
-    }
-
-    fn run(
-        &self,
-        voices: &mut [Voice],
-        inputs: &[CardIn],
-        outputs: &mut [Option<(f32, f32)>],
-        shared: CardShared,
-    ) {
-        let len = voices.len().min(inputs.len()).min(outputs.len());
-        let job = CardJob {
-            voices: voices.as_mut_ptr(),
-            inputs: inputs.as_ptr(),
-            outputs: outputs.as_mut_ptr(),
-            len,
-            shared,
-        };
-        let left = self.serial_left.load(Ordering::Relaxed);
-        if left > 0 {
-            self.serial_left.store(left - 1, Ordering::Relaxed);
-            // SAFETY: no round is in flight (the last one finished before
-            // its call returned), so every card is this thread's alone.
-            unsafe { run_lane(&job, 0, 1) };
-            return;
-        }
-        // SAFETY: every worker reported done for the previous round before
-        // the last call returned, and none reads the job again until the
-        // epoch below is published.
-        unsafe { *self.shared.job.get() = Some(job) };
-        self.shared.done.store(0, Ordering::Relaxed);
-        self.shared.epoch.fetch_add(1, Ordering::Release);
-        // SAFETY: lane 0 is this thread's; the borrows above outlive the
-        // wait below, which holds until every worker has finished.
-        unsafe { run_lane(&job, 0, self.shared.lanes) };
-        let want = self.shared.lanes - 1;
-        let mut spins = 0u32;
-        let mut since: Option<std::time::Instant> = None;
-        let mut stalled = false;
-        while self.shared.done.load(Ordering::Acquire) != want {
-            if stalled {
-                std::thread::yield_now();
-                continue;
-            }
-            std::hint::spin_loop();
-            spins = spins.wrapping_add(1);
-            if spins % 4096 == 0
-                && since.get_or_insert_with(std::time::Instant::now).elapsed() > STALL
-            {
-                stalled = true;
-                self.serial_left.store(SERIAL_ROUNDS, Ordering::Relaxed);
-            }
-        }
-    }
-
-    /// Act as if a round just stalled: the owner renders the next `rounds`
-    /// samples' cards alone (tests reach the fallback this way).
-    #[cfg(test)]
-    fn stall_for(&self, rounds: usize) {
-        self.serial_left.store(rounds, Ordering::Relaxed);
-    }
-}
-
-impl Drop for CardPool {
-    fn drop(&mut self) {
-        self.shared.quit.store(true, Ordering::Release);
-        for w in self.workers.drain(..) {
-            let _ = w.join();
         }
     }
 }
@@ -2125,9 +1915,6 @@ pub struct VoiceManager {
     macros: Vec<Gang>,
     /// The channel whose macros are turning their knobs right now.
     turning: Option<u16>,
-    /// Offline bounces may render the cards on several cores (see
-    /// CardPool); the audio callback never does.
-    card_pool: Option<CardPool>,
     card_in: Vec<CardIn>,
     card_out: Vec<Option<(f32, f32)>>,
     pub params: ParamValues,
@@ -2251,7 +2038,6 @@ impl VoiceManager {
             steals: Vec::with_capacity(LIVE_CHANNELS),
             macros: Vec::with_capacity(LIVE_CHANNELS),
             turning: None,
-            card_pool: None,
             card_in: vec![CardIn::default(); num_voices],
             card_out: vec![None; num_voices],
             params,
@@ -5214,10 +5000,7 @@ impl VoiceManager {
             substrate,
             vox_cv,
         };
-        match &self.card_pool {
-            Some(pool) => pool.run(&mut self.voices, &self.card_in, &mut self.card_out, shared),
-            None => run_cards(&mut self.voices, &self.card_in, &mut self.card_out, &shared),
-        }
+        run_cards(&mut self.voices, &self.card_in, &mut self.card_out, &shared);
         // Sum in voice order on this thread, as the serial loop always
         // did: the strips (their compressors, the sends) and the bus see
         // exactly the same sequence of additions.
@@ -5723,21 +5506,6 @@ impl VoiceManager {
     pub fn set_reverb_lowcut(&mut self, hz: f32) {
         self.params.reverb_lowcut = Param::ReverbLowcut.clamp(hz);
         self.reverb.set_low_cut(self.params.reverb_lowcut);
-    }
-
-    /// Render the cards on `lanes` threads (1 = the serial loop). Offline
-    /// bounces only: the workers spin between samples.
-    pub fn set_card_lanes(&mut self, lanes: usize) {
-        self.card_pool = (lanes > 1).then(|| CardPool::new(lanes));
-    }
-
-    /// Put the card lanes in their after-a-stall state for `rounds`
-    /// samples (tests of the fallback; no-op without lanes).
-    #[cfg(test)]
-    pub(crate) fn stall_card_lanes(&mut self, rounds: usize) {
-        if let Some(pool) = &self.card_pool {
-            pool.stall_for(rounds);
-        }
     }
 
     pub fn set_echo(&mut self, wet: f32) {
