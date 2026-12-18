@@ -582,7 +582,7 @@ impl Drop for Table {
             self.ends.iter().flat_map(|song| [song.with_file_name(""), song.with_file_name("cache")]).collect();
         for path in folders.iter().flat_map(std::fs::read_dir).flatten().flatten().map(|file| file.path()) {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            if let Some(text) = read(&path).filter(|_| name.contains("song") || name.ends_with("patina-read")) {
+            if let Some(text) = read(&path).filter(|_| name.contains("song") || name.contains(".patina-")) {
                 eprintln!("  | {name} says {text:?}");
             }
         }
