@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 pub(crate) mod places;
+#[cfg(test)]
+mod storm;
 
 /// One thing done by hand. Notes count from 0 here, as in `Analysis`.
 #[derive(Clone, Debug)]
