@@ -121,9 +121,9 @@ pub(crate) fn did<T>(_path: &Path, done: io::Result<T>) -> io::Result<T> {
 
 /// A file that wasn't there before, with this text on the disk or not at all. Gives back when it
 /// was written, as the disk says.
-fn begin(path: &Path, text: &[u8]) -> io::Result<SystemTime> {
-    /// "This can't be flushed": EINVAL, and ENOTSUP on a Mac and on Linux.
-    const CANNOT: [i32; 3] = [22, 45, 95];
+pub(crate) fn begin(path: &Path, text: &[u8]) -> io::Result<SystemTime> {
+    /// "This can't be flushed": EINVAL, and on a Mac ENOTSUP and EOPNOTSUPP, which are one on Linux.
+    const CANNOT: [i32; 4] = [22, 45, 95, 102];
     let mut file = did(path, File::options().write(true).create_new(true).open(path))?;
     let done = did(path, file.write_all(text)).and_then(|()| match file.sync_all() {
         Err(e) if cfg!(unix) && e.raw_os_error().is_some_and(|n| CANNOT.contains(&n)) => Ok(()),
@@ -272,7 +272,8 @@ impl Places {
         if done.as_ref().is_err_and(|e| e.kind() != ErrorKind::AlreadyExists) && come(&there, path).is_ok() {
             return (None, done);
         }
-        let is_there = if goes(&there, &old).is_ok() { old } else { there };
+        // (if nothing has come it keeps the name that everybody sees, and by which it's found)
+        let is_there = if path.exists() && goes(&there, &old).is_ok() { old } else { there };
         (Some(is_there), done)
     }
 }
