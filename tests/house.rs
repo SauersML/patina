@@ -417,8 +417,9 @@ fn a_file_that_is_gone_for_an_instant_is_no_trouble() {
         let splice = Splice { at: 0, old: String::new(), new: format!("# {n}\n") };
         house.edit(house.news(0).version, &[splice]).unwrap().unwrap()
     };
-    let mut in_time = 0;
-    for n in 0..10 {
+    let (mut n, mut in_time) = (0, 0);
+    while in_time < 3 {
+        assert!(n < 100, "this machine is too busy for this test");
         let since = Instant::now();
         std::fs::rename(&path, &away).unwrap();
         line(n);
@@ -431,15 +432,15 @@ fn a_file_that_is_gone_for_an_instant_is_no_trouble() {
         }
         std::fs::rename(&away, &path).unwrap();
         wait("the line in the file", || file.text() == house.news(0).text);
+        n += 1;
     }
-    assert!(in_time > 0, "this machine is too busy for this test");
 
     std::fs::rename(&path, &away).unwrap();
-    line(10);
+    line(n);
     wait("word that the file is gone", || house.news(0).trouble.is_some());
     std::fs::rename(&away, &path).unwrap();
     wait("the last line too", || house.news(0).trouble.is_none() && file.text() == house.news(0).text);
-    let all: String = (0..11).rev().map(|n| format!("# {n}\n")).collect();
+    let all: String = (0..=n).rev().map(|n| format!("# {n}\n")).collect();
     assert_eq!(file.text(), all + BASS);
 }
 
@@ -478,8 +479,9 @@ fn a_recording_may_come_after_the_song_that_names_it() {
     let house = House::open(&file.path(), None).unwrap();
     let with = |n: usize| BASS.replace("track bass", &format!("track bass sample=tone{n}.wav root=C3"));
     let is_read = |n: usize| house.news(0).broken.is_none() && house.news(0).text == with(n);
-    let mut in_time = 0;
-    for n in 0..5 {
+    let (mut n, mut in_time) = (0, 0);
+    while in_time < 3 {
+        assert!(n < 100, "this machine is too busy for this test");
         let since = Instant::now();
         file.save(&with(n));
         std::thread::sleep(Duration::from_millis(150));
@@ -490,13 +492,14 @@ fn a_recording_may_come_after_the_song_that_names_it() {
         }
         write_tone(&file.0.join(format!("tone{n}.wav")));
         wait("the song with its recording", || is_read(n));
+        n += 1;
     }
-    assert!(in_time > 0, "this machine is too busy for this test");
 
-    file.save(&with(5));
-    wait("word that it isn't there", || house.news(0).broken.is_some_and(|why| why.contains("tone5.wav")));
-    write_tone(&file.0.join("tone5.wav"));
-    wait("the song with its recording", || is_read(5));
+    file.save(&with(n));
+    let tone = format!("tone{n}.wav");
+    wait("word that it isn't there", || house.news(0).broken.is_some_and(|why| why.contains(&tone)));
+    write_tone(&file.0.join(&tone));
+    wait("the song with its recording", || is_read(n));
 }
 
 fn says(path: &Path) -> String {
