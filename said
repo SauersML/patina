@@ -19,3 +19,7 @@ lark: lines 67-70 are now
   68  G1:2 R:0.5 G1:0.5@0.7 G1:1>F#1@0.8 | F#1:2 R:0.5 A1:0.5@0.7 C2:0.5@0.8 F#1:0.5>F1@0.7
   69  F1:2 R:0.5 F1:0.5@0.7 C2:1>D2@0.7 | D2:2 R:0.5 D2:0.5@0.7 D2:1>B1@0.8
   70  B1:2 R:0.5 B1:0.5@0.7 D2:0.5@0.8 B1:0.5>E1@0.8 | E1:3 E2:1>A1@0.7
+yours: line 52, line 60, line 63 are in
+lark: something went, and line 67 is now  A1:2 R:0.5 A1:0.5@0.7 A1:1>G#1@0.8 | G#1:2 R:0.5 G#1:0.5@0.7 G#1:1>G1@0.8
+lark: line 69 is now  F2:2 R:0.5 F1:0.5@0.7 C2:1>D2@0.7 | D2:2 R:0.5 D2:0.5@0.7 D2:1>B1@0.8
+no longer wished: 5 only the first note higher (track floor)
