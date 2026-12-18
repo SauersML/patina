@@ -50,6 +50,8 @@ pub(super) struct Past {
     numbers: HashMap<String, u32>,
     texts: Vec<(Knew, Vec<u32>)>,
     bytes: usize,
+    /// There were others before the first of these, and they are gone.
+    cut: bool,
     /// When they came into the file, as the disk says. Of one that isn't here nobody knows
     /// whether it ever stood there.
     came: BTreeMap<Knew, SystemTime>,
@@ -75,6 +77,7 @@ impl Past {
         self.texts.push((knew, all));
         if self.bytes > MOST && self.texts.len() > 1 {
             let old = std::mem::take(self);
+            self.cut = true;
             for (knew, text) in &old.texts[old.texts.len().div_ceil(2)..] {
                 self.add(knew.clone(), &old.text(text));
                 old.came.get(knew).into_iter().for_each(|when| self.came(*when));
@@ -96,11 +99,27 @@ impl Past {
     /// These, and then those.
     pub fn and(&self, later: &Past) -> Past {
         let mut all = self.clone();
+        all.cut |= self.texts.is_empty() && later.cut;
         for (knew, text, came) in later.all() {
             all.add(knew, &text);
             came.into_iter().for_each(|when| all.came(when));
         }
         all
+    }
+
+    /// There were others before the first of these.
+    pub fn cut(&mut self) {
+        self.cut = true;
+    }
+
+    /// Can this file go on from one of those that are gone? Then nobody knows what had been read. It
+    /// can if the first of these is the nearest, or if it's `as_near` as that: where one word changes
+    /// all the time, every text is as far away. (What says the same as one of them brings nothing.)
+    pub fn may_be_older(&self, file: &str, as_near: bool) -> bool {
+        let Some((_, first)) = self.texts.first().filter(|_| self.cut) else { return false };
+        let (first, Some((_, read))) = (self.text(first), self.closest(file)) else { return false };
+        let far = |text: &str| (words::lines_apart(text, file), words::apart(text, file));
+        read != file && (first == read || as_near && far(&first) <= far(&read))
     }
 
     pub fn last(&self) -> Option<&Knew> {

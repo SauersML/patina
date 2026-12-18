@@ -1498,3 +1498,45 @@ fn what_the_window_said_and_could_not_write_stays() {
         }
     }
 }
+
+/// Newt's editor has had the file open since long before Newt's program was killed, and Ada has
+/// changed much since then. It saves before the next Newt comes, or after that. Nobody knows what
+/// Newt had read, so none of Ada's lines goes, and what Newt saved lies beside the song. But if the
+/// editor has read the file just now it comes in as ever.
+#[test]
+fn an_editor_from_long_before_a_kill_takes_nothing_out() {
+    for (is_late, is_new) in [(false, false), (true, false), (false, true), (true, true)] {
+        let file = File::new("ago", BASS);
+        let window = House::open(&file.path(), Some("ada")).unwrap();
+        let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        let mut read = BASS.to_string();
+        for n in 0..50 {
+            change(&window, "bpm 120\n", &format!("bpm 120\n# ada {n}\n"));
+            let now = window.news(0).text;
+            wait("Ada's line in Newt's file", || says(&own) == now);
+            if n == 5 || is_new {
+                read = now;
+            }
+        }
+        let now = window.news(0).text;
+        kill(newt, &own);
+        let saved = read + "# newt\n";
+        if !is_late {
+            std::fs::write(&own, &saved).unwrap();
+        }
+        let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        if is_late {
+            wait("Newt's new file", || says(&own) == now);
+            std::fs::write(&own, &saved).unwrap();
+        }
+        let what = format!("late {is_late}, new {is_new}");
+        if is_new {
+            wait(&what, || window.news(0).text == saved && says(&own) == saved && file.text() == saved);
+            assert!(newt.news(0).left.is_none(), "{what}: {:?}", newt.news(0).left);
+        } else {
+            wait(&what, || newt.news(0).left.is_some_and(|said| said.ends_with(" x.newt.before.song")));
+            assert_eq!(says(&file.0.join("x.newt.before.song")), saved, "{what}");
+            wait(&what, || window.news(0).text == now && says(&own) == now && file.text() == now);
+        }
+    }
+}

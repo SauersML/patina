@@ -29,6 +29,9 @@ const MOST: usize = 1 << 16;
 /// So many texts are compared at once.
 const FEW: usize = 32;
 
+/// Before a song's first line: there were more.
+const CUT: &str = "-";
+
 /// What is said if a note can't be written.
 pub(super) const UNNOTED: &str = "what it holds can't be written down in";
 
@@ -63,18 +66,24 @@ impl Song {
     /// This stands in the file now. Or it did just `before` what stands there now.
     pub(super) fn notes(&mut self, noted: Noted, before: bool) {
         self.noted.insert(self.noted.len() - usize::from(before && !self.noted.is_empty()), noted);
-        self.noted.drain(..self.noted.len().saturating_sub(LATELY));
+        let many = self.noted.len().saturating_sub(LATELY);
+        self.noted_cut |= many > 0;
+        self.noted.drain(..many);
     }
 
     /// The note for the file. If this version is to come there next, it tells of that too. A
     /// line for each text, and in it the makers of whom it held more or fewer edits than the
     /// one before: `HASH lark.k3x9a/12`. A `+` is a single edit, without one that its maker did
     /// before, and a `!` the one that somebody made by saving this there. Behind an empty line
-    /// another song begins. The last lines are the song's last edits.
+    /// another song begins, with a `-` if more texts stood there before these. The last lines are the
+    /// song's last edits.
     pub fn note(&self, next: Option<(usize, &str)>) -> String {
         let next = next.map(|(version, text)| Noted::new((version, Vec::new()), text, None));
         let mut had: BTreeMap<&str, usize> = BTreeMap::new();
         let mut out = self.began_with.clone();
+        if self.noted_cut {
+            out += &format!("{CUT}\n");
+        }
         for noted in self.noted.iter().chain(&next) {
             out += &format!("{:016x}", noted.is);
             for (who, own) in self.makers.iter().filter(|(who, _)| !who.is_empty()) {
@@ -131,11 +140,12 @@ impl Song {
         self.began_with = if texts.is_empty() { String::new() } else { songs.concat() };
     }
 
-    /// Can somebody have made this file from the text with the hash `stood`? Not if nobody
-    /// remembers that, nor if they have gone on from a later one.
+    /// Can somebody have made this file from the text with the hash `stood`, or one of those before
+    /// it? Not if nobody remembers that, nor if they have gone on from a later one, or from one that
+    /// is gone.
     pub fn goes_on_from(&self, file: &str, stood: u64) -> bool {
         let read = self.had_read(stood).map(|past| self.with_what_came(past, file));
-        self.remembers(stood) && !read.is_some_and(|past| self.has_later(file, &past))
+        self.remembers(stood) && !read.is_some_and(|past| past.may_be_older(file, true) || self.has_later(file, &past))
     }
 
     /// Would this file bring in lines that others have written since, because it goes on from
@@ -198,8 +208,11 @@ impl Song {
             self.settle();
             found = self.find_noted(last);
         }
-        let songs = before.split("\n\n").map(|song| self.find_noted(song)).chain([found]);
-        let (noted, all): (Vec<_>, Vec<_>) = songs.unzip();
+        let songs = before.split("\n\n").map(|song| (song, self.find_noted(song))).chain([(last, found)]);
+        let (songs, found): (Vec<_>, Vec<_>) = songs.unzip();
+        let (noted, all): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+        let first = noted.iter().position(|noted| !noted.is_empty());
+        self.noted_cut = first.is_some_and(|first| songs[first].lines().next() == Some(CUT));
         self.noted = noted.concat();
         let known = self.known();
         all.concat().into_iter().rev().filter(|is| known.contains(is)).collect()
@@ -295,6 +308,9 @@ impl Song {
             made.extend(noted.made);
         }
         all.into_iter().rev().for_each(|(knew, text)| past.add(knew, &text));
+        if self.noted_cut {
+            past.cut();
+        }
         past
     }
 
@@ -324,12 +340,12 @@ impl Song {
 /// The last two texts of a song that is over: whoever goes on from there has read the last one, or
 /// that never came. The first of the two tells of all it held.
 fn end_of_song(song: &str) -> String {
-    let all: Vec<&str> = song.lines().filter(|line| !line.is_empty()).collect();
+    let all: Vec<&str> = song.lines().filter(|line| !["", CUT].contains(line)).collect();
     let (old, last) = all.split_at(all.len().saturating_sub(1));
     let is_single = |word: &&str| word.starts_with(['+', '!']);
     let words = old.iter().flat_map(|line| line.split(' ').skip(1)).filter(|word| !is_single(word));
     let had: BTreeMap<&str, &str> = words.filter_map(|word| word.rsplit_once('/')).collect();
-    let mut out = String::new();
+    let mut out = if old.len() > 1 || song.starts_with(CUT) { format!("{CUT}\n") } else { String::new() };
     if let Some(line) = old.last() {
         let mut words = line.split(' ');
         out += words.next().unwrap_or_default();

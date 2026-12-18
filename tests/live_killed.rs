@@ -759,3 +759,35 @@ fn who_wrote_the_same_line_elsewhere_before_a_kill_is_heard() {
         assert_eq!(next.text().len(), before.len() + more.len(), "{n}: {}", next.text());
     }
 }
+
+/// crow's editor reads the file, and then takes a while. Meanwhile lark goes on, and each time that
+/// comes into crow's file. Then crow's program is killed, crow's editor saves, and the next one comes.
+/// Either it knows that crow had read none of what came since, or it knows that it can't tell.
+#[test]
+fn who_read_the_file_long_before_a_kill_takes_nothing_out() {
+    for since in [0, 5, 20, 31, 40, 100, 300] {
+        for changes in [false, true] {
+            let (mut three, mut read) = (Three::new(SONG), String::new());
+            for n in 0..20 + since {
+                if changes && n > 0 {
+                    let new = three.songs[LARK].text().replace(&format!("# at {}\n", n - 1), &format!("# at {n}\n"));
+                    writes(&mut three.songs[LARK], new);
+                } else {
+                    says(&mut three.songs[LARK], "# one\n", &format!("# at {n}\n"));
+                }
+                three.meet(&EVERYBODY);
+                three.songs[CROW].save();
+                if n == 19 {
+                    read = three.songs[CROW].text().to_string();
+                }
+            }
+            let note = three.songs[CROW].note(None);
+            let mut next = three.next("crow.bbbbb");
+            let now = next.text().to_string();
+            let is_known = finds(&mut next, &note, &with(&read, "# three\n", "# more\n"));
+            assert_eq!(is_known, since < 31, "{since}, {changes}");
+            let all = if is_known { with(&now, "# three\n", "# more\n") } else { now };
+            assert_eq!(next.text(), all, "{since}, {changes}");
+        }
+    }
+}
