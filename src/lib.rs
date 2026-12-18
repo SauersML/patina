@@ -37,6 +37,7 @@ pub fn supported_sample_rate(rate: f64) -> bool {
 
 pub mod adaa;
 pub mod additive;
+mod aside;
 pub mod audition;
 mod bars;
 pub mod binaural;

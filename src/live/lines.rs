@@ -315,10 +315,10 @@ impl Song {
 }
 
 /// A line, word by word.
-struct Words<'a>(&'a str);
+pub(super) struct Words<'a>(pub &'a str);
 
 impl<'a> Words<'a> {
-    fn word(&mut self) -> Option<&'a str> {
+    pub fn word(&mut self) -> Option<&'a str> {
         let rest = self.0.trim_start_matches(' ');
         let (word, rest) = rest.split_at(rest.find(' ').unwrap_or(rest.len()));
         self.0 = rest;
@@ -326,7 +326,7 @@ impl<'a> Words<'a> {
     }
 
     /// `"C4\n"`, as `{:?}` writes it.
-    fn quoted(&mut self) -> Option<String> {
+    pub fn quoted(&mut self) -> Option<String> {
         let mut rest = self.0.trim_start_matches(' ').strip_prefix('"')?.chars();
         let mut text = String::new();
         loop {
