@@ -22,12 +22,14 @@
 //
 // A line begins with a line break and its own hash, so half of one spoils none that comes later,
 // and one that doesn't fit counts for nothing. It lies where programs keep their own data, and not
-// beside the song: it says what was deleted too. It goes on from one day to the next.
+// beside the song: it says what was deleted too. It goes on from one day to the next, and begins anew
+// only when it has become so long that nobody would want to wait for it.
 
 use super::lines::{hash, is_edit, Words};
 use super::past::Knew;
 use super::{Refused, Song, Took, LATER};
 use crate::aside::{did, end_of, flush_names, Aside};
+use crate::hand::Splice;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind, Write};
@@ -38,6 +40,12 @@ use std::time::{Duration, Instant};
 pub(super) const UNWRITTEN: &str = "can't be written down";
 /// So long somebody may still have a journal who was killed or is just leaving.
 const LEAVES: Duration = Duration::from_millis(500);
+
+/// So many changes are read in less than two seconds. With more a journal begins anew once everybody
+/// has left.
+pub(super) const MANY: usize = 10_000;
+/// Whoever hasn't come for so long, in nanoseconds, isn't waited for.
+const AWAY: u64 = 90 * 24 * 3600 * 1_000_000_000;
 
 /// A text that stood in a file: its hash, and when it was written as the disk says, in
 /// nanoseconds since 1970.
@@ -245,6 +253,46 @@ impl Song {
         Some((song, known))
     }
 
+    /// Hasn't somebody been told yet that a line of theirs went?
+    fn has_to_tell(&self, now: u64) -> bool {
+        self.told.iter().any(|(who, version)| {
+            let is_here = self.past.when(*version).is_some_and(|when| when.saturating_add(AWAY) > now);
+            is_here && !self.went_for(who, &((*version).max(1)..self.edits.len()).collect::<Vec<_>>()).is_empty()
+        })
+    }
+
+    /// The same text, and who wrote what in it, without all that was there before.
+    fn without_its_past(&self) -> Option<Self> {
+        let written = self.written();
+        let mut names: Vec<&String> = written.iter().map(|(_, who)| who).collect();
+        names.sort();
+        names.dedup();
+        let mut new = Self::join(&self.me);
+        let (mut base, mut end) = (String::new(), 0);
+        for (at, _) in &written {
+            base += &self.text[end..at.start];
+            end = at.end;
+        }
+        new.begin(&(base + &self.text[end..])).ok()?;
+        for (n, name) in names.iter().enumerate() {
+            let (mut splices, mut missing) = (Vec::<Splice>::new(), 0);
+            for (at, who) in written.iter().filter(|(_, who)| names[n..].contains(&who)) {
+                let (place, says) = (at.start - missing, &self.text[at.clone()]);
+                missing += says.len();
+                match splices.last_mut().filter(|last| last.at == place) {
+                    _ if who != *name => {}
+                    Some(last) => last.new += says,
+                    None => splices.push(Splice { at: place, old: String::new(), new: says.to_string() }),
+                }
+            }
+            new.me.clone_from(name);
+            new.edit(new.version(), &splices).ok()?;
+        }
+        new.me.clone_from(&self.me);
+        new.count_all();
+        (new.text == self.text).then_some(new)
+    }
+
     /// The first line of a journal, and all changes since. (Then those from that number on.)
     pub(super) fn said_since(&self, edit: usize) -> Vec<Line> {
         let first = self.edits.first().filter(|_| edit == 0).map(|start| format!("song {:?}", start.brings));
@@ -383,6 +431,22 @@ impl Book {
         self.add(&[Line::Bye]);
     }
 
+    /// After that, if it has more changes than this, it only says what the song is and who wrote what.
+    /// (If that doesn't work it stays as it is.)
+    pub fn shorten(&mut self, song: &Song, most: usize) {
+        let (Some(journal), Some((_, stood, seen))) = (&mut self.journal, self.known.last) else { return };
+        if song.edits.len() <= most || !journal.late.is_empty() || song.has_to_tell(seen) {
+            return;
+        }
+        let (Some(new), Some(mark)) = (song.without_its_past(), self.known.marks.last()) else { return };
+        let (version, number) = (new.edits.len(), song.put & u64::from(u32::MAX));
+        let mut says = new.said_since(0);
+        says.extend([Line::By(mark.clone()), Line::Came { version, number, stood, seen }]);
+        says.extend(song.told.keys().map(|who| Line::Told { who: who.clone(), version }));
+        says.push(Line::Bye);
+        let _ = journal.begin_anew(&says);
+    }
+
     fn add(&mut self, lines: &[Line]) {
         self.journal.iter_mut().for_each(|journal| journal.late += &whole(lines));
     }
@@ -445,7 +509,7 @@ fn folder() -> Option<PathBuf> {
 }
 
 /// Where the journal of this file is, also if nothing is there yet.
-pub(super) fn of(file: &Path) -> Option<PathBuf> {
+pub fn of(file: &Path) -> Option<PathBuf> {
     let file = end_of(file);
     let folder_of = file.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let file = fs::canonicalize(folder_of).ok()?.join(file.file_name()?);
@@ -520,11 +584,6 @@ impl Journal {
         let file = options().open(&self.path)?;
         flush_names(&self.path);
         Ok(Self { file, late: String::new(), ..self })
-    }
-
-    /// How long it is, in bytes.
-    pub fn size(&self) -> u64 {
-        self.file.metadata().map_or(0, |file| file.len())
     }
 
     /// It says only this from now on. After an error it's as it was.

@@ -54,14 +54,18 @@ pub mod join;
 #[cfg(test)]
 mod hands;
 mod journal;
+#[cfg(test)]
+mod killed;
 mod left;
 mod lines;
+mod older;
 mod page;
 mod past;
 mod sheet;
 pub mod wish;
 mod words;
 
+pub use journal::of as journal_of;
 pub use lines::hash;
 use crate::hand::Splice;
 use page::{said, Chars, Edit, Fate, Old, Page, Piece, What, Why};
@@ -973,10 +977,14 @@ impl Song {
     /// Only mine, and those of whoever writes in the song's own file and has no name. What I have done
     /// myself I know.
     pub(crate) fn went(&self, new: &[usize]) -> Vec<Went> {
-        let is_mine = |who: &str| [called(&self.me), house::FILE].contains(&called(who));
+        self.went_for(called(&self.me), new)
+    }
+
+    fn went_for(&self, me: &str, new: &[usize]) -> Vec<Went> {
+        let is_mine = |who: &str| [me, house::FILE].contains(&called(who));
         // Which characters each of them has taken out
         let mut takes: Vec<(usize, Chars)> = Vec::new();
-        for edit in new.iter().copied().filter(|edit| called(self.who(*edit)) != called(&self.me)) {
+        for edit in new.iter().copied().filter(|edit| called(self.who(*edit)) != me) {
             let Some(Fate::Stands { root, back }) = self.page.1.fate.get(edit).copied().flatten() else { continue };
             let gone = self.edits[root].both(root).into_iter().skip(usize::from(back)).step_by(2).flatten();
             takes.extend(gone.filter(|chars| is_mine(self.whose(chars.by))).map(|chars| (edit, chars)));

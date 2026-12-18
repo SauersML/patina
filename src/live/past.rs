@@ -149,6 +149,12 @@ impl Past {
         self.cut = true;
     }
 
+    /// When the first text came that had so many edits.
+    pub fn when(&self, version: usize) -> Option<u64> {
+        let came = |text: &&Text| text.made.is_none() && text.knew.0 >= version;
+        self.texts.iter().filter(came).map(|text| text.when).min()
+    }
+
     pub fn last(&self) -> Option<&Text> {
         self.texts.last()
     }

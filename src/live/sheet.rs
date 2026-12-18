@@ -114,7 +114,7 @@ pub(super) fn set_aside_before(path: &Path) -> Vec<PathBuf> {
 }
 
 /// A file gets the first such name that is free.
-fn put_away(from: &Path, path: &Path) -> Result<PathBuf, String> {
+pub(super) fn put_away(from: &Path, path: &Path) -> Result<PathBuf, String> {
     let mut n = 1;
     loop {
         let to = path.with_extension(if n == 1 { "before.song".to_string() } else { format!("before-{n}.song") });
@@ -465,3 +465,6 @@ impl Sheet {
         self.old.retain_mut(stays);
     }
 }
+
+#[cfg(test)]
+mod tests;
