@@ -48,13 +48,18 @@ synth tick                      # thin metal; C6, harder hits ring longer
 # From the bottom of the picture to the top.
 
 track thud synth=thud gain=2.2
-(A1:2.5 A1:1.5@0.7)x8
+(A1:2.5 A1:1.5@0.7)x2 (A1:2.5 A1:1.25@0.75 A1:0.25@0.4)x2
+(A1:1.5 A1:1@0.6 A1:1.5@0.8)x3 | A1:1.5 A1:2.5@0.7
 
 track snap synth=snap gain=1.1 reverb_send=0.2
-(R:2 C4:2@0.8)x8
+(R:2 C4:2@0.8)x4
+(R:2 C4:1.25@0.85 C4:0.75@0.3)x3 | R:3.5 C4:0.25@0.35 C4:0.25@0.6
 
 track tick synth=tick gain=0.45 pan=0.2
-R:32
+# Bars 5 to 7 count in threes, along the echo of the E, and it leans another way.
+(R:0.5 C6:0.5@0.35 R:0.5 C6:0.5@0.5)x4
+(C6:0.25@0.25 C6:0.25@0.15 C6:0.5@0.5)x8
+(C6:0.75@0.65 C6:0.75@0.3)x8 | C6:0.5@0.5 C6:0.5@0.3 C6:3@0.9
 
 track floor synth=floor gain=1.9 duck=0.6 duck_from=thud duck_release=0.12
 # a new root each bar, so the E is its 5th, #5, 6th, b7, maj7, 9th, 4th, and at last the root
