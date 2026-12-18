@@ -228,11 +228,11 @@ fn meant(what: &str) -> Option<(u64, u64)> {
     Some((number.parse().ok()?, text))
 }
 
-/// A file that wasn't there before, with this text or not at all.
+/// A file that wasn't there before, with this text or not at all: half a song would be taken
+/// for one that somebody has cut. And it's on the disk before it gets the song's name, or a
+/// power cut would leave an empty song while the old one is gone.
 fn begin(path: &Path, text: &[u8]) -> io::Result<()> {
-    let mut file = std::fs::File::options().write(true).create_new(true).open(path)?;
-    // (half a song would be taken for one that somebody has cut)
-    io::Write::write_all(&mut file, text).inspect_err(|_| drop(std::fs::remove_file(path)))
+    crate::tune::desk::fill(path, text)
 }
 
 /// The same for the song's file, and it's whole from the first moment: an editor that finds

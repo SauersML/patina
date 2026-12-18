@@ -1,0 +1,64 @@
+name: power cut
+# Lab only, never for main. A song is saved, and some seconds later the disk takes nothing more. What is on it then?
+# First with src/live/sheet.rs as it is in this commit's parent, then with the flush.
+on:
+  push:
+    branches: [lab/power-cut]
+permissions:
+  contents: read
+jobs:
+  cut:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What it needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev xfsprogs btrfs-progs dmsetup
+          uname -r
+          sudo modprobe dm-mod || true
+          sudo dmsetup targets
+          for kind in ext4 xfs btrfs; do sudo modprobe $kind || echo "$kind: not on this machine"; done
+      - name: Both programs
+        run: |
+          cargo build --example one_save
+          cp target/debug/examples/one_save with
+          git show HEAD^:src/live/sheet.rs > src/live/sheet.rs
+          cargo build --example one_save
+          cp target/debug/examples/one_save without
+      - name: The cuts
+        run: |
+          for program in without with; do
+            for kind in ext4 xfs btrfs; do
+              for seconds in 0 3 8 40; do
+                echo -n "$program the flush, "
+                sudo bash lab/power-cut.sh "$PWD/$program" $kind $seconds || echo "THE TRIAL ITSELF FAILED"
+              done
+            done
+          done
+      - name: The times
+        run: |
+          for program in without with without with; do
+            mkdir -p times && printf 'bpm 120\ntrack bass\nC4:1 D4\n' > times/x.song
+            echo "$program the flush"; ./$program times/x.song speed 60
+          done
+  times-on-a-mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          cargo build --example one_save
+          cp target/debug/examples/one_save with
+          git show HEAD^:src/live/sheet.rs > src/live/sheet.rs
+          cargo build --example one_save
+          cp target/debug/examples/one_save without
+          for program in without with without with; do
+            mkdir -p times && printf 'bpm 120\ntrack bass\nC4:1 D4\n' > times/x.song
+            echo "$program the flush"; ./$program times/x.song speed 60
+          done
