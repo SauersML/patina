@@ -441,3 +441,108 @@ fn main() {
         }
     }
 }
+
+#[cfg(test)]
+mod nobody {
+    use super::*;
+    use patina::sing::echo::WAY;
+    use std::sync::atomic::Ordering;
+
+    const SECS: usize = 12;
+    /// (the other half of the songs, and other seeds, stay unseen for the last check)
+    const SONGS: [&str; 8] = ["hush", "sunmemory", "wireloop", "strings", "polaris", "refrain", "anneal", "chop-hook"];
+
+    fn db(own: f64, song: f64) -> f64 {
+        10.0 * ((own + 1e-12) / (song + 1e-12)).log10()
+    }
+
+    fn sources() -> Vec<(String, [Vec<f32>; 2])> {
+        let mut all = Vec::new();
+        let mut rng = Rng::new(123);
+        for k in 0..4 {
+            let piece = piece(&mut rng, 0.04);
+            let chord = |c: &[i32; 3]| format!("[{} {} {}]:4", c[0], c[1], c[2]);
+            let chords: Vec<String> = piece.chords.iter().map(chord).collect();
+            let text = format!("bpm {}\ntrack chords\n({})x8\n", piece.bpm, chords.join(" "));
+            let song = patina::song::parse_song_text(&text).unwrap();
+            let (l, r) = patina::song::render_offline(&song, RATE as f32).skip(8 * RATE as usize).take(SECS * RATE as usize).unzip();
+            all.push((format!("chords-{k}"), [l, r]));
+        }
+        for name in SONGS {
+            match patina::song::load_song(&format!("songs/{name}.song")) {
+                Err(why) => println!("no {name}: {why}"),
+                Ok(song) => {
+                    let (l, r): (Vec<f32>, Vec<f32>) =
+                        patina::song::render_offline(&song, RATE as f32).skip(20 * RATE as usize).take(SECS * RATE as usize).unzip();
+                    if l.len() < SECS * RATE as usize || power(&l) + power(&r) < 1.0 {
+                        println!("no {name}: too short or silent there");
+                    } else {
+                        all.push((name.to_string(), [l, r]));
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn nobody_sings() {
+        let hand = Hand::read("bpm 100\ntrack chords\n([C3 E3 G3]:4)x16\ntrack lead\n", None).unwrap();
+        println!("kind,ways,song,loud,singer,at,secs,pitch,level,under_loudest,over,over_up,over_down,all_db,take_db,class");
+        for (name, sides) in &sources() {
+            let played = [sides[0].as_slice(), sides[1].as_slice()];
+            for loud in [-60.0, -6.0, 0.0, 6.0] {
+                // (with headphones: does the voice stay as it is?)
+                for who in if loud < -50.0 { 1..3usize } else { 0..3 } {
+                    let mut rng = Rng::new(1900 + who as u32);
+                    let piece = piece(&mut rng, 0.04);
+                    let sung = sing(&piece, &SINGERS[1 + who / 2 * 2], &mut rng);
+                    let start = sung[0].start - 0.5;
+                    let mut x = voice(&sung, start, &mut rng);
+                    x.resize(SECS * RATE as usize, 0.0);
+                    let echo = room(sides, &x, loud, 0.031, &mut rng);
+                    if who == 0 {
+                        x.iter_mut().for_each(|x| *x = 0.0005 * rng.bipolar());
+                    }
+                    let voice = x.clone();
+                    x.iter_mut().zip(&echo).for_each(|(x, echo)| *x += echo);
+                    for (way, ways) in [(1, "main"), (2, "full"), (0, "fast")] {
+                    WAY.store(way, Ordering::Relaxed);
+                    let clock = std::time::Instant::now();
+                    let v = echo::without(&x, played, RATE);
+                    println!("time,{ways},{:.3}", clock.elapsed().as_secs_f64());
+                    let take = Take { x: &x, rate: RATE, played: Some(played), from: start, late: 0.0 };
+                    let gone: Vec<f32> = x.iter().zip(&v).map(|(x, v)| x - v).collect();
+                    let whole = db(power(&v), power(&gone));
+                    let off: Vec<f32> = v.iter().zip(&voice).map(|(v, voice)| v - voice).collect();
+                    println!("deep,{ways},{name},{loud},{who},{:.1},{:.1}", db(power(&off), power(&echo)), db(power(&off), power(&voice)));
+                    if who == 0 {
+                        let written = sing::hear(&hand, &take, "lead", None).map_or(0, |heard| heard.tones.len());
+                        println!("count,{ways},{name},{loud},{written}");
+                    }
+                    let mut notes = Sung::all(&patina::tune::analyze(&v, RATE), start);
+                    let loudest = notes.iter().map(|n| n.level).fold(f64::NEG_INFINITY, f64::max);
+                    notes.retain(|n| n.level > loudest - 25.0);
+                    for n in &notes {
+                        let over = |up: f64| sing::over_the_song(&take, &v, &Sung { pitch: n.pitch + up, ..*n });
+                        let at = |s: f64| (((s - start).max(0.0) * RATE as f64) as usize).min(v.len());
+                        let span = at(n.start)..at(n.end);
+                        let shared = |s: &&Sung| s.end.min(n.end) - s.start.max(n.start) > 0.5 * (n.end - n.start);
+                        let class = match sung.iter().find(shared) {
+                            _ if who == 0 => "nobody",
+                            Some(s) if (s.pitch - n.pitch).abs() < 1.0 => "sung",
+                            Some(_) => "wrong",
+                            None => "between",
+                        };
+                        println!(
+                            "note,{ways},{name},{loud},{who},{:.2},{:.2},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{whole:.1},{class}",
+                            n.start - start, n.end - n.start, n.pitch, n.level, loudest - n.level,
+                            over(0.0), over(12.0), over(-12.0), db(power(&v[span.clone()]), power(&gone[span]))
+                        );
+                    }
+                    }
+                }
+            }
+        }
+    }
+}

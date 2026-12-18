@@ -23,6 +23,8 @@ const BEFORE_S: f64 = 0.006;
 /// So many filters, one after the other, each for what the ones before it left; and for each
 /// the rounds of looking where the voice is. (After the first one that is nearly known.)
 const FILTERS: [usize; 4] = [6, 2, 2, 2];
+/// Only for this trial: 0 the finished one, 1 as on main, 2 four full ones.
+pub static WAY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Under this share of a band's power everything is equally quiet.
 const QUIET: f64 = 1e-3;
 /// How much two loudspeakers that play the same are kept apart.
@@ -121,7 +123,8 @@ pub fn without(take: &[f32], played: [&[f32]; 2], rate: u32) -> Vec<f32> {
     let long = ((ROOM_S * rate as f64) as usize).min(n / 2);
     let ease = (0.5 * BEFORE_S * rate as f64) as usize;
     let mut left = take.to_vec();
-    for (k, rounds) in FILTERS.into_iter().enumerate() {
+    let filters: &[usize] = [&FILTERS[..], &[6], &[6, 6, 6, 6]][WAY.load(std::sync::atomic::Ordering::Relaxed)];
+    for (k, rounds) in filters.iter().copied().enumerate() {
         let rest = (k > 0).then(|| Spectra::of(&left, 0, n, count));
         for (x, room) in played.iter().zip(rooms(rest.as_ref().unwrap_or(&mic), &heard, rounds)) {
             let mut room = sound(&room, n);
@@ -282,6 +285,7 @@ mod tests {
         let left = without(&take, [&sides[0], &sides[1]], RATE);
         let was = 10.0 * (power(voice.iter().copied()) / power(echo.iter().copied())).log10();
         let is = 10.0 * (power(voice.iter().copied()) / power(left.iter().zip(&voice).map(|(l, v)| l - v))).log10();
+        println!("test: {was:.1} -> {is:.1} dB");
         assert!(is > was + 12.0, "the voice was {was:.1} dB over the song and is {is:.1}");
     }
 
@@ -291,6 +295,7 @@ mod tests {
         let voice = voice(sides[0].len());
         let left = without(&voice, [&sides[0], &sides[1]], RATE);
         let off = 10.0 * (power(left.iter().zip(&voice).map(|(l, v)| l - v)) / power(voice.iter().copied())).log10();
+        println!("test headphones: {off:.1} dB");
         assert!(off < -15.0, "{off:.1} dB");
     }
 }
