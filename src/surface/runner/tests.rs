@@ -44,6 +44,8 @@ fn two_can_write_in_one_song() {
     let down = player.up(-1.0);
     player.drag(at, down);
     assert_eq!((file.text(), player.page.hand.text.clone()), (torn, without.replace("A4:1 R:1", "G#4:1 R:1")));
+    // (they have read my step back)
+    file.can_be_read();
     file.write(&without.replace("(B4:1", "(C4:1"));
     player.torn = false;
     player.look();
@@ -137,6 +139,7 @@ fn going_back_leaves_what_others_have_changed_since() {
     player.drag(at, up);
     let at = player.note(18.0, 69.0).center();
     player.drag(at, up);
+    file.can_be_read();
     let theirs = file.text().replace("B4:1", "C5:1");
     file.write(&theirs);
     player.look();

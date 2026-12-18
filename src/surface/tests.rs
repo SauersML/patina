@@ -35,6 +35,13 @@ impl File {
     pub(super) fn write(&self, text: &str) {
         std::fs::write(self.path(), text).unwrap();
     }
+    /// Long enough for whoever saves next to have read what stands there: two seconds. A disk
+    /// that counts whole ones doesn't say it so exactly, and there it's up to four more.
+    pub(super) fn can_be_read(&self) {
+        let when = std::fs::metadata(self.path()).unwrap().modified().unwrap();
+        let is_coarse = when.duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos() == 0;
+        std::thread::sleep(Duration::from_millis(if is_coarse { 6000 } else { 2100 }));
+    }
     /// The surface for it, beside a song that stands still.
     pub(crate) fn page(&self) -> Page {
         let (booth, speaker) = booth::open(24000.0, Arc::default());
