@@ -836,6 +836,7 @@ impl Host {
         if sheet.is_unclear() || sheet.is_gone() || room.broken.is_some() {
             return;
         }
+        sheet.alone = !room.own && room.song.here().iter().filter(|who| called(who) != FILE).count() <= 1;
         let unsaved = room.song.unsaved();
         let unsaved = unsaved.map(|(version, text)| (version, room.song.note(Some((version, &text))), text));
         let before = self.before.take();
