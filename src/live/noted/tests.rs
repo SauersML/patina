@@ -347,6 +347,26 @@ fn what_is_said_without_a_file_is_in_one_at_the_end() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// It's moved just after ada has said the last line. Whoever opens the song then gets that too.
+#[test]
+fn a_song_that_was_moved_comes_back_with_its_last_line() {
+    let dir = folder("moved-last");
+    let song = dir.join("x.song");
+    std::fs::write(&song, BASS).unwrap();
+    let ada = House::open(&song, Some("ada")).unwrap();
+    wait("the note", || !find(&song).is_empty());
+    says(&ada, "track bass\n", "# ada\n");
+    let whole = BASS.replace("C4", "# ada\nC4");
+    wait("the line", || text(&song) == whole);
+    std::fs::rename(&song, dir.join("away")).unwrap();
+    drop(ada);
+    assert!(!song.exists(), "it's theirs");
+    let next = House::open(&song, Some("ada")).unwrap();
+    wait("the song", || next.news(0).text == whole && text(&song) == whole);
+    drop(next);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn who_is_stopped_while_the_file_changes_loses_nothing() {
     for every_step in [false, true] {

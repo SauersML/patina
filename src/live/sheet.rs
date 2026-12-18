@@ -568,6 +568,15 @@ impl Sheet {
         self.gone
     }
 
+    /// Somebody has moved the file away, and we go. What stood there before lies beside it still, and
+    /// whoever opens the song next would get that. So this text, the last one, lies there too.
+    pub fn lie_beside(&self, text: &str) {
+        let (path, text) = (end_of(&self.path), text.as_bytes());
+        if were(&path).last().is_some_and(|(_, _, new, _)| *new == hash(text)) {
+            let _ = begin(&coming(&path, now(), text), text);
+        }
+    }
+
     /// Is there still something that stood there before? It goes once `look` has read it
     /// for the last time.
     pub fn has_old(&self) -> bool {

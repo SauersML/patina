@@ -1130,8 +1130,13 @@ impl Host {
         if matches!(self.paper, Paper::Open(_)) && !room.own && is_last(&room) {
             since::leave(&self.song, room.song.began(), room.song.text(), &room.song.written());
             // (its file is gone, and some of the song is in no other. So there is one again)
-            if let Some((version, text)) = room.song.unsaved().filter(|_| !self.song.exists()) {
-                let _ = Sheet::new(&self.song, &text, room.song.note(Some((version, &text))), None);
+            match (room.song.unsaved(), &self.paper) {
+                _ if self.song.exists() => {}
+                (Some((version, text)), _) => {
+                    let _ = Sheet::new(&self.song, &text, room.song.note(Some((version, &text))), None);
+                }
+                (None, Paper::Open(sheet)) => sheet.lie_beside(room.song.text()),
+                _ => {}
             }
         }
         room.song.goodbye();
