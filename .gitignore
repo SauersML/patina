@@ -1,0 +1,6 @@
+/target
+/renders
+.venv-voice/
+
+.DS_Store
+.claude/

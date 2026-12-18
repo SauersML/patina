@@ -1,0 +1,31 @@
+# Hard 909 Kit
+# for: a long, driven kick and everything pushed into the red
+# tags: drums kit machine electronic loud
+# keys: C1 kick, C#1 rim, D1 snare, D#1 clap, F#1 closed hat, A#1 open hat,
+#   G1 B1 D2 toms, C#2 crash, D#2 ride, F2 bell, A#0 a hand on the crash
+# Soft keys are ghost notes, hard ones bite.
+dr_keys 1
+dr_kit 0
+volume 0.62
+# (a host's level knobs end at 1: hats, clap and ride are there, the rest comes down to them)
+hh_level 1
+bd_level 0.5
+sd_level 0.55
+rs_level 0.8
+cp_level 1
+tm_level 0.5
+cr_level 0.45
+rd_level 1
+bd_tune 0.3
+bd_attack 0.6
+bd_decay 0.7
+bd_sweep 0.55
+bd_drive 0.65
+sd_tone 0.6
+sd_snappy 0.7
+sd_decay 0.4
+cp_decay 0.4
+hh_metal 0.5
+ch_decay 0.22
+oh_decay 0.4
+dr_drive 0.6
