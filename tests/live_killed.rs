@@ -93,7 +93,7 @@ fn killed(song: &mut Song) -> String {
 /// old one says. False: nobody can tell what had been read there, so it's set aside where
 /// everybody sees it.
 fn finds(next: &mut Song, note: &str, left: &str) -> bool {
-    let stood = next.recall(note).first().copied();
+    let stood = next.recall(note).first().copied().filter(|stood| next.goes_on_from(left, *stood));
     next.save().unwrap();
     stood.map(|stood| next.outside_before(left, stood).unwrap()).is_some()
 }
@@ -728,4 +728,34 @@ fn what_only_the_note_knows_comes_in() {
     let mut next = three.next("crow.bbbbb");
     assert!(finds(&mut next, &note, &file));
     all_there(&next, &["# saved\n", "# lark\n"]);
+}
+
+/// crow has written a line, and the program was killed before anybody heard of it. Others have
+/// written the same line meanwhile, in another place or behind another one, or have taken out what
+/// crow has taken out too. That looks like something that crow had read later, but it isn't. (In the
+/// very same place it's the same line, and there once.)
+#[test]
+fn who_wrote_the_same_line_elsewhere_before_a_kill_is_heard() {
+    let line = "C4:1 D4\n";
+    for (n, (crows, larks)) in [
+        (with(SONG, "# three\n", line), vec![("# one\n", "# one\nC4:1 D4\n")]),
+        (with(SONG, "# three\n", line), vec![("# three\n", "# three\nE4 F4\n"), ("E4 F4\n", "E4 F4\nC4:1 D4\n")]),
+        (with(SONG, "# three\n", "# crow\n").replace("# two\n", ""), vec![("# two\n", "")]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut three = Three::new(SONG);
+        let note = killed(&mut three.songs[CROW]);
+        for (old, new) in larks {
+            let new = three.songs[LARK].text().replacen(old, new, 1);
+            writes(&mut three.songs[LARK], new);
+        }
+        let mut next = three.next("crow.bbbbb");
+        let before = next.text().to_string();
+        assert!(finds(&mut next, &note, &crows), "{n}: set aside");
+        let more = [line, "", "# crow\n"][n];
+        assert!(next.text().contains(more), "{n}: {}", next.text());
+        assert_eq!(next.text().len(), before.len() + more.len(), "{n}: {}", next.text());
+    }
 }

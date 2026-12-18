@@ -1406,3 +1406,39 @@ fn a_cable_passes_no_file_on_from_outside_the_folder() {
     assert!(why.starts_with("line 2: ../../mine.scl is not in the song's folder"), "{why}");
     assert!(passed.0.ended().is_none() && !window.news(0).text.contains("mine"));
 }
+
+/// Newt's program kept its notes in another folder for a while, or on another computer. So the one
+/// that is found here is from before Ada's lines, and Newt's file has them. Each of them stays,
+/// once, and what Newt has saved since is in the song or beside it.
+#[test]
+fn a_note_that_is_older_than_the_file_doubles_nothing() {
+    let mut bad = Vec::new();
+    for (many, new, beside) in
+        [(3, "", ""), (3, "# late\n", ""), (40, "# late\n", ""), (3, "", "# late\n"), (40, "", "# late\n")]
+    {
+        let file = File::new("older", BASS);
+        let window = House::open(&file.path(), Some("ada")).unwrap();
+        let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        let note = note_of(&own).unwrap();
+        wait("Newt's file and its note", || says(&own) == BASS && note.is_file());
+        let old = std::fs::read(&note).unwrap();
+        for n in 0..many {
+            change(&window, "bpm 120\n", &format!("bpm 120\n# ada {n}\n"));
+        }
+        let now = window.news(0).text;
+        wait("all of it in Newt's file", || says(&own) == now);
+        kill(newt, &own);
+        std::fs::write(&note, &old).unwrap();
+        std::fs::write(&own, now.replace("120\n", &format!("120\n{beside}")) + new).unwrap();
+        let (newt, _) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        let text = window.news(0).text;
+        let twice = (0..many).filter(|n| text.matches(&format!("# ada {n}\n")).count() != 1).count();
+        let has_new = !new.is_empty() || !beside.is_empty();
+        let is_there = !has_new || text.matches("# late\n").count() == 1 || newt.news(0).left.is_some();
+        if twice > 0 || !is_there {
+            bad.push(format!("{many} lines, {new:?}, {beside:?}: {twice} not there once, the new one there: {is_there}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}

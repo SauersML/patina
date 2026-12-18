@@ -748,7 +748,11 @@ impl Host {
                 if sheet.is_own() && (song.has_said(text) || song.has_noted(text)) {
                     return;
                 }
-                stood = stood.filter(|what| song.remembers(*what));
+                let from_there = |what: &u64| match sheet.is_left() {
+                    true => song.goes_on_from(text, *what),
+                    false => song.remembers(*what),
+                };
+                stood = stood.filter(from_there);
                 drop(room);
                 if stood.is_none() {
                     return self.set_aside();
