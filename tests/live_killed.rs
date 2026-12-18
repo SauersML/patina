@@ -2,7 +2,7 @@
 //! file. Nobody's work is taken back by that, and what was saved there comes in.
 
 use patina::hand::Splice;
-use patina::live::{hash, Song};
+use patina::live::{called, hash, Adopted, Song};
 
 const SONG: &str = "bpm 120\ntrack bass\nC4:1 D4\n# one\n# two\n# three\n";
 
@@ -541,6 +541,121 @@ fn an_old_file_found_after_a_kill_does_not_know_what_was_saved_later() {
         next.outside_before(&saved, hash(stood.as_bytes())).unwrap();
         let all = if was_heard { now } else { with(&now, "# three\n", "# saved\n") };
         assert_eq!(next.text(), all, "{was_heard} {name}");
+    }
+}
+
+/// crow and lark change the same line. crow's program hears of lark's, and is killed before
+/// anybody has heard of crow's. The next one says it from the note. One of the two stands, the
+/// other one lies beside it with the name of who wrote it, and what crow saved since comes in.
+#[test]
+fn two_changes_of_a_line_meet_though_one_was_never_heard() {
+    for (first, second) in [("crow", "lark"), ("lark", "crow")] {
+        let mut three = Three::new(SONG);
+        let mut alone = Song::join("crow.ccccc");
+        let ends = [three.file.connect(), alone.connect()];
+        talk(&mut three.file, &mut alone, ends);
+        alone.save();
+        // (whoever has done something else before comes second)
+        let mut file = SONG.to_string();
+        if first == "lark" {
+            file = with(&file, "# three\n", "# before\n");
+            alone.outside(&file).unwrap().unwrap();
+        } else {
+            says(&mut three.songs[LARK], "# three\n", "# before\n");
+        }
+        alone.outside(&file.replace("# two\n", "# crow\n")).unwrap().unwrap();
+        let new = three.songs[LARK].text().replace("# two\n", "# lark\n");
+        writes(&mut three.songs[LARK], new);
+        three.meet(&[LARK]);
+        let said = three.file.lines(ends[0]).join("\n");
+        alone.hear(ends[1], &said).unwrap();
+        let left = with(alone.save().unwrap(), "# one\n", "# more\n");
+        let note = alone.note(None);
+
+        let mut next = three.next("crow.bbbbb");
+        assert!(finds(&mut next, &note, &left));
+        all_there(&next, &["# before\n", "# more\n", &format!("# {first}\n")]);
+        assert!(!next.text().contains(&format!("# {second}\n")), "{}", next.text());
+        let aside: Vec<_> = next.aside().into_iter().map(|aside| [aside.who, aside.by]).collect();
+        assert_eq!(aside.iter().map(|[who, by]| [called(who), called(by)]).collect::<Vec<_>>(), [[second, first]]);
+    }
+}
+
+/// Whoever has the song's file is killed when it has heard lark's line, or written one itself, and
+/// nobody else has. An editor saves in that file. crow has it next: it can tell what is new there,
+/// and brings both. lark is gone too, or tells it later. It's there once.
+#[test]
+fn whoever_has_the_songs_file_next_brings_what_nobody_else_had_heard() {
+    for (is_larks, comes_back) in [(false, false), (true, false), (true, true)] {
+        let mut three = Three::new(SONG);
+        three.file.save();
+        says(&mut three.songs[WREN], "# one\n", "# before\n");
+        three.meet(&EVERYBODY);
+        three.file.save();
+        says(if is_larks { &mut three.songs[LARK] } else { &mut three.file }, "# two\n", "# late\n");
+        if is_larks {
+            three.meet(&[LARK]);
+        }
+        let left = with(three.file.save().unwrap(), "# three\n", "# saved\n");
+        let note = three.file.note(None);
+        let (crow, others) = three.songs.split_first_mut().unwrap();
+        assert!(!crow.text().contains("# late\n"));
+        crow.leave(three.ends[CROW][1]);
+        let stood = crow.recall(&note)[0];
+        assert!(matches!(crow.adopt(&left, stood), Adopted::New), "{is_larks}");
+        crow.outside(&left).unwrap().unwrap();
+        all_there(crow, &["# before\n", "# late\n", "# saved\n"]);
+        let who = usize::from(!comes_back);
+        others[who].leave(three.ends[who + 1][1]);
+        let ends = [crow.connect(), others[who].connect()];
+        talk(crow, &mut others[who], ends);
+        let all = SONG.replace("# two\n", "# before\n# two\n# late\n") + "# saved\n";
+        for song in [&*crow, &others[who]] {
+            assert_eq!((song.text(), song.aside().len()), (all.as_str(), 0), "{is_larks} {comes_back}");
+        }
+    }
+}
+
+/// crow has saved something, before lark was there or after, and only lark has heard of it when
+/// crow's program is killed. The next one says it from the note, and lark tells it too, before that
+/// or later. Everybody has it once, and what crow saved since.
+#[test]
+fn what_only_one_had_heard_before_a_kill_is_there_once() {
+    for (was_alone, is_lark_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut three = Three::new(SONG);
+        let mut alone = Song::join("crow.ccccc");
+        let ends = [three.file.connect(), alone.connect()];
+        talk(&mut three.file, &mut alone, ends);
+        alone.save();
+        (three.file.leave(ends[0]), alone.leave(ends[1]));
+        let file = with(SONG, "# two\n", "# crow\n");
+        if was_alone {
+            alone.outside(&file).unwrap().unwrap();
+        }
+        let lark = &mut three.songs[LARK];
+        let ends = [lark.connect(), alone.connect()];
+        talk(lark, &mut alone, ends);
+        if !was_alone {
+            alone.outside(&file).unwrap().unwrap();
+            talk(lark, &mut alone, ends);
+        }
+        assert!(lark.text() == file && three.file.text() == SONG);
+        let note = alone.note(None);
+
+        if is_lark_first {
+            three.meet(&EVERYBODY);
+        }
+        let mut next = Song::join("crow.bbbbb");
+        let ends = [three.file.connect(), next.connect()];
+        talk(&mut three.file, &mut next, ends);
+        assert!(finds(&mut next, &note, &with(&file, "# one\n", "# more\n")));
+        talk(&mut three.file, &mut next, ends);
+        three.meet(&EVERYBODY);
+        talk(&mut three.file, &mut next, ends);
+        for song in three.songs.iter().chain([&three.file, &next]) {
+            all_there(song, &["# crow\n", "# more\n"]);
+            assert_eq!((song.text(), song.aside().len()), (next.text(), 0), "{was_alone} {is_lark_first}");
+        }
     }
 }
 
