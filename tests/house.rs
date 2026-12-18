@@ -726,6 +726,25 @@ fn what_is_no_text_where_the_file_stood_is_set_aside_and_said() {
     assert_eq!(file.names(), ["x.before-2.song", "x.before.song", "x.song"]);
 }
 
+/// A program was killed as it moved the song's file aside, and a network drive does that only now, while
+/// the next one works. The song is there again, and nothing of it is missing.
+#[test]
+fn a_song_that_is_moved_away_late_comes_back() {
+    let file = File::new("late-move", BASS);
+    kill(House::open(&file.path(), Some("ada")).unwrap(), &file.path());
+    lies_aside(&file.path(), 9, "");
+    let hidden = file.names().into_iter().find(|name| name.ends_with("-9.was")).unwrap();
+    std::fs::remove_file(file.0.join(&hidden)).unwrap();
+    let house = House::open(&file.path(), Some("ada")).unwrap();
+    change(&house, "D4", "F4");
+    let now = house.news(0).text;
+    wait("it in the file", || file.text() == now);
+    std::fs::rename(file.path(), file.0.join(hidden)).unwrap();
+    wait("the song's file", || file.path().exists());
+    assert_eq!((file.text(), house.news(0).text), (now.clone(), now));
+    file.has_only(&["x.song"]);
+}
+
 /// A Patina from before there were journals was stopped here, or somebody saved in the file that it had
 /// moved aside. What nobody else has lies beside the song then, where everybody sees it, and what is in
 /// the song goes. If the song's file is missing it's there again, as it was to be or as it was.

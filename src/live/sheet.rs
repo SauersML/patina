@@ -239,6 +239,11 @@ impl Sheet {
         }
     }
 
+    /// Was there no file at the last look?
+    pub fn is_missing(&self) -> bool {
+        self.seen.is_none()
+    }
+
     pub fn is_gone(&self) -> bool {
         self.gone
     }

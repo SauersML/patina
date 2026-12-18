@@ -819,6 +819,11 @@ impl Host {
         }
         let late = (!self.late.is_empty()).then(|| self.late.remove(0));
         if let Some(found) = late.or_else(|| sheet.look()) {
+            // (a network drive has only now moved the song away for a program that was killed: here is
+            // where it went, so it comes back. Who moves it away themselves keeps it)
+            if found.aside.is_some() && sheet.is_missing() {
+                self.inner.room.lock().song.stands(String::new());
+            }
             self.takes(found);
         }
         let Paper::Open(sheet) = &mut self.paper else { return };
