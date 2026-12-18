@@ -1,10 +1,10 @@
-name: hourly
+name: nightly
 
-# Everything on every system for main, once an hour: tests on Linux, macOS and Windows, the plugins and the app. A push
-# alone tests on Linux only, because Macs are scarce. An hour without a new commit asks for nothing.
+# Everything on every system for main, once a night: tests on Linux, macOS and Windows, the plugins and the app. A push
+# alone tests on Linux only. A day without a new commit asks for nothing.
 on:
   schedule:
-    - cron: "37 * * * *"
+    - cron: "13 7 * * *"
 
 permissions:
   actions: write

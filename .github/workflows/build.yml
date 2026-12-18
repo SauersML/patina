@@ -4,9 +4,11 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    # (words and pictures start nothing; the songs in the pages are tested at night. A tag always runs)
+    paths-ignore: ["**.md", "docs/**", "**.png", "**.webp"]
   pull_request:
     paths-ignore: ["**.md", "docs/**", "LICENSE*"]
-  # Everything on every system: hourly.yml asks for it, and anybody can by hand (gh workflow run build.yml)
+  # Everything on every system: nightly.yml asks for it, and before a release somebody does by hand (gh workflow run build.yml)
   workflow_dispatch:
 
 env:
@@ -24,7 +26,7 @@ concurrency:
 jobs:
   # The suite is DSP, so main and a pull request test on Linux. macOS and the bundles run on a pull request only when it
   # touches what is built differently elsewhere (build.rs, the plugins, Cargo files, xtask, this file) or depends on the
-  # processor or the C library (lanes.rs, the plate's kernel). For main they run once an hour, and for every tag.
+  # processor or the C library (lanes.rs, the plate's kernel). For main they run once a night, and for every tag.
   test-linux:
     name: Test suite (Linux)
     # A plugin wants a system at least as new as the one it was linked on, so not GitHub's newest
@@ -274,7 +276,7 @@ jobs:
           PYTHONUTF8=1 $python -I first_minutes.py README.md alone
 
   # A draft: nobody sees it until somebody has read it, put the notes in and published it.
-  # To make one: raise the version in Cargo.toml, let main's hourly run turn green, tag that commit of main. Never an older
+  # To make one: raise the version in Cargo.toml, let a run of everything turn green on it, tag that commit of main. Never an older
   # one: GitHub takes this file from the tagged commit, and before December 2026 it published at once.
   release:
     name: Draft a release

@@ -12,9 +12,6 @@ name: vocal
 # with each other to an onset F1 of 80.5, 72.8 with pitch: the ceiling there.
 
 on:
-  push:
-    branches: [main]
-    paths: ["src/tune/**", "examples/tune.rs", "examples/hearing.rs", ".github/workflows/vocal.yml"]
   workflow_dispatch:
     inputs:
       base:
