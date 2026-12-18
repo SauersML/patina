@@ -65,4 +65,4 @@ automate still.sing
 0 R:8 1:24
 
 track hum synth=hum gain=1 eq_mid=-6 eq_mid_freq=680 eq_mid_q=3 reverb_send=0.25 echo_send=0.1
-R:4 C5:3 R:25
+R:4 C5:3 B4:1 R:24
