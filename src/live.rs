@@ -908,9 +908,9 @@ impl Song {
     /// lately. It may be from last week. The text with the hash `stood` was the last that is
     /// known to have stood there (0: there is none). Take over that file. Unless something new
     /// is in it, `unsaved` has the song to write there. If nobody knows what had been read there,
-    /// but it has all that others have written, it's the song from here on.
+    /// or it was something later, but it has all that others have written, it's the song from here on.
     pub fn adopt(&mut self, file: &str, stood: u64) -> Adopted {
-        let read = self.had_read(stood);
+        let read = self.had_read(stood).filter(|past| !self.has_later(file, past, ""));
         let is_known = read.is_some();
         self.past = read.unwrap_or_else(|| self.can_be_read());
         self.file = String::new();

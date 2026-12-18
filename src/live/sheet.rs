@@ -74,6 +74,8 @@ pub(super) struct Sheet {
     noted: String,
     /// What couldn't be written there yet.
     unnoted: Option<String>,
+    /// Nobody else has the song. Then it's saved here also if that can't be written there.
+    pub alone: bool,
 }
 
 /// A file that has given its place to a new one. Who had it open by then writes
@@ -396,6 +398,7 @@ impl Sheet {
             note,
             noted,
             unnoted: None,
+            alone: false,
         }
     }
 
@@ -772,14 +775,15 @@ impl Sheet {
             }
         };
         let began = Instant::now();
+        let mut is_noted = false;
         let done = begin(&new, text.as_bytes()).and_then(|()| {
             #[cfg(test)]
             tests::step(&self.path, "it lies beside the file");
             let noted = noted::write(self.note.as_deref(), &note);
             #[cfg(test)]
             tests::step(&self.path, "the note tells of it");
-            let is_noted = noted.is_ok();
-            let done = noted.and_then(|()| fill());
+            is_noted = noted.is_ok();
+            let done = if self.alone { fill() } else { noted.and_then(|()| fill()) };
             // (as long as it lies here it hasn't come, whatever the note says)
             let is_back = || !is_noted || noted::write(self.note.as_deref(), &self.noted).is_ok();
             if !matches!(done, Ok(true)) && is_back() {
@@ -795,7 +799,12 @@ impl Sheet {
         }
         self.half = half.get();
         if matches!(done, Ok(true)) {
-            (self.says, self.noted, self.unnoted) = (Some(text.to_string()), note, None);
+            self.says = Some(text.to_string());
+            if is_noted {
+                (self.noted, self.unnoted) = (note, None);
+            } else {
+                self.unnoted = Some(note);
+            }
             self.has_come(began);
         } else {
             self.sure = false;

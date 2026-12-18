@@ -740,7 +740,10 @@ impl Host {
                 if sheet.is_own() && (song.has_said(text) || song.has_noted(text)) {
                     return;
                 }
-                stood = stood.filter(|what| song.remembers(*what));
+                // (nor can anybody tell what was changed if it had read something later)
+                let has_later = |past| song.has_later(text, &past, called(song.me()));
+                let is_older = |what| sheet.is_left() && song.had_read(what).is_some_and(has_later);
+                stood = stood.filter(|what| song.remembers(*what) && !is_older(*what));
                 drop(room);
                 if stood.is_none() {
                     return self.set_aside();
@@ -824,6 +827,7 @@ impl Host {
         if sheet.is_unclear() || sheet.is_gone() || room.broken.is_some() {
             return;
         }
+        sheet.alone = !room.own && room.song.here().iter().filter(|who| called(who) != FILE).count() <= 1;
         let unsaved = room.song.unsaved();
         let unsaved = unsaved.map(|(version, text)| (version, room.song.note(Some((version, &text))), text));
         let before = self.before.take();

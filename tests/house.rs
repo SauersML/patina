@@ -958,6 +958,7 @@ fn a_file_whose_note_is_not_whole_is_set_aside() {
 fn what_cannot_be_noted_is_not_written_and_that_is_said() {
     let file = File::new("unwritten", BASS);
     let window = House::open(&file.path(), Some("ada")).unwrap();
+    let (_newt, _) = House::join(&file.path(), Some("newt"), SOON).unwrap();
     let note = note_of(&file.path()).unwrap();
     wait("the note", || note.is_file());
     std::fs::remove_file(&note).unwrap();
@@ -970,11 +971,34 @@ fn what_cannot_be_noted_is_not_written_and_that_is_said() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(file.text(), BASS);
     // (it's tried again and again, and every time the new text lies there for a moment)
-    wait("nothing beside it", || file.names() == ["x.song"]);
+    wait("nothing beside it", || file.names() == ["x.newt.song", "x.song"]);
     std::fs::remove_dir(&note).unwrap();
     let now = window.news(0).text;
     wait("both in the file", || file.text() == now && window.news(0).trouble.is_none());
+    file.has_only(&["x.newt.song", "x.song"]);
+}
+
+/// Whoever is alone with a song needs no note. So it's saved as ever, and nothing is said. The note
+/// comes as soon as it can.
+#[test]
+fn who_is_alone_is_saved_without_a_note() {
+    let file = File::new("alone", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    let note = note_of(&file.path()).unwrap();
+    wait("the note", || note.is_file());
+    std::fs::remove_file(&note).unwrap();
+    std::fs::create_dir(&note).unwrap();
+    for new in ["E4", "F4", "G4"] {
+        change(&window, "D4", &format!("{new} D4"));
+        let now = window.news(0).text;
+        wait("it in the file", || file.text() == now);
+        assert_eq!(window.news(0).trouble, None);
+    }
     file.has_only(&["x.song"]);
+    std::fs::remove_dir(&note).unwrap();
+    wait("the note again", || note.is_file());
+    let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    wait("the song for Newt", || says(&own) == file.text() && newt.news(0).text == file.text());
 }
 
 /// Newt's program had read what Newt saved, and written it back with Ada's note in it. Then
@@ -1407,7 +1431,9 @@ fn a_cable_passes_no_file_on_from_outside_the_folder() {
 #[test]
 fn a_note_that_is_older_than_the_file_doubles_nothing() {
     let mut bad = Vec::new();
-    for (many, new) in [(3, ""), (3, "# late\n"), (40, ""), (40, "# late\n")] {
+    for (many, new, beside) in
+        [(3, "", ""), (3, "# late\n", ""), (40, "# late\n", ""), (3, "", "# late\n"), (40, "", "# late\n")]
+    {
         let file = File::new("older", BASS);
         let window = House::open(&file.path(), Some("ada")).unwrap();
         let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
@@ -1421,14 +1447,15 @@ fn a_note_that_is_older_than_the_file_doubles_nothing() {
         wait("all of it in Newt's file", || says(&own) == now);
         kill(newt, &own);
         std::fs::write(&note, &old).unwrap();
-        std::fs::write(&own, now + new).unwrap();
+        std::fs::write(&own, now.replace("120\n", &format!("120\n{beside}")) + new).unwrap();
         let (newt, _) = House::join(&file.path(), Some("newt"), SOON).unwrap();
         std::thread::sleep(Duration::from_secs(3));
         let text = window.news(0).text;
         let twice = (0..many).filter(|n| text.matches(&format!("# ada {n}\n")).count() != 1).count();
-        let is_there = new.is_empty() || text.matches(new).count() == 1 || newt.news(0).left.is_some();
+        let has_new = !new.is_empty() || !beside.is_empty();
+        let is_there = !has_new || text.matches("# late\n").count() == 1 || newt.news(0).left.is_some();
         if twice > 0 || !is_there {
-            bad.push(format!("{many} lines and {new:?}: {twice} not there once, the new one there: {is_there}"));
+            bad.push(format!("{many} lines, {new:?}, {beside:?}: {twice} not there once, the new one there: {is_there}"));
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");

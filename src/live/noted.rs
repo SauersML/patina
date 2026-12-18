@@ -14,7 +14,7 @@ use super::lines::hash;
 use super::page::Page;
 use super::past::{Knew, Past};
 use super::sheet::end_of;
-use super::{called, Song, LATELY};
+use super::{called, lines_beyond, Song, LATELY};
 use crate::shelf::Shelf;
 use std::collections::BTreeMap;
 use std::io;
@@ -87,10 +87,30 @@ impl Song {
         out
     }
 
-    /// The song began with a file that has this note. It stays, for others may still have the
-    /// song that the file was before.
+    /// The song began with a file that has this note. The end of it stays, for others may still
+    /// have the song that the file was before. (Or one of those before that. If they are too many,
+    /// the oldest go.)
     pub fn began_with(&mut self, note: String) {
-        self.began_with = if note.is_empty() || note.len() > MOST { String::new() } else { note + "\n" };
+        let songs: Vec<String> = note.split("\n\n").map(end_of_song).filter(|song| !song.is_empty()).collect();
+        let mut long = 0;
+        let fits = songs.iter().rev().take_while(|song| {
+            long += song.len() + 1;
+            long <= MOST
+        });
+        let first = songs.len() - fits.count();
+        self.began_with = songs[first..].iter().map(|song| format!("{song}\n")).collect();
+    }
+
+    /// Does this file hold a line that somebody has written in the song since, and that was in none
+    /// of the texts that are said to have stood there? Then those are older than the file: it has
+    /// come here another way, or its note is kept in another folder by now. (What `but` has
+    /// written doesn't count.)
+    pub(super) fn has_later(&self, file: &str, past: &Past, but: &str) -> bool {
+        let Some((_, read)) = past.closest(file) else { return false };
+        let new = lines_beyond(file, &read);
+        let since = if new.is_empty() { Vec::new() } else { self.lacks(&read) };
+        let since = since.iter().filter(|(who, _)| ![but, ""].contains(&called(who)));
+        since.into_iter().any(|(_, line)| new.iter().any(|(_, it)| it == line))
     }
 
     /// Somebody has left the file, and this note. Gives back the hashes of those texts from
@@ -210,6 +230,26 @@ impl Song {
     pub(super) fn all_noted(&self) -> impl Iterator<Item = u64> + '_ {
         self.noted.iter().map(|noted| noted.is)
     }
+}
+
+/// Of a song that is over the last two texts are enough: whoever goes on from there has read the
+/// last one, or that never came. The first of the two tells of all it held.
+fn end_of_song(song: &str) -> String {
+    let all: Vec<&str> = song.lines().collect();
+    let (old, last) = all.split_at(all.len().saturating_sub(1));
+    let is_single = |word: &&str| word.starts_with(['+', '!']);
+    let words = old.iter().flat_map(|line| line.split(' ').skip(1)).filter(|word| !is_single(word));
+    let had: BTreeMap<&str, &str> = words.filter_map(|word| word.rsplit_once('/')).collect();
+    let mut out = String::new();
+    if let Some(line) = old.last() {
+        let mut words = line.split(' ');
+        out += words.next().unwrap_or_default();
+        had.iter().for_each(|(who, n)| out += &format!(" {who}/{n}"));
+        words.filter(is_single).for_each(|word| out += &format!(" {word}"));
+        out.push('\n');
+    }
+    last.iter().for_each(|line| out += &format!("{line}\n"));
+    out
 }
 
 /// Where it's written down what this file held. (None: Patina is to keep nothing.)
