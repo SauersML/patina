@@ -66,8 +66,11 @@ track floor synth=floor gain=1.9 duck=0.6 duck_from=thud duck_release=0.12
 # a new root each bar, so the E is its 5th, #5, 6th, b7, maj7, 9th, 4th, and at last the root
 A1:2 R:0.5 A1:0.5@0.7 A1:1>G#1@0.8 | G#1:2 R:0.5 G#1:0.5@0.7 G#1:1>G1@0.8
 G1:2 R:0.5 G1:0.5@0.7 G1:1>F#1@0.8 | F#1:2 R:0.5 A1:0.5@0.7 C2:0.5@0.8 F#1:0.5>F1@0.7
-F2:2 R:0.5 F1:0.5@0.7 C2:1>D2@0.7 | D2:2 R:0.5 D2:0.5@0.7 D2:1>B1@0.8
-B1:2 R:0.5 B1:0.5@0.7 D2:0.5@0.8 B1:0.5>E1@0.8 | E1:3 E2:1>A1@0.7
+F2:2 R:0.5 F1:0.5@0.7 C2:1>D2@0.7 | D2:1 R:0.5 D2:1@0.7 D2:1.5>B1@0.8
+B1:1 R:0.5 B1:1@0.7 D2:1@0.8 B1:0.5>E1@0.8 | E1:4
+# bar 8: nothing moves, it only opens, until its 16th overtone is the E above
+automate floor.bite
+900 R:28 3500:3.5@smooth 900:0.5@exp
 
 track still synth=still gain=2.1 stereo=1.4 echo_send=0.35 reverb_send=0.15
 (E5:1.5@0.8 E5:1.5@0.5 E5:1@0.65)x8
