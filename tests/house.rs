@@ -213,7 +213,11 @@ fn an_editor_takes_out_nothing_that_it_has_not_seen() {
             let with = |text: &str| text.replace("D4\n", "D4\nE4 F4\n");
             let all_have = |text: String| {
                 let all = || [file.text(), says(&own), lark.news(0).text];
-                wait("the same everywhere", || all().iter().all(|it| *it == text));
+                let since = Instant::now();
+                while !all().iter().all(|it| *it == text) {
+                    assert!(since.elapsed() < 2 * SOON, "{by} {is_new_file}: {:?} and not {text:?}", all());
+                    std::thread::sleep(Duration::from_millis(2));
+                }
             };
             if by == "ada" {
                 change(&window, "D4\n", "D4\nE4 F4\n");
@@ -232,10 +236,14 @@ fn an_editor_takes_out_nothing_that_it_has_not_seen() {
             save(&faster);
             all_have(with(&faster));
             assert_eq!(window.news(0).text, with(&faster));
-            // Whoever has the file next knows the old text too
-            drop(window);
-            save(&BASS.replace("C4", "A3"));
-            all_have(with(&faster.replace("C4", "A3")));
+            // Whoever has the file next knows the old text too, and that the tempo was changed there:
+            // it's the same one who puts it back, whoever has the file by then
+            if is_new_file == (by == "ada") {
+                drop(window);
+            }
+            let slower = BASS.replace("C4", "A3");
+            save(&slower);
+            all_have(with(&slower));
         }
     }
 }
@@ -875,11 +883,12 @@ fn what_newt_had_not_heard_before_a_kill_stays() {
     }
 }
 
-/// Newt has taken out Ada's line, and Newt's program was killed before anybody heard of it. It's
-/// written down that Ada's line had come to that file, so it goes. If Newt has saved something
-/// else with it, that comes in.
+/// Newt's file says what it did before Ada's line came, and Newt's program was killed before
+/// anybody heard of that. An editor may have saved an old copy, so Ada's line stays, as it does
+/// when nobody is killed. But it had come to that file, so Newt hears of it, and not of what came
+/// later. If Newt has saved something else with it, that comes in.
 #[test]
-fn a_line_that_newt_took_out_before_a_kill_goes() {
+fn a_line_that_newt_took_out_before_a_kill_is_named() {
     for new in ["", "# late\n"] {
         let file = File::new("out", BASS);
         let window = House::open(&file.path(), Some("ada")).unwrap();
@@ -890,11 +899,13 @@ fn a_line_that_newt_took_out_before_a_kill_goes() {
         change(&window, "C4", "E4");
         std::fs::write(&own, BASS.to_string() + new).unwrap();
         let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
-        let all = BASS.replace("C4", "E4") + new;
+        let all = BASS.replace("C4", "E4").replace("120\n", "120\n# ada\n") + new;
         wait("all of it", || window.news(0).text == all && says(&own) == all && file.text() == all);
+        wait("word of it", || !newt.news(0).unheard.is_empty());
         file.has_only(&["x.newt.song", "x.song"]);
         let news = newt.news(0);
-        assert!(news.left.is_none() && news.unheard.is_empty(), "{:?} {:?}", news.left, news.unheard);
+        let said: Vec<_> = news.unheard.iter().map(|(who, line)| (called(who), line.as_str())).collect();
+        assert!(news.left.is_none() && said == [("ada", "# ada")], "{:?} {said:?}", news.left);
     }
 }
 
@@ -957,7 +968,9 @@ fn what_cannot_be_noted_is_not_written_and_that_is_said() {
     let said = window.news(0).trouble.unwrap();
     assert!(said.contains("can't be written down") && said.contains("patina-read"), "{said}");
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!((file.text().as_str(), file.names()), (BASS, vec!["x.song".to_string()]));
+    assert_eq!(file.text(), BASS);
+    // (it's tried again and again, and every time the new text lies there for a moment)
+    wait("nothing beside it", || file.names() == ["x.song"]);
     std::fs::remove_dir(&note).unwrap();
     let now = window.news(0).text;
     wait("both in the file", || file.text() == now && window.news(0).trouble.is_none());

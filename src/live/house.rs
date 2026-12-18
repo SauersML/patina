@@ -611,8 +611,9 @@ struct Host {
     late: Option<(String, u64)>,
     /// An older text that was saved in one's own file last.
     old: Option<String>,
-    /// What one's own file said when we came, until all that was left there is in the song.
-    before: Option<String>,
+    /// What one's own file said when we came, until all that was left there is in the song. And
+    /// what had come there last, if that's written down.
+    before: Option<(String, Option<String>)>,
     /// Since when the file's text can't be read, and when that was last tried.
     doubt: Option<Instant>,
     tried: Instant,
@@ -826,8 +827,11 @@ impl Host {
         let unsaved = room.song.unsaved();
         let unsaved = unsaved.map(|(version, text)| (version, room.song.note(Some((version, &text))), text));
         let before = self.before.take();
-        if let Some(before) = &before {
-            room.unheard = room.song.lacks(before);
+        if let Some((left, had)) = &before {
+            room.unheard = room.song.lacks(left);
+            // (what hadn't come there yet isn't missing)
+            let had_it = |line: &str| had.as_ref().is_none_or(|had| had.lines().any(|it| it.trim_end() == line));
+            room.unheard.retain(|(_, line)| had_it(line));
         }
         drop(room);
         if before.is_some() {
@@ -854,7 +858,7 @@ impl Host {
         match sheet.set_aside() {
             Ok(to) => {
                 // (they can compare it with the song themselves)
-                self.before.take_if(|before| std::fs::read_to_string(&to).is_ok_and(|text| text == *before));
+                self.before.take_if(|(left, _)| std::fs::read_to_string(&to).is_ok_and(|text| text == *left));
                 sheet.answered();
                 self.inner.room.lock().saves += 1;
                 self.say_where(&to);
@@ -996,11 +1000,11 @@ impl Host {
             Paper::Own(path) => {
                 let (noted, mut stood) = (room.song.recall(&noted::find(path)), None);
                 if path.exists() {
-                    // (if it's written down what had come there, what it lacks is no question)
-                    self.before = std::fs::read_to_string(path).ok().filter(|_| noted.is_empty());
-                    let is = patiently(|| std::fs::read(path)).map_err(|e| format!("{}: {e}", path.display()))?;
+                    let left = patiently(|| std::fs::read(path)).map_err(|e| format!("{}: {e}", path.display()))?;
                     let song = &room.song;
-                    stood = Some(had_read(path, hash(&is), |text| song.remembers(text), &noted));
+                    let last = had_read(path, hash(&left), |text| song.remembers(text), &noted);
+                    self.before = String::from_utf8(left).ok().map(|left| (left, song.text_noted(last)));
+                    stood = Some(last);
                 }
                 begins(&mut room.song, path, stood)?
             }

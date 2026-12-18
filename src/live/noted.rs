@@ -8,13 +8,13 @@
 // killed, the next one goes on as that one would have.
 //
 // The note changes in one step, and lies where Patina keeps such things (shelf.rs). If it's
-// gone, or tells only of edits that nobody knows, nobody can tell what had been read.
+// gone, or tells only of what others did and nobody knows, nobody can tell what had been read.
 
 use super::lines::hash;
 use super::page::Page;
 use super::past::{Knew, Past};
 use super::sheet::end_of;
-use super::{Song, LATELY};
+use super::{called, Song, LATELY};
 use crate::shelf::Shelf;
 use std::collections::BTreeMap;
 use std::io;
@@ -37,11 +37,15 @@ pub(super) struct Noted {
     made: Option<usize>,
     /// If it was saved there, or is from a note. Otherwise it's quick to find again.
     text: Option<String>,
+    /// It held these too, whose and which: a program of mine that is gone had them, and nobody has
+    /// heard of them. What they changed is new in the file.
+    lost: Vec<(String, usize)>,
 }
 
 impl Noted {
     pub fn new(knew: Knew, text: &str, made: Option<usize>) -> Self {
-        Self { is: hash(text.as_bytes()), knew, made, text: made.map(|_| text.to_string()) }
+        let text_too = made.map(|_| text.to_string());
+        Self { is: hash(text.as_bytes()), knew, made, text: text_too, lost: Vec::new() }
     }
 
     fn knows(&self, edit: usize) -> bool {
@@ -77,6 +81,7 @@ impl Song {
                 let made = own.iter().position(|i| noted.made == Some(*i));
                 made.into_iter().for_each(|n| out += &format!(" !{who}/{}", n + 1));
             }
+            noted.lost.iter().for_each(|(who, n)| out += &format!(" +{who}/{n}"));
             out.push('\n');
         }
         out
@@ -90,7 +95,7 @@ impl Song {
 
     /// Somebody has left the file, and this note. Gives back the hashes of those texts from
     /// which one can go on, the last one first. (If nobody knows an edit in it, whoever had
-    /// saved that was gone before anybody heard of it.)
+    /// made that was gone before anybody heard of it. Then it's the text without that.)
     pub fn recall(&mut self, note: &str) -> Vec<u64> {
         let (mut had, mut all) = (BTreeMap::new(), Vec::new());
         self.noted = note.lines().filter_map(|line| self.noted_in(line, &mut had, &mut all)).collect();
@@ -98,14 +103,17 @@ impl Song {
         let done = self.order.iter().take_while(|i| self.noted.iter().all(|noted| noted.knows(**i))).count();
         let mut base = (done, Page::default());
         self.order[..done].iter().for_each(|i| base.1.apply(*i, &self.edits));
-        let mut noted = std::mem::take(&mut self.noted);
+        let (mut noted, mut is_ours) = (std::mem::take(&mut self.noted), false);
         noted.retain_mut(|noted| {
             let text = self.page_from(&base, |i| noted.knows(i), |_| true).text(&self.edits);
             // (or it was another song)
             let is_it = hash(text.as_bytes()) == noted.is;
+            is_ours |= is_it;
             noted.text = Some(text);
-            is_it
+            is_it || !noted.lost.is_empty()
         });
+        // (if not one of them is whole, it's the note of another song)
+        noted.retain(|_| is_ours);
         self.noted = noted;
         let known = self.known();
         all.into_iter().rev().filter(|is| known.contains(is)).collect()
@@ -136,18 +144,27 @@ impl Song {
                 }
             }
         }
-        let mut there = vec![false; self.edits.len()];
+        let (mut there, mut lost) = (vec![false; self.edits.len()], Vec::new());
         *there.first_mut()? = true;
-        for (who, n) in had.iter().filter(|(_, n)| **n > 0) {
-            self.makers.get(*who)?.get(..*n)?.iter().for_each(|i| there[*i] = true);
+        for (who, n) in had.iter() {
+            let own = self.makers.get(*who).map_or(&[][..], Vec::as_slice);
+            own.iter().take(*n).for_each(|i| there[*i] = true);
+            lost.extend((own.len()..*n).map(|n| (who.to_string(), n + 1)));
         }
         let find = |(who, n): (&str, usize)| self.makers.get(who)?.get(n.checked_sub(1)?).copied();
-        for one in single {
-            there[find(one)?] = true;
+        for (who, n) in single {
+            match find((who, n)) {
+                Some(i) => there[i] = true,
+                None => lost.push((who.to_string(), n)),
+            }
+        }
+        // (somebody else may still be there, and bring theirs later)
+        if lost.iter().any(|(who, _)| called(who) != called(&self.me)) {
+            return None;
         }
         let version = there.iter().take_while(|is| **is).count();
         let also = (version..there.len()).filter(|i| there[*i]).collect();
-        Some(Noted { is, knew: (version, also), made: saved.and_then(find), text: None })
+        Some(Noted { is, knew: (version, also), made: saved.and_then(find), text: None, lost })
     }
 
     /// What somebody can have read there while the text with this hash was the last one.
@@ -170,6 +187,11 @@ impl Song {
         }
         all.into_iter().rev().for_each(|(knew, text)| past.add(knew, &text));
         past
+    }
+
+    /// The text with this hash, if the note tells of it.
+    pub(super) fn text_noted(&self, stood: u64) -> Option<String> {
+        self.noted.iter().rfind(|noted| noted.is == stood)?.text.clone()
     }
 
     /// Did the song say this when it came there, or was to?
