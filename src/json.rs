@@ -16,6 +16,7 @@ pub fn text(s: &str) -> String {
     out + "\""
 }
 
+#[cfg(any(feature = "app", feature = "au"))]
 pub fn list(items: impl IntoIterator<Item = String>) -> String {
     format!("[{}]", items.into_iter().collect::<Vec<_>>().join(", "))
 }

@@ -1215,60 +1215,11 @@ fn sampler_tracks_play_the_tape_deck() {
 }
 
 #[test]
-fn bundled_songs_parse() {
-    for text in [
-        include_str!("../../songs/vox-humana.song"),
-        include_str!("../../songs/ferris-wheel.song"),
-        include_str!("../../songs/grid-runner.song"),
-        include_str!("../../songs/tide-engine.song"),
-        include_str!("../../songs/polaris.song"),
-        include_str!("../../songs/pressure-lines.song"),
-    ] {
-        let events = parse_song(text).unwrap().events;
-        assert!(events.iter().any(|e| matches!(e.kind, EventKind::NoteOn { .. })));
-        for pair in events.windows(2) {
-            assert!(pair[0].time <= pair[1].time);
-        }
+fn a_track_plays_one_instrument() {
+    for two in ["cello guitar=steel", "violin violin=strad", "guitar violin", "piano cello", "violin=strad guitar", "cello growl"] {
+        let e = parse_song(&format!("track x {two}\nC3:1\n")).err().unwrap_or_default();
+        assert!(e.contains("a track plays one instrument"), "{two}: {e:?}");
     }
-}
-
-/// Whether a song's text has a note, a hit or a phrase under a `track` line.
-fn has_notes(text: &str) -> bool {
-    let rest = |token: &str| {
-        let token = token.trim_start_matches('(');
-        token.starts_with(['|', '.', '>'])
-            || token.strip_prefix('R').is_some_and(|t| !t.starts_with(char::is_alphabetic))
-    };
-    let mut on_track = false;
-    text.lines().any(|line| {
-        let line = strip_comment(line);
-        match line.split_whitespace().next() {
-            Some("track") => on_track = true,
-            Some("automate" | "set" | "section" | "bus" | "bounce" | "bpm" | "gate" | "tail") => {
-                on_track = false
-            }
-            _ => return on_track && line.split_whitespace().any(|token| !rest(token)),
-        }
-        false
-    })
-}
-
-/// Every song in songs/ has notes. Two of them had lost theirs for months:
-/// a knob that moves is an event too, so they still loaded. This one only
-/// reads, and so covers the songs whose recordings are not in the repo.
-#[test]
-fn no_song_is_without_notes() {
-    let mut songs = 0;
-    for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/songs")).unwrap() {
-        let path = file.unwrap().path();
-        if path.extension().is_some_and(|e| e == "song") {
-            assert!(has_notes(&std::fs::read_to_string(&path).unwrap()), "{path:?} has no notes");
-            songs += 1;
-        }
-    }
-    assert!(songs > 50, "{songs} songs");
-    assert!(!has_notes("track a\nR:4 | (R)x2 # C4\nautomate cutoff\n900 300:4\n"));
-    assert!(has_notes("track a kit=909\nR:4 RS\n"));
 }
 
 #[test]

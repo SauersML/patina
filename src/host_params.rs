@@ -1023,6 +1023,8 @@ pub fn title(defs: &[ParamDef], i: usize, wiring: &Wiring) -> String {
 /// keyboard voices lose nothing. With "Keys Play" on Drums every note is the
 /// board's, on every channel (`VoiceManager::note_on`).
 pub fn note_on(vm: &mut VoiceManager, channel: u8, note: u8, velocity: f32) {
+    // (one that is not a number, from a host, is none)
+    let velocity = velocity.max(0.0);
     if channel == 9 || crate::drums::is_low_drum_note(note) {
         vm.note_on_channel(note, velocity, crate::drums::DRUM_CHANNEL);
     } else {
@@ -1106,6 +1108,18 @@ impl Wheels {
 
 #[cfg(test)]
 mod tests {
+
+    /// It would stay in the filters, and nothing could be heard any more.
+    #[test]
+    fn a_strength_that_is_not_a_number_silences_nothing() {
+        for note in [60, 0] {
+            let mut vm = VoiceManager::new(48000.0, 2);
+            note_on(&mut vm, 0, note, f32::NAN);
+            note_on(&mut vm, 0, note, 0.8);
+            let peak = (0..9600).map(|_| vm.render_next().0.abs()).fold(0.0, |a, b| if b >= a { b } else { a + b });
+            assert!(peak > 0.01 && peak.is_finite(), "note {note}: {peak}");
+        }
+    }
 
     /// Logic gives software-instrument tracks no MIDI-channel control, so
     /// the reserved bottom sliver has to reach the 909 on ANY channel or the

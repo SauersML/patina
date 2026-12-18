@@ -264,7 +264,7 @@ pub fn export_events(song: &crate::song::Song, path: &str) -> Result<()> {
     writeln!(w, "  \"tracks\": {{")?;
     for (i, (name, ch)) in song.tracks.iter().enumerate() {
         let comma = if i + 1 < song.tracks.len() { "," } else { "" };
-        writeln!(w, "    \"{}\": {}{}", name, ch, comma)?;
+        writeln!(w, "    {}: {}{}", crate::json::text(name), ch, comma)?;
     }
     writeln!(w, "  }},")?;
     writeln!(w, "  \"events\": [")?;
@@ -765,6 +765,16 @@ mod tests {
             meter.push(frame);
         }
         meter
+    }
+
+    #[test]
+    fn a_track_may_have_any_name_in_the_events() {
+        let song = crate::song::parse_song_text("track a\\b\nC4:1\n").unwrap();
+        let path = std::env::temp_dir().join(format!("patina-events-{}.json", std::process::id()));
+        export_events(&song, path.to_str().unwrap()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(text.contains(r#""a\\b": "#), "{}", &text[..80]);
     }
 
     /// A song that never names the room hears about it; one that does, at
