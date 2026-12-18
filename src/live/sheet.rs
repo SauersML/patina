@@ -549,6 +549,11 @@ impl Sheet {
         self.were.iter().any(|before| before.path == self.told && before.read == before.new)
     }
 
+    /// Nobody knows what whoever saved this had read. So it stays beside the file.
+    pub fn keep(&self, text: &str) -> Result<PathBuf, String> {
+        keep_beside(&self.path, text)
+    }
+
     /// Has whoever had the file before us left what `look` has just found?
     pub fn is_left(&self) -> bool {
         self.were.iter().any(|before| before.path == self.told && before.left)
