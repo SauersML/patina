@@ -202,27 +202,23 @@ impl Page {
 
     /// Who made the word before this run, or in it, letter by letter, if no song can have it.
     fn broken(&self, k: usize, edits: &[Edit]) -> Option<Vec<usize>> {
-        // The word, up to the first characters that aren't in it. In a chord it depends on the
-        // others in the line too
-        let (mut near, mut at) = self.near(k, |c| !words::in_word(c), edits);
-        if near.iter().any(|(c, _)| "[]>".contains(*c)) {
-            (near, at) = self.near(k, |c| c == '\n', edits);
-        }
+        // (in a chord it depends on the others in the line)
+        let (near, at) = self.line(k, edits);
         let text: String = near.iter().map(|(c, _)| *c).collect();
         let word = words::broken(&text, at)?;
         let of_word = text.char_indices().zip(&near).filter(|((at, _), _)| word.contains(at));
         Some(of_word.map(|(_, (_, by))| *by).collect())
     }
 
-    /// What stands before this run and from it on, each up to where it `stops`, with who made
-    /// it, and how many bytes of that are before it.
-    fn near(&self, k: usize, stops: impl Fn(char) -> bool, edits: &[Edit]) -> (Vec<(char, usize)>, usize) {
+    /// The line around this run, with who made each letter, and how many bytes of it are before
+    /// the run.
+    fn line(&self, k: usize, edits: &[Edit]) -> (Vec<(char, usize)>, usize) {
         let part = |run: &Run| &edits[run.by].brings[run.from..run.to];
         let mut near: Vec<(char, usize)> = Vec::new();
         let left = self.runs[..k].iter().rev().filter(|r| r.stands());
         for (c, by) in left.flat_map(|r| part(r).chars().rev().map(move |c| (c, r.by))) {
             near.push((c, by));
-            if stops(c) {
+            if c == '\n' {
                 break;
             }
         }
@@ -231,7 +227,7 @@ impl Page {
         let right = self.runs[k..].iter().filter(|r| r.stands());
         for (c, by) in right.flat_map(|r| part(r).chars().map(move |c| (c, r.by))) {
             near.push((c, by));
-            if stops(c) {
+            if c == '\n' {
                 break;
             }
         }
@@ -296,6 +292,11 @@ impl Page {
                 runs.push(Run { from: c.from, to, ..run });
                 run.from = to;
                 next = if to < c.to { Some((g, Chars { from: to, ..c })) } else { wanted.next() };
+                // (one character may be the neighbour of something new on either side)
+                while let Some((g, _)) = next.filter(|(_, same)| *same == c) {
+                    found[g].push(runs.len() - 1);
+                    next = wanted.next();
+                }
             }
             if run.from < run.to {
                 runs.push(run);
@@ -498,7 +499,7 @@ pub(super) fn is_behind(piece: &Piece, new: &str, edits: &[Edit]) -> Option<Char
 }
 
 /// The last character of the note that this mark came behind. (A jump came behind none.)
-fn note_of(by: usize, at: usize, edits: &[Edit]) -> Option<(usize, usize)> {
+pub(super) fn note_of(by: usize, at: usize, edits: &[Edit]) -> Option<(usize, usize)> {
     let What::Pieces(pieces) = &edits[by].what else { return None };
     let piece = pieces.iter().find(|piece| piece.new.contains(&at))?;
     let brings = &edits[by].brings;

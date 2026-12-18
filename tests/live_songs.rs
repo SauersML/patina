@@ -213,6 +213,10 @@ fn what_fits_and_what_does_not() {
     // Each takes a note out of a chord: nothing would be left in it that could be one beat long
     let chord = "[C4    G2]:1\n";
     first(chord, swap(chord, "C4", ""), swap(chord, "G2", ""));
+    // A glide for the last note in a chord and a length for all of it, and that note is another
+    // one meanwhile: the bracket is all that is left beside either
+    let chord = "[F3 C4] E4\n";
+    both(chord, splice(4, "C4", "G2"), splice(4, "C4]", "C4>E2]:0.5"), "[F3 G2>E2]:0.5 E4\n");
     // A shorter note, its rest, and what is behind it
     both(two, splice(3, "1", "0.75 R:0.25"), swap(two, "D4", "A4"), "C4:0.75 R:0.25 A4:1\nE4 F4\n");
     // A line goes, and a note in it changes; the other way round as well
@@ -255,6 +259,9 @@ fn two_changes_never_make_one_word() {
         ("C4:2  R:1", "C4:2 >4  R:1", "C4:2 E2 R:1", "C4:2 >4 E2 R:1"),
         ("R R:1  F3", "R R:1 >4  F3", "R E2 F3", "R E2 >4  F3"),
         ("R R:1  F3", "R E2 F3", "R R:1 >4  F3", "R E2 >4  F3"),
+        ("G2  C4", "[ G2 >4] C4", "G2 >8  C4", "[ G2 >4] >8  C4"),
+        // The glide of a chord is not the one of the last note in it
+        ("R:0.5 [C4 E2>7]:1 A2", "G2 [C4 E2>7]:1 A2", "R [F#3]>G2 A2", "G2 [F#3]>G2 A2"),
         // A chord glides as a whole or note by note, and where one glided to is no note
         ("G2 C4>-12 C4", "G2 C4>-12 C4>7", "G2 [C4>-12 C4]", "G2 [C4>-12 C4]"),
         ("C4>E2@0.6 A2", "C4>-12@0.6 A2", "E2 A2", "E2 A2"),
@@ -286,6 +293,11 @@ fn two_changes_never_make_one_word() {
         ("C4:2 G2", "[] G2", "C4>E2 G2", "C4>E2"),
         // (a jump in a chord says nothing, but a song may have one)
         ("C4 A2 >8 G2 F3", "[C4 A2 >8 G2] F3", "C4  [A2 >8 G2] F3", "[A2 >8 G2]"),
+        // (and it is looked after like any other: only jumps are no chord, and it glides once)
+        ("F#3>-12 >8", "[F#3>-12 >8]", ">8", ">8"),
+        ("R >8 G2>-12  >8", "R [>8 G2>-12  >8]", "R >8   >8", ""),
+        ("E2>-12  >8", "[E2>-12  >8]", "( >8)x2", "( >8)x2"),
+        ("C4", "[C4 >4]", "C4>G2", "C4>G2"),
     ] {
         let [text, a, b] = [text, a, b].map(|line| format!("bpm 120\ntrack bass\n{line}\n"));
         let mut room = meet(&text, &[splice(0, &text, &a)], &[splice(0, &text, &b)]);
@@ -293,6 +305,12 @@ fn two_changes_never_make_one_word() {
         let aside = room.songs[1].aside().remove(0);
         assert_eq!((room.songs[1].again(aside.edit), aside.lost.concat().trim()), (Err(Refused::NotThere), lost));
     }
+    // A glide whose chord is gone doesn't come back as a jump
+    let line = |notes: &str| format!("bpm 120\ntrack bass\n{notes}\n");
+    let [text, a, b] = ["[G2] C4>-12@0.6 A2:2", "E2 C4>-12@0.6", "[ E2 ]>G2 C4>-12 A2:2"].map(line);
+    let mut room = meet(&text, &[splice(0, &text, &a)], &[splice(0, &text, &b)]);
+    let aside = room.songs[1].aside().remove(0);
+    assert_eq!((room.songs[1].again(aside.edit), room.text()), (Err(Refused::NotThere), a.as_str()));
 }
 
 /// Every two changes to one note, in both orders: whoever was second is in too, or is set

@@ -9,7 +9,7 @@
 
 use super::page::{said, Chars, Edit, Page, What};
 use super::words::{
-    self, around, broken, ends, in_word, is_note, is_rest, letter, put, turns, whole_lines, Change, MARKS,
+    self, around, broken, ends_behind, in_word, is_note, is_rest, letter, put, turns, whole_lines, Change, MARKS,
 };
 use std::ops::Range;
 
@@ -178,8 +178,8 @@ fn note(old: &[Byte], at: Range<usize>, new: &str, edits: &[Edit]) -> Option<Not
     if !is_note(old_note) || !is_note(new_note) {
         return None;
     }
-    let head = ends(old_note).0;
-    if head > start - word.start || old_note[..head] != new_note[..ends(new_note).0] {
+    let head = ends_behind(old_note).0;
+    if head > start - word.start || old_note[..head] != new_note[..ends_behind(new_note).0] {
         return None;
     }
     let rest = (all[word.end..end.max(word.end)].to_vec(), now[to..to.max(mine)].to_string());
@@ -194,8 +194,8 @@ fn new_ends(text: &str, end: usize, was: &str, now: &str) -> Option<(Vec<Change>
     if !is_note(note) {
         return None;
     }
-    let (head, have) = ends(note);
-    let (old, new) = (ends(was).1, ends(now).1);
+    let (head, have) = ends_behind(note);
+    let (old, new) = (ends_behind(was).1, ends_behind(now).1);
     let velocity = have[2].clone().map_or(note.len(), |r| r.start);
     let mut changes: Vec<Change> = Vec::new();
     for (k, place) in [head, velocity, note.len()].into_iter().enumerate() {
@@ -340,6 +340,28 @@ pub(super) fn fits(text: &str, changes: &[Change], closed: bool) -> bool {
         let worse = was.iter().zip(is).any(|(was, is)| *was && !is);
         !(was_whole && (torn(own.start) || torn(own.end)) || closed && worse)
     })
+}
+
+/// Whether these changes leave every glide of the text a glide and every jump a jump, and bring no
+/// other jumps than `jumps`: a glide whose note went elsewhere would be one.
+pub(super) fn keeps_arrows(text: &str, changes: &[Change], jumps: &[&str]) -> bool {
+    let now = put(text, changes);
+    let is_jump = |s: &str, at: usize| !s[..at].ends_with(in_word);
+    let (mut done, mut at) = (0, 0);
+    let end = (text.len()..text.len(), String::new());
+    changes.iter().chain([&end]).all(|(range, new)| {
+        let (from, start) = (done, at);
+        let own = start + range.start - from;
+        (done, at) = (range.end, own + new.len());
+        let same = |(i, _): (usize, &str)| is_jump(text, from + i) == is_jump(&now, start + i);
+        let known = |(i, _): (usize, &str)| !is_jump(&now, own + i) || jumps.contains(&jump(&now[own + i..]));
+        text[from..range.start].match_indices('>').all(same) && new.match_indices('>').all(known)
+    })
+}
+
+/// The jump that this begins with.
+pub(super) fn jump(s: &str) -> &str {
+    &s[..s[1..].find(|c: char| !letter(c)).map_or(s.len(), |i| i + 1)]
 }
 
 fn lines_with<'a>(text: &'a str, at: &Range<usize>) -> &'a str {
