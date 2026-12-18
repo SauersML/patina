@@ -761,10 +761,12 @@ impl Host {
             if text.is_err() && stood.is_some() {
                 return self.set_aside();
             }
-            // (an editor may still have the file open that nobody could place)
-            let is_unclear = |text: &&String| stood.is_none() && self.inner.room.lock().song.is_from_unclear(text);
+            // (an editor may still have the file open that nobody could place, or one from before
+            // all that is known)
+            let from_there = |song: &Song, text: &str| song.is_from_unclear(text) || song.is_from_before(text);
+            let is_unclear = |text: &&String| stood.is_none() && from_there(&self.inner.room.lock().song, text);
             if let Some(text) = text.as_ref().ok().filter(is_unclear) {
-                match keep_beside(&self.song, text) {
+                match sheet.keep(text) {
                     Ok(there) => {
                         self.inner.room.lock().song.is_unclear(text);
                         self.say_where(&there);

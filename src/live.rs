@@ -231,6 +231,8 @@ pub struct Song {
     unclear: Option<String>,
     /// The last texts that stood in the file, for whoever comes after us (live/noted.rs).
     noted: Vec<Noted>,
+    /// There were more of them, and those are gone.
+    noted_cut: bool,
     /// And the note that lay there when the song began with that file.
     began_with: String,
     links: BTreeMap<usize, Link>,
@@ -313,6 +315,7 @@ impl Song {
             late: None,
             unclear: None,
             noted: Vec::new(),
+            noted_cut: false,
             began_with: String::new(),
             links: BTreeMap::new(),
             linked: 0,
@@ -754,6 +757,7 @@ impl Song {
             self.past = Past::default();
             if !is_known {
                 self.noted.clear();
+                self.noted_cut = false;
             }
             self.notes(Noted::new(knew.clone(), file, Some(made)), false);
             self.past.add(knew, file);
@@ -916,9 +920,9 @@ impl Song {
     /// lately. It may be from last week. The text with the hash `stood` was the last that is
     /// known to have stood there (0: there is none). Take over that file. Unless something new
     /// is in it, `unsaved` has the song to write there. If nobody knows what had been read there,
-    /// or it was something later, but it has all that others have written, it's the song from here on.
+    /// or it was something earlier or later, but it has all that others have written, it's the song from here on.
     pub fn adopt(&mut self, file: &str, stood: u64) -> Adopted {
-        let read = self.had_read(stood).filter(|past| !self.has_later(file, past));
+        let read = self.had_read(stood).filter(|past| !past.may_be_older(file, true) && !self.has_later(file, past));
         let is_known = read.is_some();
         self.past = read.unwrap_or_else(|| self.can_be_read());
         self.file = String::new();
@@ -943,6 +947,12 @@ impl Song {
                 Adopted::Unclear
             }
         }
+    }
+
+    /// Did whoever saves this read the file before all that is known to have stood there? (Somebody
+    /// had it before us, and an editor may still have it open since then.)
+    pub fn is_from_before(&self, file: &str) -> bool {
+        self.older.and(&self.past).may_be_older(file, false)
     }
 
     /// Is this made of a file that nobody could place? Somebody may still have that open, and
