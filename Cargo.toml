@@ -1,0 +1,138 @@
+[package]
+name = "patina"
+version = "0.1.1"
+edition = "2021"
+
+[workspace]
+members = ["xtask"]
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "patina"
+path = "src/main.rs"
+required-features = ["app"]
+
+[build-dependencies]
+# Compiles src/au/factory.m (the AU view factory must be a real
+# compiled ObjC class so the host can resolve it through the bundle).
+cc = "1"
+
+[features]
+default = ["app"]
+# The standalone desktop app (window, audio device, hardware MIDI in)
+app = [
+    "dep:cpal",
+    "dep:eframe",
+    "dep:egui",
+    "dep:bytemuck",
+    "dep:dasp_sample",
+    "dep:midir",
+    "dep:midly",
+    "dep:objc2",
+    "dep:objc2-app-kit",
+    "dep:objc2-foundation",
+    "dep:wgpu",
+]
+# The CLAP/VST3 plugin (the host provides audio and MIDI). It has a window on
+# macOS, with "editor"; elsewhere the host shows its own list of knobs:
+#   cargo xtask bundle patina --release --no-default-features --features plugin,editor
+plugin = ["dep:nice-plug"]
+# The native AUv2 Audio Unit for Logic Pro / GarageBand (macOS only —
+# talks straight to the AudioComponent ABI):
+#   scripts/bundle-au.sh
+# Ships the custom egui panel (src/mac_view.rs), which renders through
+# AppKit's drawRect: cycle so it survives Logic's out-of-process view host.
+au = ["editor"]
+# The shared egui plugin editor (crate::panel widgets, software-rendered —
+# src/editor.rs, src/raster.rs, src/mac_view.rs)
+editor = ["dep:egui", "nice-plug?/editor"]
+
+[dependencies]
+parking_lot = "0.12.1"
+# No `rand`. Every random draw in this instrument happens on the audio
+# thread, and `rand::thread_rng()` costs a thread-local lookup plus a
+# ChaCha block state per call — the kind of per-sample overhead that gets a
+# plugin killed by its host. src/rng.rs is the one generator; not depending
+# on `rand` at all is what stops the habit coming back.
+
+cpal = { version = "0.15.2", optional = true }
+# wgpu renderer: a custom WGSL paint callback drives the animated sky
+eframe = { version = "0.31", optional = true, features = ["wgpu"] }
+bytemuck = { version = "1.16", features = ["derive"], optional = true }
+dasp_sample = { version = "0.11", optional = true }
+midir = { version = "0.10.1", optional = true }
+midly = { version = "0.5.3", optional = true }
+
+# (the log is where a panic in a host can be read)
+nice-plug = { version = "0.4.2", optional = true, default-features = false, features = ["vst3", "tracing-subscriber"] }
+
+# Shared plugin editor: the same egui version eframe re-exports (they must
+# stay in lockstep). The AU front end software-renders egui's tessellated
+# output (src/raster.rs) into a layer-backed NSView — no windowing or
+# GPU crate, because a GPU context can't remote out of Logic's hosting
+# service (see src/mac_view.rs).
+egui = { version = "0.31", optional = true }
+
+# On Windows eframe's renderer comes with Vulkan and OpenGL, and without a driver
+# for one of them no window opened (a virtual machine). Every Windows has
+# Direct3D 12, and draws it by itself when there is no graphics card at all.
+# It's asked last, see `pick_who_draws` in src/main.rs
+# (In Cargo.lock gpu-allocator must have the `windows` package that wgpu-hal
+# has. Cargo gave it cpal's older one, and wgpu-hal did not compile.)
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "24", optional = true, default-features = false, features = ["dx12"] }
+# The sockets of src/live/door.rs, which Rust offers everywhere else
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+
+# The menu that winit puts up, see `without_services` in src/main.rs, and a song that
+# is opened in the Finder, see src/finder.rs: the versions winit has
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.5.2", optional = true }
+objc2-app-kit = { version = "0.2.2", optional = true, features = ["NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
+objc2-foundation = { version = "0.2.2", optional = true, features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSString", "NSThread", "NSURL"] }
+
+# examples/looking_glass.rs, which photographs the panels headlessly; eframe
+# already builds both
+[dev-dependencies]
+png = "0.18"
+pollster = "0.4"
+
+# Opens the CLAP's window the way a host does: AppKit wants the main thread
+[[test]]
+name = "window"
+harness = false
+required-features = ["plugin", "editor"]
+
+[[test]]
+name = "au_window"
+harness = false
+required-features = ["au"]
+
+# Starts the app itself
+[[test]]
+name = "live_processes"
+required-features = ["app"]
+
+[[example]]
+name = "looking_glass"
+required-features = ["app", "editor"]
+
+# The tape engine runs 8x-oversampled hysteresis; keep debug builds realtime
+[profile.dev]
+opt-level = 2
+
+# Offline renders are long single-threaded loops: one codegen unit and
+# whole-program LTO let the guitar's and the voices' per-sample code inline
+# across modules (no fast-math: the samples are the same bits).
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[profile.fast]
+inherits = "release"
+incremental = true
+codegen-units = 256
+lto = false
+debug = false

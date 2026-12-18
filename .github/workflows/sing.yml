@@ -1,0 +1,41 @@
+name: sing
+
+# How well a song understands what is sung into it (examples/singing.rs): made-up
+# singers with known lines, and real mouths doing drums, downloaded here and never
+# committed: the Amateur Vocal Percussion Dataset, 28 people who can't beatbox and a
+# laptop's microphone (Delgado et al., CC BY 4.0, https://zenodo.org/records/5036529).
+
+on:
+  push:
+    branches: ["sing/**"]
+    paths: ["src/sing.rs", "src/sing/**", "src/hand/line.rs", "src/surface/sing.rs", "examples/singing.*", ".github/workflows/sing.yml"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: sing-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  singing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Singers and mouths
+        run: |
+          pip install -q numpy
+          bash examples/singing.sh "$RUNNER_TEMP/voices"
+      - name: Tests
+        if: always()
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+          cargo test --release --lib --bin patina -- sing:: hand:: surface:: booth::
