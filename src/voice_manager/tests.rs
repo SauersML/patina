@@ -1,3 +1,4 @@
+use super::strip::{duck_decay_for, DuckEnv, DuckTimes};
 use super::*;
 
 /// What the panel shows before anybody turns a knob is the room that plays.
