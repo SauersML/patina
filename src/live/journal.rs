@@ -377,6 +377,11 @@ impl Book {
         self.add(&[Line::Came { version, number: song.put & u64::from(u32::MAX), stood, seen }]);
     }
 
+    /// Has the song's file had fewer changes than this, as far as is written here?
+    pub fn is_behind(&self, version: usize) -> bool {
+        self.known.last.as_ref().map_or(0, |(last, ..)| *last) < version
+    }
+
     /// Everybody has left.
     pub fn end(&mut self) {
         self.known.is_over = true;

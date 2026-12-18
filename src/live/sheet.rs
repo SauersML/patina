@@ -412,6 +412,12 @@ impl Sheet {
         }
     }
 
+    /// The song's file as it was read last, and the moment now, if it says just this.
+    pub fn stands(&mut self, text: &str) -> Option<(Stood, u64)> {
+        let (when, _) = self.seen.filter(|_| self.says.as_deref() == Some(text))?;
+        Some((Stood { is: hash(text.as_bytes()), when: nanos(when) }, self.now()))
+    }
+
     /// This lies aside from now on, and may say something that nobody has read.
     fn lies(&mut self, path: PathBuf) {
         let (mark, number) = (self.places.mark().to_string(), self.places.number());

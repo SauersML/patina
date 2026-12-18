@@ -119,7 +119,7 @@ fn who_had_the_old_file_open_takes_nothing_out_of_the_new_one() {
     says(&mut song, "# one\n", "# crow\n");
     let mut own = Song::join("lark.bbbbb");
     Way::between(&mut song, &mut own).arrive(&mut song, &mut own);
-    own.may_have_come();
+    own.may_have_come(..);
     own.save().unwrap();
     own.outside(&with(SONG, "# three\n", "# editor\n")).unwrap();
     all_there(&own, &["# crow\n", "# editor\n"]);

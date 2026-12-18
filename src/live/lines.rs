@@ -119,9 +119,7 @@ impl Song {
         while self.edits.get(all).is_some_and(|edit| link.seen.get(&edit.who).is_some_and(|n| *n >= edit.n)) {
             all += 1;
         }
-        if all > 1 {
-            self.told.insert(name.to_string(), all);
-        }
+        self.told.insert(name.to_string(), all);
     }
 
     /// An edit, as somebody said it on this link.

@@ -848,6 +848,16 @@ impl Host {
         }
         let may = self.book.is_whole() || !room.own && !room.others(1);
         let unsaved = room.song.unsaved();
+        // (somebody has saved just what the song says: so it has come there without us)
+        let version = room.song.version();
+        if unsaved.is_none() && self.book.is_behind(version) {
+            let text = room.song.text.clone();
+            if let Some((stood, seen)) = sheet.stands(&text) {
+                room.song.has_come(version, Some(text), seen);
+                self.book.came(&room.song, version, stood, seen);
+                passes_on(&self.inner, &mut self.book, &mut room);
+            }
+        }
         drop(room);
         let Some((version, text)) = unsaved.filter(|_| may) else {
             return self.trouble(None);
@@ -1159,7 +1169,7 @@ impl Host {
                 return Err(format!("{} {why}", path.display()));
             }
             self.book.begin(&mut room.song, sheet.mark());
-            room.song.may_have_come();
+            room.song.may_have_come(..);
             self.paper = Paper::Open(sheet);
             drop(room);
             let is_said = |text: &String| self.inner.room.lock().song.has_said(text);
@@ -1190,6 +1200,9 @@ impl Host {
         let version = self.book.known.version;
         let ours = hash(room.song.text_in(version).as_bytes());
         self.first = Some(First { ours, version, over });
+        // (stopped between the file and its line here, and somebody has saved on top of that since)
+        let came = self.book.known.last.as_ref().map_or(0, |(version, ..)| *version);
+        room.song.may_have_come(came + 1..=version);
         self.book.begin(&mut room.song, sheet.mark());
         drop(room);
         let mut all: Vec<Found> = sheet.first().into_iter().chain(sheet.all_old()).collect();

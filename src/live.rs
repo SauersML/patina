@@ -879,8 +879,8 @@ impl Song {
     }
 
     /// Whoever has the file may have read any of these there, and nobody knows when.
-    fn may_have_come(&mut self) {
-        for version in self.lately() {
+    fn may_have_come(&mut self, which: impl std::ops::RangeBounds<usize>) {
+        for version in self.lately().filter(|version| which.contains(version)) {
             let text = self.page_in(version, &[]).text(&self.edits);
             self.past.add(Text::new((version, Vec::new()), u64::MAX, self.put), Some(&text));
         }
@@ -969,7 +969,9 @@ impl Song {
             *n = edit.n.max(*n);
         }
         let says: String = new.iter().map(|(who, n)| format!(" {who}/{n}")).collect();
-        if let Some(link) = link.and_then(|link| self.links.get_mut(&link)).filter(|_| !says.is_empty()) {
+        // (whoever has only seen the beginning says so too: what comes after it is new to them)
+        let is_new = before == 0 || !says.is_empty();
+        if let Some(link) = link.and_then(|link| self.links.get_mut(&link)).filter(|_| is_new) {
             link.lines.push(format!("shown{says}"));
         }
     }
