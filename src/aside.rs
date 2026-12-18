@@ -314,6 +314,17 @@ pub(crate) fn back(path: &Path, last: impl Fn(&[Aside]) -> Option<usize>) -> Opt
     Some(says)
 }
 
+/// What this file says. If it has only given its place it gets its name back first, and that is said.
+pub(crate) fn read(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            back(path, |_| None).iter().for_each(|says| eprintln!("{says}"));
+            fs::read_to_string(path)
+        }
+        done => done,
+    }
+}
+
 /// Those go of which this says that they may. Gives back what stays.
 pub(crate) fn clear(path: &Path, may_go: impl Fn(&Aside) -> bool) -> Vec<Aside> {
     let mut all = beside(path);
@@ -620,6 +631,18 @@ mod tests {
             // (in one step nobody ever finds it missing)
             assert_eq!(missing > 0, cannot.contains(&SWAP) || cfg!(windows), "way {way}: {missing}");
         }
+    }
+
+    /// Whoever only wants to play the song finds it too.
+    #[test]
+    fn who_reads_a_song_that_has_only_given_its_place_finds_it() {
+        let folder = empty("reads");
+        let song = folder.join("x.song");
+        assert_eq!(read(&song).unwrap_err().kind(), ErrorKind::NotFound);
+        fs::write(folder.join("x.was-k3f9a7-2.song"), "old\n").unwrap();
+        assert_eq!(read(&song).unwrap(), "old\n");
+        assert_eq!(names(&folder), ["x.song"]);
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     /// The old one that comes back is the one that was last there, or the newest, and the others

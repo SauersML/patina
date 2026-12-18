@@ -233,7 +233,7 @@ impl Order {
         };
         let seen = self.watch.then(|| patina::watch::look(path));
         // (the surface says this text when Space is pressed, and it need not be read again)
-        let text = self.surface.then(|| std::fs::read_to_string(path).ok()).flatten();
+        let text = self.surface.then(|| song::text_of(path).ok()).flatten();
         let mut read = match &text {
             Some(text) => song::read_song(path, text)?,
             None => song::load_song_with_patch(path, self.patch.as_deref())?,

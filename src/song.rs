@@ -1324,9 +1324,14 @@ pub fn load_song_with_patch(path: &str, patch: Option<&str>) -> Result<Song, Str
             name, path
         ));
     }
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("could not read song file '{}': {}", path, e))?;
+    let text = text_of(path).map_err(|e| format!("could not read song file '{}': {}", path, e))?;
     read_song(path, &text)
+}
+
+/// What a song's file says. If Patina was stopped just when it gave its place to a new text, it gets
+/// its name back first (src/aside.rs), and that is said.
+pub fn text_of(path: &str) -> std::io::Result<String> {
+    crate::aside::read(std::path::Path::new(path))
 }
 
 /// The song this text says, if it stands in the file at `path`: it finds what
