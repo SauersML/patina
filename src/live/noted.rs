@@ -114,11 +114,21 @@ impl Song {
     }
 
     /// The song began with a file that has this note. It stays, for others may still have the
-    /// song that the file was before.
+    /// song that the file was before. If it gets too long only the oldest of those songs stays as
+    /// it is, for whoever was away has that one. Of the later ones the end stays, and then not even
+    /// that.
     pub fn began_with(&mut self, note: String) {
         // (what was said in that song is in this one's beginning)
         let texts: String = note.split_inclusive('\n').filter(|line| !is_edit(line)).collect();
-        self.began_with = if texts.is_empty() || texts.len() > MOST { String::new() } else { texts + "\n" };
+        let mut songs: Vec<String> = texts.split("\n\n").map(|song| song.trim_end().to_string() + "\n\n").collect();
+        let is_long = |songs: &[String]| songs.iter().map(String::len).sum::<usize>() > MOST;
+        if is_long(&songs) {
+            songs[1..].iter_mut().for_each(|song| *song = end_of_song(song));
+        }
+        while is_long(&songs) {
+            songs.remove(usize::from(songs.len() > 1));
+        }
+        self.began_with = if texts.is_empty() { String::new() } else { songs.concat() };
     }
 
     /// Can somebody have made this file from the text with the hash `stood`? Not if nobody
@@ -309,6 +319,26 @@ impl Song {
     pub(super) fn all_noted(&self) -> impl Iterator<Item = u64> + '_ {
         self.noted.iter().map(|noted| noted.is)
     }
+}
+
+/// The last two texts of a song that is over: whoever goes on from there has read the last one, or
+/// that never came. The first of the two tells of all it held.
+fn end_of_song(song: &str) -> String {
+    let all: Vec<&str> = song.lines().filter(|line| !line.is_empty()).collect();
+    let (old, last) = all.split_at(all.len().saturating_sub(1));
+    let is_single = |word: &&str| word.starts_with(['+', '!']);
+    let words = old.iter().flat_map(|line| line.split(' ').skip(1)).filter(|word| !is_single(word));
+    let had: BTreeMap<&str, &str> = words.filter_map(|word| word.rsplit_once('/')).collect();
+    let mut out = String::new();
+    if let Some(line) = old.last() {
+        let mut words = line.split(' ');
+        out += words.next().unwrap_or_default();
+        had.iter().for_each(|(who, n)| out += &format!(" {who}/{n}"));
+        words.filter(is_single).for_each(|word| out += &format!(" {word}"));
+        out.push('\n');
+    }
+    last.iter().for_each(|line| out += &format!("{line}\n"));
+    out + "\n"
 }
 
 /// Where it's written down what this file held. (None: Patina is to keep nothing.)
