@@ -1,0 +1,60 @@
+# Lab only, not for main: the film's course under a virtual screen, with the two real players. It isn't the film.
+name: lab rehearsal
+on:
+  push:
+    branches: ["lab/rack-ranger-rehearsal"]
+permissions:
+  contents: write
+concurrency:
+  group: lab-rehearsal
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  # (named like main's job, so that it finds main's cache)
+  test-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      # (the script as it is when a machine is there, not when this was pushed)
+      - run: git fetch -q origin lab/rack-ranger-script && git checkout -q FETCH_HEAD -- lab && git log -1 --format=%h FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@stable
+      - name: A screen, a sound output, a hand
+        run: bash lab/linux.sh setup
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: "false"
+      - name: Patina, with eyes for the hand
+        run: |
+          python3 -I lab/eyes.py
+          cargo build --release --bin patina
+      - name: The players read their page
+        # (the sign that they have begun is this run's number on a branch; without it nothing is filmed)
+        run: |
+          for i in $(seq 1 240); do
+            if git fetch -q origin lab/rack-ranger-go && [ "$(git show FETCH_HEAD:go)" = "$GITHUB_RUN_ID" ]; then sleep 5; exit 0; fi
+            sleep 5
+          done
+          exit 1
+      - name: The minute
+        shell: bash
+        env:
+          PLAYERS: real
+          NEAR: "1"
+          LINE: "A rehearsal. Two AI agents play Lark and Wren.|A script moves the hand."
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          bash lab/linux.sh "$RUNNER_TEMP/out" 2>&1 | tee "$RUNNER_TEMP/out/log.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rehearsal
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/out/patina-film.mp4
+            ${{ runner.temp }}/out/stills
+            ${{ runner.temp }}/out/*.txt
+            ${{ runner.temp }}/out/*.json
+            ${{ runner.temp }}/out/*.song
