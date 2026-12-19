@@ -1,0 +1,49 @@
+# High Jump: open, bright, polished saw brass. Best with both arms in the air.
+#
+# for: stadium intros: big chords, few of them
+# tags: brass poly bright wide
+# keys: C3..C6
+# wheel: vibrato
+# play: 130 | [G3 C4 E4 G4]:1.5 [G3 D4 F4 B4]:0.5 R:0.5 [G3 C4 E4 C5]:1.5 | [F3 C4 F4 A4]:1.5 [G3 B3 D4 G4]:0.5 R:0.5 [C4 E4 G4 C5]:3
+
+# Oscillators
+circuit 1
+waveform 2
+osc2_wave 2
+osc2_level 1
+osc3_wave 2
+osc3_pitch 12
+osc3_level 0.18
+detune 7
+spread 0.6
+
+# LFO (the wheel uses its rate)
+lfo_rate 5.2
+
+# Filter
+cutoff 2300
+resonance 0.1
+key_track 0.45
+hpf 110
+filter_env 0.9
+filter_attack 0.015
+filter_decay 0.5
+filter_sustain 0.5
+filter_release 0.3
+vel_filter 1.6
+
+# Amplifier
+attack 0.01
+decay 0.4
+sustain 0.95
+release 0.24
+vel_amp 0.5
+volume 0.214
+octave 4
+
+# Effects
+chorus_mode 1
+chorus_depth 0.35
+reverb_wet 0.26
+reverb_decay 0.6
+reverb_tone 6000

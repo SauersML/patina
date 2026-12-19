@@ -1,0 +1,55 @@
+# Night Shift: a low bed in fifths for a city seen from above.
+#
+# for: film cues; one or two notes, very long
+# tags: pad low dark fifth cinematic
+# keys: C1..C4
+# wheel: vibrato
+# play: 60 | [D2 A2]:7 | [Bb1 F2]:5 | [C2 G2]:5
+
+# Oscillators
+circuit 0
+waveform 2
+osc2_wave 2
+osc2_pitch 0
+osc2_level 0.9
+osc3_wave 2
+osc3_pitch 7
+osc3_level 0.3
+detune 8
+sub 0.25
+spread 0.9
+spread_mode 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 4.5
+
+# Filter
+cutoff 480
+resonance 0.35
+key_track 0.4
+drive 1.6
+saturation 0.6
+hpf 28
+filter_env 1.4
+filter_attack 2.5
+filter_decay 4
+filter_sustain 0.45
+filter_release 2
+vel_filter 1.6
+
+# Amplifier
+attack 0.7
+decay 2
+sustain 1
+release 2.4
+vel_amp 0.5
+volume 0.347
+octave 2
+
+# Effects
+chorus_mode 1
+chorus_depth 0.3
+reverb_wet 0.36
+reverb_decay 0.8
+reverb_tone 3500
+reverb_lowcut 90

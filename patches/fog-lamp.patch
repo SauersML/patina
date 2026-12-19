@@ -1,0 +1,46 @@
+# Fog Lamp: a dub bass with the treble left at home. Big, slow, and it smiles.
+#
+# for: dub and reggae; long tones with silence between them
+# tags: bass sub dark dub mono
+# keys: C1..C3
+# wheel: vibrato
+# play: 72 | A1:1 R:0.5 A1:0.5 C2:0.5 D2:0.5 R:1 | E1:1 R:0.5 E1:0.5 G1:1 R:1 | A1:1 R:0.5 A1:0.5 C2:0.5 A1:0.5 R:1 | D1:1.5 E1:0.5 A1:2
+
+# Oscillators
+circuit 0
+waveform 3
+osc2_wave 0
+osc2_pitch 0
+osc2_level 0.5
+sub 0.4
+mono 1
+glide 0.03
+
+# LFO (the wheel uses its rate)
+lfo_rate 4.5
+
+# Filter
+cutoff 320
+resonance 0.15
+key_track 0.4
+drive 2.4
+saturation 0.6
+filter_env 0.8
+filter_attack 0.002
+filter_decay 0.3
+filter_sustain 0
+filter_release 0.1
+vel_filter 1.2
+
+# Amplifier
+attack 0.012
+decay 0.6
+sustain 0.95
+release 0.14
+vel_amp 0.4
+volume 0.724
+octave 2
+
+# Effects
+reverb_wet 0
+tape_drive 0.25

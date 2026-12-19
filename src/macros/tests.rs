@@ -610,7 +610,7 @@ fn every_knob_has_its_place() {
         let (card, off) = (on_card(def.param), fixed(def.param).is_some());
         assert!(!(card && off), "{}", def.name);
         assert!(card || off || !kept_by_a_track, "{}: a macro would turn it on the desk", def.name);
-        assert!(!card || (kept_by_a_track && stands(def.param, &p).is_some()), "{}: where does it stand?", def.name);
+        assert!(!card || (kept_by_a_track && def.param.kept(&p).is_some()), "{}: where does it stand?", def.name);
     }
 }
 

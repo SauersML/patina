@@ -1,0 +1,44 @@
+# Cat Gut: a plucked, nasal string between a harpsichord and a koto. No cats.
+#
+# for: fast baroque figures, pentatonic runs
+# tags: pluck string bright decay
+# keys: C3..C6
+# wheel: vibrato
+# play: 100 | D4:0.25 A4:0.25 D5:0.25 E5:0.25 F5:0.5 E5:0.25 D5:0.25 A4:0.5 G4:0.25 A4:0.25 F4:0.5 E4:0.5 | D4:0.25 F4:0.25 A4:0.25 D5:0.25 C5:0.5 A4:0.25 G4:0.25 A4:2
+
+# Oscillators
+circuit 1
+waveform 1
+mix_saw 0.3
+mix_pulse 0.8
+pulse_width 0.14
+spread 0.4
+spread_mode 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 5.6
+
+# Filter
+cutoff 900
+resonance 0.6
+key_track 0.75
+hpf 170
+filter_env 2.4
+filter_attack 0.001
+filter_decay 0.3
+filter_sustain 0.12
+filter_release 0.2
+vel_filter 1.8
+
+# Amplifier
+attack 0.001
+decay 1.4
+sustain 0
+release 0.22
+vel_amp 0.6
+volume 0.891
+octave 4
+
+# Effects
+reverb_wet 0.14
+reverb_decay 0.45

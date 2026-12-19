@@ -911,7 +911,6 @@ pub use round::Round;
 use std::sync::Arc;
 
 use crate::macros::Wiring;
-use crate::voice_manager::ParamValues;
 use places::{By, Piece, Place, Places};
 use recordings::{Mono, Recordings};
 

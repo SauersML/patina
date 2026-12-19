@@ -1,0 +1,54 @@
+# Engine Room: a machine two decks below you. It turns, slowly, and it is not
+# well.
+#
+# for: drones, dread, science fiction corridors
+# tags: texture drone fm dark low
+# keys: C1..C3
+# wheel: a slow sway
+# play: 60 | D1:10 | [D1 A1]:6
+
+# Oscillators
+circuit 0
+waveform 2
+osc2_wave 3
+osc2_pitch -7
+osc2_level 0.4
+osc3_wave 2
+osc3_level 0.6
+detune 10
+osc_fm 0.3
+spread 0.5
+spread_mode 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 0.17
+lfo_filter 0.9
+
+# Filter
+cutoff 300
+resonance 0.9
+key_track 0.3
+drive 2
+saturation 0.8
+hpf 26
+filter_env 1
+filter_attack 3
+filter_decay 4
+filter_sustain 0.5
+filter_release 2
+vel_filter 1.6
+
+# Amplifier
+attack 0.8
+decay 2
+sustain 1
+release 2.2
+vel_amp 0.4
+volume 0.794
+octave 2
+
+# Effects
+reverb_wet 0.3
+reverb_decay 0.8
+reverb_tone 2800
+tape_drive 0.3

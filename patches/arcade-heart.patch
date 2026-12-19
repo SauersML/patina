@@ -1,0 +1,46 @@
+# Arcade Heart: a quarter-width pulse that hops onto each note. One coin,
+# three lives.
+#
+# for: chiptune tunes and quick arpeggios
+# tags: lead pulse chip short digital
+# keys: C4..C7
+# wheel: vibrato
+# play: 150 | C5:0.25 E5:0.25 G5:0.25 C6:0.25 G5:0.5 E5:0.5 F5:0.25 A5:0.25 C6:0.25 F6:0.25 E6:0.5 C6:0.5 | D6:0.5 B5:0.25 G5:0.25 A5:0.5 B5:0.5 C6:1.5
+
+# Oscillators
+circuit 2
+waveform 1
+pulse_width 0.25
+key_sync 1
+
+# Drive and pitch envelope
+pitch_env 12
+pitch_env_time 0.012
+pitch_env_curve 0
+
+# LFO (the wheel uses its rate)
+lfo_rate 6
+
+# Filter
+cutoff 5200
+resonance 0
+key_track 0.4
+hpf 120
+filter_sustain 0.5
+vel_filter 1.4
+
+# Amplifier
+attack 0.001
+decay 0.3
+sustain 0.45
+release 0.05
+vel_amp 0.6
+volume 0.427
+octave 5
+
+# Effects
+echo 0.14
+echo_time 0.2
+echo_feedback 0.3
+echo_tone 3500
+reverb_wet 0

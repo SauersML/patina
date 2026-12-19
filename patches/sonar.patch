@@ -1,0 +1,51 @@
+# Sonar: one clean ping and a lot of water.
+#
+# for: the moment before something happens
+# tags: texture ping echo space high
+# keys: C4..C7
+# wheel: vibrato
+# play: 60 | A5:3 | E5:3 | A5:2
+
+# Oscillators
+circuit 2
+waveform 0
+key_sync 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 3000
+resonance 0
+key_track 0.5
+hpf 200
+filter_env 0.6
+filter_attack 0.001
+filter_decay 0.2
+filter_sustain 0
+filter_release 0.3
+vel_filter 1.4
+
+# Amplifier
+attack 0.006
+decay 0.9
+sustain 0
+release 0.7
+vel_amp 0.7
+volume 1.000
+octave 5
+
+# Effects
+echo 0.42
+echo_time 0.6
+echo_feedback 0.6
+echo_tone 1800
+echo_pingpong 1
+reverb_wet 0.5
+reverb_decay 0.88
+reverb_tone 3800
+reverb_pre 0.04
+comp_in 1
+comp_threshold 0
+comp_ratio 2
+comp_makeup 2.0

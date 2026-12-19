@@ -1,0 +1,54 @@
+# Corduroy: three warm oscillators and a filter that says "wow" once and
+# settles.
+#
+# for: funk and soul lines with ghost notes
+# tags: bass warm analog mono
+# keys: C1..E3
+# wheel: vibrato
+# play: 98 | E1:0.75 E1:0.25@0.4 R:0.5 G1:0.25 A1:0.25 B1:0.5 R:0.25 D2:0.25 B1:0.5 A1:0.5 | E1:0.75 E1:0.25@0.4 R:0.5 E2:0.5 D2:0.25 B1:0.25@0.5 A1:0.5 G1:0.5 F#1:0.5 | E1:1.5
+
+# Oscillators
+circuit 0
+waveform 2
+osc2_wave 1
+osc2_level 0.6
+osc3_wave 2
+osc3_pitch -12
+osc3_level 0.7
+detune 5
+mono 1
+glide 0.015
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 600
+resonance 0.8
+key_track 0.5
+drive 1.9
+saturation 0.8
+hpf 22
+filter_env 2
+filter_attack 0.004
+filter_decay 0.26
+filter_sustain 0.3
+filter_release 0.12
+vel_filter 2
+
+# Amplifier
+attack 0.004
+decay 0.6
+sustain 0.7
+release 0.08
+vel_amp 0.6
+volume 1.000
+octave 2
+
+# Effects
+reverb_wet 0
+tape_drive 0.2
+comp_in 1
+comp_threshold 0
+comp_ratio 2
+comp_makeup 0.9

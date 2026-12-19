@@ -1,0 +1,47 @@
+# Foghorn Choir: horns with their backs to you. Slow to speak, hard to forget.
+#
+# for: low, noble chords; a melody in the left hand
+# tags: brass horn soft low
+# keys: G1..G4
+# wheel: vibrato
+# play: 66 | [Bb2 Eb3 G3]:3@0.7 [C3 F3 A3]:1@0.7 | [Bb2 D3 G3]:3@0.85 [Bb2 Eb3 G3]:1@0.7 | [C3 Eb3 Ab3]:2@0.9 [D3 F3 Bb3]:2@0.9 | [Bb2 Eb3 G3 Bb3]:4@0.8
+
+# Oscillators
+circuit 1
+waveform 2
+mix_saw 0.7
+mix_tri 0.5
+osc2_wave 2
+osc2_level 0.5
+detune 3
+spread 0.8
+spread_mode 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 4.8
+
+# Filter
+cutoff 480
+resonance 0.2
+key_track 0.75
+hpf 45
+filter_env 1.4
+filter_attack 0.13
+filter_decay 0.9
+filter_sustain 0.6
+filter_release 0.35
+vel_filter 2.4
+
+# Amplifier
+attack 0.06
+decay 0.6
+sustain 0.9
+release 0.32
+vel_amp 0.65
+volume 0.398
+octave 3
+
+# Effects
+reverb_wet 0.3
+reverb_decay 0.7
+reverb_tone 3400

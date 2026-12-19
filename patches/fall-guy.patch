@@ -1,0 +1,53 @@
+# Fall Guy: the same trip downwards. Lands softly, out of the way of the kick.
+#
+# for: the first bar after a drop, the end of a section
+# tags: riser fall noise impact long
+# keys: C2..C4
+# wheel: vibrato
+# play: 120 | C3:8 | R:2
+
+# Oscillators
+circuit 2
+waveform 2
+osc1_level 0.35
+supersaw 1
+supersaw_detune 0.45
+supersaw_mix 0.7
+noise_osc 0.8
+noise_mode 0
+noise_cutoff 9000
+spread 0.7
+spread_mode 1
+
+# Drive and pitch envelope
+pitch_env 24
+pitch_env_time 3.5
+pitch_env_curve 0.35
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 110
+resonance 0.5
+key_track 0
+hpf 40
+filter_env 5
+filter_attack 0.002
+filter_decay 3.6
+filter_sustain 0
+filter_release 1
+vel_filter 0.8
+
+# Amplifier
+attack 0.003
+decay 5
+sustain 0
+release 1
+vel_amp 0.4
+volume 0.646
+octave 3
+
+# Effects
+reverb_wet 0.34
+reverb_decay 0.8

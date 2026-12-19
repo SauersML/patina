@@ -1,0 +1,44 @@
+# Funky Elbow: struck strings with the lid off. Short, wiry, mostly rhythm.
+#
+# for: sixteenth chops with both hands; leave holes
+# tags: keys strings short bright rhythmic
+# keys: C2..C6
+# wheel: vibrato
+# play: 100 | D3:0.25@1 R:0.25 D4:0.25@0.5 D3:0.25@0.7 R:0.25 F3:0.25@0.9 G3:0.25@0.6 R:0.25 A3:0.25@1 C4:0.25@0.6 D4:0.25@0.8 R:0.25 C4:0.25@0.9 A3:0.25@0.5 G3:0.25@0.8 F3:0.25@0.6 | D3:0.25@1 R:0.25 D4:0.25@0.5 D3:0.25@0.7 R:0.25 F3:0.25@0.9 G3:0.25@0.6 R:0.25 [D4 F4]:0.25@1 R:0.25 [C4 E4]:0.25@0.8 R:0.25 D3:1@1
+
+# Oscillators
+circuit 0
+waveform 1
+pulse_width 0.16
+key_sync 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 900
+resonance 1
+key_track 0.6
+drive 2
+saturation 0.6
+hpf 210
+filter_env 2.2
+filter_attack 0.001
+filter_decay 0.16
+filter_sustain 0.2
+filter_release 0.05
+vel_filter 2.6
+
+# Amplifier
+attack 0.001
+decay 0.9
+sustain 0
+release 0.035
+vel_amp 0.6
+volume 0.955
+octave 3
+
+# Effects
+reverb_wet 0.05
+reverb_decay 0.35
+tape_drive 0.25

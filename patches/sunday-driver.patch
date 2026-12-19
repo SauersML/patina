@@ -1,0 +1,56 @@
+# Sunday Driver: the big one-finger analog lead. Leans into corners, never
+# honks.
+#
+# for: solos and hooks in the middle of the keyboard
+# tags: lead analog warm mono glide
+# keys: C3..C6
+# wheel: vibrato
+# play: 92 | A4:0.75 C5:0.25 D5:1 E5:0.5 D5:0.5 C5:1 | A4:0.5 G4:0.5 A4:2 R:1 | E5:0.75 G5:0.25 A5:1.5 G5:0.5 E5:0.5 D5:0.5 | E5:3
+
+# Oscillators
+circuit 0
+waveform 2
+pulse_width 0.4
+osc2_wave 1
+osc2_level 0.55
+osc3_wave 2
+osc3_pitch -12
+osc3_level 0.45
+detune 4
+mono 1
+glide 0.05
+
+# LFO (the wheel uses its rate)
+lfo_rate 5.6
+lfo_pitch 3
+
+# Filter
+cutoff 1250
+resonance 0.6
+key_track 0.7
+drive 1.7
+saturation 0.7
+hpf 60
+filter_env 1.1
+filter_attack 0.02
+filter_decay 0.7
+filter_sustain 0.5
+filter_release 0.3
+vel_filter 1.6
+
+# Amplifier
+attack 0.008
+decay 0.5
+sustain 0.9
+release 0.16
+vel_amp 0.5
+volume 0.422
+octave 4
+
+# Effects
+echo 0.12
+echo_time 0.326
+echo_feedback 0.3
+echo_tone 2200
+reverb_wet 0.14
+tape_drive 0.2

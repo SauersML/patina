@@ -48,6 +48,58 @@ pub const FACTORY: &[(&str, &str)] = &[
     ("Kitchen Light", include_str!("../patches/kitchen-light.patch")),
     ("Big Band of One", include_str!("../patches/big-band-of-one.patch")),
     ("Rubber Bucket", include_str!("../patches/rubber-bucket.patch")),
+    ("Basement", include_str!("../patches/basement.patch")),
+    ("Velvet Rope", include_str!("../patches/velvet-rope.patch")),
+    ("Chainsaw Lullaby", include_str!("../patches/chainsaw-lullaby.patch")),
+    ("Late Bus", include_str!("../patches/late-bus.patch")),
+    ("Corduroy", include_str!("../patches/corduroy.patch")),
+    ("Fog Lamp", include_str!("../patches/fog-lamp.patch")),
+    ("Knuckles", include_str!("../patches/knuckles.patch")),
+    ("Long Boom", include_str!("../patches/long-boom.patch")),
+    ("Hollow Log", include_str!("../patches/hollow-log.patch")),
+    ("Sunday Driver", include_str!("../patches/sunday-driver.patch")),
+    ("Good Posture", include_str!("../patches/good-posture.patch")),
+    ("Neon Sign", include_str!("../patches/neon-sign.patch")),
+    ("Paper Plane", include_str!("../patches/paper-plane.patch")),
+    ("Ghost Nephew", include_str!("../patches/ghost-nephew.patch")),
+    ("Bee Line", include_str!("../patches/bee-line.patch")),
+    ("Steel Wool", include_str!("../patches/steel-wool.patch")),
+    ("Arcade Heart", include_str!("../patches/arcade-heart.patch")),
+    ("Slow Whine", include_str!("../patches/slow-whine.patch")),
+    ("Dew", include_str!("../patches/dew.patch")),
+    ("Thumb Piano", include_str!("../patches/thumb-piano.patch")),
+    ("Cat Gut", include_str!("../patches/cat-gut.patch")),
+    ("Harp Seal", include_str!("../patches/harp-seal.patch")),
+    ("Hiccup", include_str!("../patches/hiccup.patch")),
+    ("Harbour Lights", include_str!("../patches/harbour-lights.patch")),
+    ("Glass Marbles", include_str!("../patches/glass-marbles.patch")),
+    ("Town Hall", include_str!("../patches/town-hall.patch")),
+    ("Church Mouse", include_str!("../patches/church-mouse.patch")),
+    ("Warm Bath", include_str!("../patches/warm-bath.patch")),
+    ("Slow Dawn", include_str!("../patches/slow-dawn.patch")),
+    ("Breath on Glass", include_str!("../patches/breath-on-glass.patch")),
+    ("Wool Blanket", include_str!("../patches/wool-blanket.patch")),
+    ("Wide Awake", include_str!("../patches/wide-awake.patch")),
+    ("Night Shift", include_str!("../patches/night-shift.patch")),
+    ("Moth Wings", include_str!("../patches/moth-wings.patch")),
+    ("Tape Ghost", include_str!("../patches/tape-ghost.patch")),
+    ("Reed Room", include_str!("../patches/reed-room.patch")),
+    ("Digital Tuesday", include_str!("../patches/digital-tuesday.patch")),
+    ("Funky Elbow", include_str!("../patches/funky-elbow.patch")),
+    ("Organ Donor", include_str!("../patches/organ-donor.patch")),
+    ("Saturday Organ", include_str!("../patches/saturday-organ.patch")),
+    ("Foghorn Choir", include_str!("../patches/foghorn-choir.patch")),
+    ("Brass Tacks", include_str!("../patches/brass-tacks.patch")),
+    ("High Jump", include_str!("../patches/high-jump.patch")),
+    ("Boot Room", include_str!("../patches/boot-room.patch")),
+    ("Wet Newspaper", include_str!("../patches/wet-newspaper.patch")),
+    ("Bessie", include_str!("../patches/bessie.patch")),
+    ("Zip Tie", include_str!("../patches/zip-tie.patch")),
+    ("Kettle", include_str!("../patches/kettle.patch")),
+    ("Fall Guy", include_str!("../patches/fall-guy.patch")),
+    ("Seashell", include_str!("../patches/seashell.patch")),
+    ("Engine Room", include_str!("../patches/engine-room.patch")),
+    ("Sonar", include_str!("../patches/sonar.patch")),
 ];
 
 macro_rules! built_in {
@@ -72,6 +124,27 @@ pub const BUILT_IN: &[(&str, &str)] = built_in![
     "tar-pit" "tears" "tessera-bass" "tessera-bell" "tessera-breath" "tessera-marimba" "tessera-organ"
     "tessera-reed" "thunder-organ" "tidal" "tidewater" "tin-bell" "tungsten" "undertow" "vellum"
     "velvet-fracture-voice" "warehouse" "warmcore" "warmvoice" "wet-cat" "whistle" "wurly"
+    "909-kit" "acidline" "aerial-bass" "aerial-pad" "arcade-heart" "arpeggio" "arpwash" "aurora"
+    "basement" "beacon" "bee-line" "bessie" "big-band-of-one" "bocuma" "boot-room" "brass-tacks"
+    "break-kit" "breath-on-glass" "cassette-choir" "cat-gut" "cathedral-glass" "chainsaw-lullaby"
+    "church-mouse" "claude-drive" "clavier" "cloud" "commonrail" "corduroy" "deepsine" "depthcharge"
+    "dew" "digital-tuesday" "doorchime" "dreampad" "drone" "dusty-break-kit" "ember" "engine-room"
+    "fall-guy" "farvoice" "fathom" "feltkeys" "floor" "fog-lamp" "foghorn-choir" "funky-elbow"
+    "ghost-nephew" "ghostpads" "glass-anemone" "glass-marbles" "glassdyad" "glasshigh" "glasslead"
+    "glasswing" "glintbell" "good-posture" "gritlow" "growler" "harbour-lights" "hard-909-kit"
+    "hardkick" "harp-seal" "heartbass" "heliograph" "hiccup" "high-jump" "hollow-log" "hollowpad" "init"
+    "kaini" "kaini-b" "kettle" "kick808" "kitchen-light" "kite-string" "knuckles" "lantern" "late-bus"
+    "livewire" "long-boom" "loopvoice" "lowglow" "mallet" "moth-wings" "moths" "musicbox" "mutter"
+    "nc-bass" "nc-bed" "nc-glass" "nc-keys" "nc-lead" "nc-pluck" "neon-sign" "night-shift"
+    "nostalgia-lead" "organ-donor" "paper-plane" "peppermint" "pingkit" "pulsechord" "quartz"
+    "rain-check" "rawbass" "rawkick" "reed-room" "ringbell" "riser" "rubber-boots" "rubber-bucket"
+    "rust-engine" "saturday-organ" "sea-of-dials" "seashell" "skynote" "slapbass" "slow-dawn"
+    "slow-whine" "slowkit" "softpad" "sonar" "steel-wool" "storylead" "string-theory" "sunbass"
+    "sunbell" "sunday-driver" "sunlead" "sunpads" "superwall" "syncscream" "tape-ghost" "tar-pit"
+    "tears" "tessera-bass" "tessera-bell" "tessera-breath" "tessera-marimba" "tessera-organ"
+    "tessera-reed" "thumb-piano" "thunder-organ" "tidal" "tidewater" "tin-bell" "town-hall" "tungsten"
+    "vellum" "velvet-fracture-voice" "velvet-rope" "warehouse" "warm-bath" "warmcore" "warmvoice"
+    "wet-cat" "wet-newspaper" "whistle" "wide-awake" "wool-blanket" "wurly" "zip-tie"
 ];
 
 /// A `#` starts a comment at line start or after whitespace (same rule as
@@ -386,9 +459,18 @@ mod tests {
         let shipped = [
             "Init", "Ember", "Tidewater", "Glasswing", "Sea of Dials", "Aurora", "Vellum", "Choir",
             "Thunder", "Lantern", "Tears", "Fathom", "Warehouse", "Bocuma", "Kaini", "909 Kit",
-            "Hard 909 Kit", "Break Kit", "Dusty Break Kit", "Growler", "Tar Pit", "Wet Cat", "Rubber Boots",
-            "Kite String", "Rain Check", "Tin Bell", "Cathedral Glass", "String Theory", "Kitchen Light",
-            "Big Band of One", "Rubber Bucket",
+            "Hard 909 Kit", "Break Kit", "Dusty Break Kit", "Growler", "Tar Pit", "Wet Cat",
+            "Rubber Boots", "Kite String", "Rain Check", "Tin Bell", "Cathedral Glass",
+            "String Theory", "Kitchen Light", "Big Band of One", "Rubber Bucket", "Basement",
+            "Velvet Rope", "Chainsaw Lullaby", "Late Bus", "Corduroy", "Fog Lamp", "Knuckles",
+            "Long Boom", "Hollow Log", "Sunday Driver", "Good Posture", "Neon Sign", "Paper Plane",
+            "Ghost Nephew", "Bee Line", "Steel Wool", "Arcade Heart", "Slow Whine", "Dew",
+            "Thumb Piano", "Cat Gut", "Harp Seal", "Hiccup", "Harbour Lights", "Glass Marbles",
+            "Town Hall", "Church Mouse", "Warm Bath", "Slow Dawn", "Breath on Glass",
+            "Wool Blanket", "Wide Awake", "Night Shift", "Moth Wings", "Tape Ghost", "Reed Room",
+            "Digital Tuesday", "Funky Elbow", "Organ Donor", "Saturday Organ", "Foghorn Choir",
+            "Brass Tacks", "High Jump", "Boot Room", "Wet Newspaper", "Bessie", "Zip Tie",
+            "Kettle", "Fall Guy", "Seashell", "Engine Room", "Sonar",
         ];
         let bank: Vec<&str> = FACTORY.iter().map(|(name, _)| *name).collect();
         assert_eq!(bank, shipped);

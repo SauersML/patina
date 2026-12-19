@@ -1,0 +1,54 @@
+# Wool Blanket: a pad with no edges at all. Triangles under felt.
+#
+# for: low, close chords beside a piano or a voice
+# tags: pad dark soft felt
+# keys: C2..C5
+# wheel: vibrato
+# play: 68 | [F2 C3 E3 A3]:4 | [D2 A2 C3 F3]:4 | [Bb2 F3 A3 D4]:4 | [C3 G3 Bb3 E4]:4
+
+# Oscillators
+circuit 0
+waveform 3
+osc2_wave 3
+osc2_level 0.9
+osc3_wave 0
+osc3_pitch -12
+osc3_level 0.35
+detune 4
+noise_osc 0.02
+noise_mode 0
+noise_cutoff 2500
+spread 0.5
+
+# LFO (the wheel uses its rate)
+lfo_rate 4.6
+
+# Filter
+cutoff 620
+resonance 0.1
+key_track 0.65
+drive 1.5
+saturation 0.6
+hpf 45
+filter_env 0.6
+filter_attack 0.5
+filter_decay 2
+filter_sustain 0.5
+filter_release 1.5
+vel_filter 1.6
+
+# Amplifier
+attack 0.4
+decay 1
+sustain 0.95
+release 1.7
+vel_amp 0.65
+volume 0.202
+octave 3
+
+# Effects
+reverb_wet 0.24
+reverb_decay 0.65
+reverb_tone 3200
+tape_wow 0.06
+tape_drive 0.2

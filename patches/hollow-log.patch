@@ -1,0 +1,54 @@
+# Hollow Log: wood, or close to it. A thud, a round note, and it dies away on
+# its own.
+#
+# for: jazz-ish walks and folk tunes when a sample would be too real
+# tags: bass pluck acoustic decay
+# keys: E1..G3
+# wheel: vibrato
+# play: 104 | D2:1 F2:1 A2:1 C3:1 | B2:1 G2:1 D2:0.66 B1:0.34 G1:1 | C2:1 E2:1 G2:1 A2:0.66 G2:0.34 | C2:2
+
+# Oscillators
+circuit 0
+waveform 3
+mix_saw 0.18
+mix_tri 0.9
+osc2_wave 0
+osc2_level 0.4
+noise_osc 0.35
+noise_mode 1
+noise_cutoff 1400
+noise_res 0.2
+key_sync 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 330
+resonance 0.3
+key_track 0.55
+drive 1.6
+saturation 0.4
+hpf 28
+filter_env 2.7
+filter_attack 0.001
+filter_decay 0.1
+filter_sustain 0.1
+filter_release 0.1
+vel_filter 1.8
+
+# Amplifier
+attack 0.003
+decay 1.7
+sustain 0
+release 0.12
+vel_amp 0.7
+volume 1.000
+octave 2
+
+# Effects
+reverb_wet 0
+comp_in 1
+comp_threshold 0
+comp_ratio 2
+comp_makeup 0.6

@@ -1,0 +1,48 @@
+# Good Posture: one saw that stands perfectly still. The wheel is where the
+# feeling goes.
+#
+# for: a tune in one hand with the other on the wheel; also a plain second voice under a singer
+# tags: lead saw plain mono wheel
+# keys: C4..C7
+# wheel: vibrato
+# play: 84 | G4:1 C5:0.5 D5:0.5 Eb5:2 | F5:1 Eb5:0.5 D5:0.5 C5:1 G5:1 | Ab5:1.5 G5:0.5 F5:1 D5:1 | Eb5:3
+
+# Oscillators
+circuit 1
+waveform 2
+mono 1
+glide 0.03
+
+# LFO (the wheel uses its rate)
+lfo_rate 5.6
+
+# Filter
+cutoff 1500
+resonance 0.25
+key_track 0.75
+drive 1.2
+saturation 0.3
+hpf 110
+filter_env 0.7
+filter_attack 0.03
+filter_decay 0.6
+filter_sustain 0.55
+filter_release 0.25
+vel_filter 2
+
+# Amplifier
+attack 0.014
+decay 0.5
+sustain 0.9
+release 0.18
+vel_amp 0.6
+volume 0.531
+octave 5
+
+# Effects
+echo 0.12
+echo_time 0.357
+echo_feedback 0.28
+echo_tone 2400
+reverb_wet 0.18
+reverb_decay 0.55

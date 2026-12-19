@@ -1,0 +1,52 @@
+# Wet Newspaper: a synth snare. Mostly noise, with a small drum inside.
+#
+# for: backbeats, rolls that grow with your hand
+# tags: drum snare noise short
+# keys: C3..C5
+# wheel: a slow sway
+# play: 100 | R:1 G3:1 R:1 G3:1 | R:1 G3:1 R:0.5 G3:0.25@0.4 G3:0.25@0.5 G3:1 | (G3:0.125@0.35)x2 (G3:0.125@0.5)x2 (G3:0.125@0.7)x4 G3:1@1
+
+# Oscillators
+circuit 2
+waveform 3
+osc1_level 0.6
+noise_osc 1
+noise_mode 2
+noise_cutoff 1500
+noise_res 0.1
+key_sync 1
+
+# Drive and pitch envelope
+shaper 8
+pitch_env 12
+pitch_env_time 0.03
+pitch_env_curve 0.6
+
+# Filter
+cutoff 3000
+resonance 0
+key_track 0
+hpf 110
+filter_env 1.8
+filter_attack 0.001
+filter_decay 0.09
+filter_sustain 0
+filter_release 0.1
+vel_filter 2
+
+# Amplifier
+attack 0.0005
+decay 0.34
+sustain 0
+release 0.22
+vel_amp 0.75
+volume 1.000
+octave 3
+
+# Effects
+reverb_wet 0.08
+reverb_decay 0.35
+comp_in 1
+comp_threshold 0
+comp_ratio 2
+comp_makeup 5.8

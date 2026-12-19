@@ -1,0 +1,47 @@
+# Boot Room: a kick on the keys. Tight, round, no click for its own sake.
+#
+# for: four on the floor; tune it to the bass line
+# tags: drum kick short tuned
+# keys: C1..C2
+# wheel: a slow sway
+# play: 124 | F1:1 F1:1 F1:1 F1:1 | F1:1 F1:1 F1:0.75 F1:0.25@0.6 F1:1 | F1:1
+
+# Oscillators
+circuit 2
+waveform 0
+key_sync 1
+mono 1
+
+# Drive and pitch envelope
+shaper 14
+pitch_env 40
+pitch_env_time 0.11
+pitch_env_curve 0.8
+
+# Filter
+cutoff 2200
+resonance 0
+key_track 0
+hpf 24
+filter_env 1.5
+filter_attack 0.001
+filter_decay 0.03
+filter_sustain 0
+filter_release 0.05
+vel_filter 2.2
+
+# Amplifier
+attack 0.0005
+decay 0.55
+sustain 0
+release 0.12
+vel_amp 0.5
+volume 1.000
+octave 1
+
+# Effects
+reverb_wet 0
+comp_in 1
+comp_threshold 0
+comp_ratio 2
+comp_makeup 1.7

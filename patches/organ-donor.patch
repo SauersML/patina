@@ -1,0 +1,49 @@
+# Organ Donor: three drawbars, a warm preamp and a cabinet that turns.
+#
+# for: gospel pads, held chords under a solo
+# tags: keys organ sustained chorus
+# keys: C2..C6
+# wheel: vibrato
+# play: 88 | [G3 B3 D4]:2 [C4 E4 G4]:2 | [G3 B3 D4]:1 [F#3 A3 D4]:1 [E3 G3 C4]:2 | [D3 G3 B3]:2 [D3 F#3 C4]:2 | [D3 G3 B3]:4
+
+# Oscillators
+circuit 2
+waveform 0
+osc1_level 0.9
+osc2_wave 0
+osc2_pitch 12
+osc2_level 0.65
+osc3_wave 0
+osc3_pitch 19
+osc3_level 0.4
+
+# Drive and pitch envelope
+shaper 4
+
+# LFO (the wheel uses its rate)
+lfo_rate 6.3
+
+# Filter
+cutoff 3500
+resonance 0
+key_track 0.3
+hpf 40
+filter_sustain 0.5
+vel_filter 0.6
+
+# Amplifier
+attack 0.004
+decay 0.2
+sustain 1
+release 0.05
+vel_amp 0.2
+volume 0.184
+octave 3
+
+# Effects
+spring 0.06
+chorus_mode 2
+chorus_rate 0.8
+chorus_depth 0.5
+reverb_wet 0.14
+tape_drive 0.2

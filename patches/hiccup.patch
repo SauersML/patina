@@ -1,0 +1,49 @@
+# Hiccup: a resonant blip, all corner and no middle.
+#
+# for: busy arpeggios at any speed
+# tags: pluck blip resonant short
+# keys: C3..C6
+# wheel: vibrato
+# play: 126 | C4:0.25 G4:0.25 F4:0.25 C5:0.25 G4:0.25 Bb4:0.25 F4:0.5 | D4:0.25 A4:0.25 F4:0.25 C5:0.25 A4:0.25 D5:0.25 F4:0.5 | C4:0.25 G4:0.25 F4:0.25 C5:0.25 Eb5:0.25 C5:0.25 G4:0.25 F4:0.25 | C5:1
+
+# Oscillators
+circuit 1
+waveform 2
+mix_saw 0.7
+mix_sine 0.6
+spread 0.3
+spread_mode 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 480
+resonance 1.9
+key_track 1
+hpf 90
+filter_env 2.4
+filter_attack 0.001
+filter_decay 0.11
+filter_sustain 0
+filter_release 0.06
+vel_filter 1.8
+
+# Amplifier
+attack 0.001
+decay 0.26
+sustain 0
+release 0.07
+vel_amp 0.6
+volume 1.000
+octave 4
+
+# Effects
+echo 0.12
+echo_time 0.357
+echo_feedback 0.3
+reverb_wet 0
+comp_in 1
+comp_threshold 0
+comp_ratio 2
+comp_makeup 1.8
