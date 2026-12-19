@@ -630,7 +630,7 @@ mod tests {
         let ch: Vec<u16> =
             names.iter().map(|n| song.tracks.iter().find(|t| t.0 == *n).unwrap().1).collect();
         let total = offline_frames(&song, 48000.0);
-        let mut p = Pipeline::new(&song, 48000.0, total, 3, None, Outputs::Stems(&ch), 1);
+        let mut p = Pipeline::new(&song, 48000.0, total, 3, None, Outputs::Stems(&ch));
         let (mut blocks, mut stems) = (vec![Vec::new(); 3], vec![Vec::new(); 3]);
         while p.next_block(&mut blocks) {
             stems.iter_mut().zip(&blocks).for_each(|(s, b)| s.extend_from_slice(b));
@@ -659,7 +659,7 @@ mod tests {
         let mut channels: Vec<u16> = song.tracks.iter().map(|t| t.1).filter(|&c| heard(c)).collect();
         channels.dedup();
         let total = offline_frames(&song, 48000.0);
-        let mut p = Pipeline::new(&song, 48000.0, total, 3, None, Outputs::Strips(&channels), 1);
+        let mut p = Pipeline::new(&song, 48000.0, total, 3, None, Outputs::Strips(&channels));
         let mut blocks = vec![Vec::new(); channels.len() + 2];
         let mut vm = VoiceManager::new(48000.0, crate::song::OFFLINE_CARDS);
         vm.set_solo(None);

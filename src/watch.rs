@@ -184,7 +184,7 @@ impl Take {
             for knob in free.iter() {
                 let to = knob.read(&hands.knobs);
                 if let Some(to) = to.filter(|_| to != knob.read(&vm.params)) {
-                    vm.set(knob, to);
+                    vm.set(*knob, to);
                 }
             }
             told.knobs = hands.knobs;
