@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::aurora_gpu;
@@ -303,6 +304,8 @@ pub struct SynthUI {
     /// key that a hand holds down on it.
     surface: Option<surface::Page>,
     finger: Option<(u16, u8)>,
+    /// The songs that were open here and are still being left.
+    leaving: Vec<JoinHandle<()>>,
     current_octave: i32,
     engine: Arc<Engine>,
     panel: Panel,
@@ -474,6 +477,7 @@ impl SynthUI {
             space: None,
             surface: None,
             finger: None,
+            leaving: Vec::new(),
             panel: Panel::new(engine.clone()),
             engine,
             current_octave: 4,
@@ -665,6 +669,13 @@ impl SynthUI {
         (self.sky, self.can_draw_sky, self.settings) = (old.sky, old.can_draw_sky, old.settings);
         (self.theme_applied, self.plate) = (old.theme_applied, old.plate);
         (self.surface, self.tuner, self.space) = (surface, tuner, space);
+        // (what somebody is saving there right now still counts, and that can take two
+        // seconds. The new song doesn't wait for it, but the window does before it closes)
+        self.leaving = old.leaving;
+        self.leaving.retain(|song| !song.is_finished());
+        if let Some(page) = old.surface {
+            self.leaving.push(std::thread::spawn(move || drop(page)));
+        }
     }
 
     /// Space plays the song that was opened here, and stops it.
@@ -705,6 +716,9 @@ impl SynthUI {
     /// The window closes: see to it that no edit is lost, whichever tab is
     /// open.
     pub fn leave(&mut self) {
+        // (with the page what the hand did last gets into the song and its file)
+        self.surface = None;
+        self.leaving.drain(..).for_each(|song| drop(song.join()));
         if let Some(Err(e)) = self.tuner.as_mut().map(|page| page.leave()) {
             eprintln!("the tuner's unsaved edits: {e}");
         }

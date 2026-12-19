@@ -233,6 +233,9 @@ fn heard(how: Song) {
     let (mut sung_for, mut took) = (0.0, 0.0);
     // What is left of the song, dB over the voice, line by line
     let mut rests: Vec<f64> = Vec::new();
+    // How late a start is heard, ms; and of the short and the long notes, how many are heard
+    // more than half a semitone off
+    let (mut starts, mut pitches): (Vec<f64>, [(usize, usize); 2]) = (Vec::new(), [(0, 0); 2]);
     for singer in &SINGERS {
         let mut rng = Rng::new(5);
         let (mut notes, mut right, mut key_off, mut beat_off, mut missing, mut invented) = (0, 0, 0, 0, 0, 0);
@@ -267,6 +270,18 @@ fn heard(how: Song) {
             }
             let played = played.as_ref().map(|sides| [sides[0].as_slice(), sides[1].as_slice()]);
             sung_for += x.len() as f64 / RATE as f64;
+            if how == Song::Headphones {
+                // What was heard before anybody asks what was meant
+                let heard = Sung::all(&patina::tune::analyze(&x, RATE), from);
+                for note in &sung {
+                    let far = |h: &Sung| (h.start - note.start).abs();
+                    let Some(h) = heard.iter().min_by(|a, b| far(a).total_cmp(&far(b))).filter(|h| far(h) < 0.08) else { continue };
+                    starts.push(1e3 * (h.start - note.start));
+                    let kind = &mut pitches[(note.end - note.start >= 0.2) as usize];
+                    kind.0 += 1;
+                    kind.1 += ((h.pitch - note.pitch).abs() > 0.5) as usize;
+                }
+            }
             let clock = std::time::Instant::now();
             let heard = sing::hear(&hand, &Take { x: &x, rate: RATE, played, from, late: 0.0 }, "lead", None);
             took += clock.elapsed().as_secs_f64();
@@ -303,6 +318,14 @@ fn heard(how: Song) {
         key_off += notes - right - beat_off - missing;
         println!("{:<8} {:>6} {:>6} {:>8} {:>8} {:>8} {:>9}", singer.name, notes, right, key_off, beat_off, missing, invented);
         println!("         wrong keys: {octaves} an octave off, {short} in short notes (of {all_short} short ones)");
+    }
+    if !starts.is_empty() {
+        starts.sort_by(f64::total_cmp);
+        let part = |q: f64| starts[(q * (starts.len() - 1) as f64) as usize];
+        println!("a note's start is heard {:.0} ms late ({:.0} to {:.0} for 8 of 10)", part(0.5), part(0.1), part(0.9));
+        for ((all, off), kind) in pitches.iter().zip(["shorter than 0.2 s", "longer"]) {
+            println!("  {kind}: {off} of {all} heard more than half a semitone off");
+        }
     }
     if !rests.is_empty() {
         rests.sort_by(f64::total_cmp);

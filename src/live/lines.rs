@@ -3,7 +3,7 @@
 // is looked up, and what isn't so is refused.
 
 use super::page::{Chars, Edit, Old, Piece, What};
-use super::{Refused, Song, LATER, LONGEST_LINE};
+use super::{called, Refused, Song, LATER, LONGEST_LINE};
 use std::collections::{BTreeMap, HashMap};
 
 /// Nobody is reached over more than so many others: what is told in a circle
@@ -16,6 +16,11 @@ fn is_name(who: &str) -> bool {
     (1..=48).contains(&who.chars().count()) && who.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
 }
 
+/// Does this line say an edit?
+pub(super) fn is_edit(line: &str) -> bool {
+    line.starts_with("edit ") || line.starts_with("back ")
+}
+
 /// FNV-1a, to tell two songs apart.
 pub fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
@@ -25,7 +30,17 @@ pub fn hash(bytes: &[u8]) -> u64 {
 /// two with different rules would end with two songs, and nobody would hear of it. Whoever
 /// changes what fits, or where it goes, raises this number: then the two don't meet, and
 /// both are told why.
-const RULES: &str = "2";
+const RULES: &str = "4";
+
+/// `otter.k3x9/12 lark.9q2a/4`
+fn numbered(mut words: Words) -> Result<BTreeMap<String, usize>, Refused> {
+    let mut all = BTreeMap::new();
+    while let Some(word) = words.word() {
+        let (who, n) = word.rsplit_once('/').filter(|(who, _)| is_name(who)).ok_or(Refused::Unclear)?;
+        all.insert(who.to_string(), n.parse().map_err(|_| Refused::Unclear)?);
+    }
+    Ok(all)
+}
 
 impl Song {
     /// Who I am, and what I have.
@@ -59,6 +74,10 @@ impl Song {
         let Some(from) = self.links.get_mut(&link).filter(|l| l.open) else { return Err(Refused::Unclear) };
         match first {
             "ready" => from.ready = true,
+            "keep" => from.keeps = Some(self.edits.len()),
+            "kept" => from.kept = true,
+            "shown" => self.has_shown(link, numbered(words)?),
+            "unseen" => self.unseen = numbered(words)?,
             "here" => {
                 let mut all = BTreeMap::new();
                 while let Some(word) = words.word() {
@@ -82,33 +101,87 @@ impl Song {
                     }
                 }
             }
-            "edit" | "back" if self.edits.is_empty() => return Err(Refused::NoSong),
-            "edit" | "back" => {
-                let edit = self.read(line)?;
-                let own = self.makers.get(&edit.who).map_or(&[][..], Vec::as_slice);
-                let known = own.get(edit.n - 1).map(|i| &self.edits[*i]);
-                if known == Some(&edit) {
-                    return Ok(());
-                }
-                if edit.who == self.me {
-                    return Err(Refused::SameName);
-                }
-                if known.is_some() {
-                    return Err(Refused::Twice);
-                }
-                let before = own.last().map_or(0, |i| self.edits[*i].count);
-                if edit.n > own.len() + 1 {
-                    return Err(Refused::Missing);
-                }
-                if edit.count <= before || edit.count > self.highest + 1 {
-                    return Err(Refused::Untrue);
-                }
-                self.keep(edit, line.len())?;
-                self.tell(line, link);
-            }
+            _ if is_edit(line) => return self.hear_edit(line, link),
             _ => return Err(Refused::Unclear),
         }
         Ok(())
+    }
+
+    /// They have shown these to whoever sits there, and all that the same makers had made before.
+    fn has_shown(&mut self, link: usize, new: BTreeMap<String, usize>) {
+        let Some(link) = self.links.get_mut(&link) else { return };
+        for (who, n) in new {
+            let seen = link.seen.entry(who).or_default();
+            *seen = n.max(*seen);
+        }
+        let name = called(&link.who);
+        let mut all = self.told.get(name).copied().unwrap_or(1);
+        while self.edits.get(all).is_some_and(|edit| link.seen.get(&edit.who).is_some_and(|n| *n >= edit.n)) {
+            all += 1;
+        }
+        self.told.insert(name.to_string(), all);
+    }
+
+    /// An edit, as somebody said it on this link.
+    pub(super) fn hear_edit(&mut self, line: &str, link: usize) -> Result<(), Refused> {
+        if self.edits.is_empty() {
+            return Err(Refused::NoSong);
+        }
+        let edit = self.read(line)?;
+        let own = self.makers.get(&edit.who).map_or(&[][..], Vec::as_slice);
+        let known = own.get(edit.n - 1).map(|i| &self.edits[*i]);
+        if known == Some(&edit) {
+            return Ok(());
+        }
+        if edit.who == self.me {
+            return Err(Refused::SameName);
+        }
+        if known.is_some() {
+            return Err(Refused::Twice);
+        }
+        let before = own.last().map_or(0, |i| self.edits[*i].count);
+        if edit.n > own.len() + 1 {
+            return Err(Refused::Missing);
+        }
+        if edit.count <= before || edit.count > self.highest + 1 {
+            return Err(Refused::Untrue);
+        }
+        self.keep(edit, line.len())?;
+        self.tell(line, link);
+        Ok(())
+    }
+
+    /// An edit that was written down in the order in which it came. Nobody may have heard it yet, and
+    /// then a second line gives it its count.
+    pub(super) fn recall(&mut self, line: &str) -> Result<usize, Refused> {
+        let edit = self.read(line)?;
+        let own = self.makers.get(&edit.who).map_or(&[][..], Vec::as_slice);
+        let Some(i) = own.get(edit.n - 1).copied() else {
+            if edit.n > own.len() + 1 {
+                return Err(Refused::Missing);
+            }
+            self.keep(edit, line.len())?;
+            return Ok(self.edits.len() - 1);
+        };
+        if self.edits[i].count == LATER && edit.count < LATER {
+            self.order.retain(|there| *there != i);
+            self.highest = self.highest.max(edit.count);
+            let place = |edit: &Edit| (edit.count, edit.who.clone(), edit.n);
+            let at = self.order.partition_point(|there| place(&self.edits[*there]) < place(&edit));
+            self.order.insert(at, i);
+            self.edits[i].count = edit.count;
+        }
+        Ok(i)
+    }
+
+    /// Those who made these are gone and nobody has heard of them. They get their count now.
+    pub(super) fn count_all(&mut self) -> Vec<usize> {
+        let from = self.order.partition_point(|i| self.edits[*i].count < LATER);
+        for i in &self.order[from..] {
+            self.highest += 1;
+            self.edits[*i].count = self.highest;
+        }
+        self.order[from..].to_vec()
     }
 
     /// Whom I can reach without this link, and over how many.
@@ -177,6 +250,15 @@ impl Song {
                 lines.push(self.line(edit));
             }
         }
+        // (what no program of theirs has shown them yet)
+        let mut new: BTreeMap<&str, usize> = BTreeMap::new();
+        for edit in self.told.get(called(who)).map_or(&[][..], |n| &self.edits[*n.min(&self.edits.len())..]) {
+            let n = new.entry(&edit.who).or_insert(edit.n);
+            *n = edit.n.min(*n);
+        }
+        if !new.is_empty() {
+            lines.push(new.iter().fold("unseen".to_string(), |line, (who, n)| format!("{line} {who}/{n}")));
+        }
         lines.push("ready".to_string());
         let link = self.links.get_mut(&link).ok_or(Refused::Unclear)?;
         link.who = who.to_string();
@@ -193,7 +275,7 @@ impl Song {
         let count: u64 = next()?.parse().map_err(|_| Refused::Unclear)?;
         let (who, n) = next()?.rsplit_once('/').ok_or(Refused::Unclear)?;
         let n: usize = n.parse().map_err(|_| Refused::Unclear)?;
-        if !is_name(who) || n == 0 || count == LATER {
+        if !is_name(who) || n == 0 {
             return Err(Refused::Unclear);
         }
         let asks = !back && words.0.starts_with(" asks ");
@@ -254,7 +336,8 @@ impl Song {
         let n = n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).ok_or(Refused::Unclear)?;
         let own = self.makers.get(who).filter(|_| !who.is_empty());
         let i = *own.and_then(|own| own.get(n)).ok_or(Refused::Missing)?;
-        if self.edits[i].count < count { Ok(i) } else { Err(Refused::Untrue) }
+        // (what has no count yet comes last, in the order in which it was made)
+        if self.edits[i].count < count || count == LATER { Ok(i) } else { Err(Refused::Untrue) }
     }
 
     /// `otter.k3x9/12@0 "E4"`, its first word already read.
@@ -304,10 +387,10 @@ impl Song {
 }
 
 /// A line, word by word.
-struct Words<'a>(&'a str);
+pub(super) struct Words<'a>(pub &'a str);
 
 impl<'a> Words<'a> {
-    fn word(&mut self) -> Option<&'a str> {
+    pub fn word(&mut self) -> Option<&'a str> {
         let rest = self.0.trim_start_matches(' ');
         let (word, rest) = rest.split_at(rest.find(' ').unwrap_or(rest.len()));
         self.0 = rest;
@@ -315,7 +398,7 @@ impl<'a> Words<'a> {
     }
 
     /// `"C4\n"`, as `{:?}` writes it.
-    fn quoted(&mut self) -> Option<String> {
+    pub fn quoted(&mut self) -> Option<String> {
         let mut rest = self.0.trim_start_matches(' ').strip_prefix('"')?.chars();
         let mut text = String::new();
         loop {

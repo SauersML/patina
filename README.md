@@ -96,6 +96,7 @@ need a recording that isn't here, and Patina says which.
 | [Recordings and voices](docs/recordings.md) | a tape-deck sampler, a voice box that sings, vocal tuning, chord tuning |
 | [Rendering and checking](docs/rendering.md) | WAVs, stems, loudness, part of a song, `patina listen`, `patina feel` |
 | [Playing live](docs/playing.md) | the window, a song's sound on your keys, MIDI, OSC |
+| [One song, several hands](docs/live.md) | people and agents in one song at once |
 | [Installing](docs/install.md) | the app, and the plug-ins: Audio Unit, CLAP, VST3 |
 | [How it works inside](docs/inside.md) | the circuits and what they are modelled on |
 

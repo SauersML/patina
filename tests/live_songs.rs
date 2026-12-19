@@ -7,10 +7,11 @@
 //! `LIVE_STEPS=2000 LIVE_SEEDS=10 cargo test --release --test live_songs`
 
 use patina::hand::{put, Hand, Splice};
-use patina::live::{hash, new_name, LONGEST_LINE, Refused, Song};
+use patina::live::{new_name, Refused, Song, LONGEST_LINE};
 use patina::rng::{seed, Rng};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 const BASS: &str = "bpm 120\ntrack bass\nC4:1 D4\n";
 
@@ -596,6 +597,51 @@ fn an_old_copy_saved_again_changes_nothing() {
     }
 }
 
+/// Somebody saves what they had read before two others went on: all of that stays. What was
+/// done at one place comes out again together, as one edit of whoever wants that, and only
+/// as long as nobody has gone on there.
+#[test]
+fn what_a_save_did_not_know_can_be_put_back() {
+    let text = "bpm 120\ntrack bass\nC4:1 D4:1\nE4:1 F4:1\n";
+    let mut room = Room::new(["a.1", "b.1", "c.1"].map(|name| open(name, text)).into(), 1);
+    room.meet();
+    for (who, old, new) in [(1, "D4", "G4"), (1, "G4", "A4"), (2, "F4", "B4")] {
+        change(&mut room.songs[who], old, new);
+        room.meet();
+        room.songs[0].save();
+    }
+    room.songs[0].outside(&text.replace("120", "90")).unwrap().unwrap();
+    room.meet();
+    let all = text.replace("120", "90").replace("D4", "A4").replace("F4", "B4");
+    assert_eq!(room.text(), all);
+    let missed = room.songs[0].missed().to_vec();
+    let of = |song: &Song, missed: &[usize]| {
+        let stays = song.stays(missed).into_iter();
+        stays.map(|stays| (stays.makers.concat(), stays.edits.len())).collect::<Vec<_>>()
+    };
+    let (theirs, others) = (("b.1".to_string(), 2), ("c.1".to_string(), 1));
+    assert_eq!(of(&room.songs[0], &missed), [theirs.clone(), others.clone()]);
+    // The others have the same edits, by numbers of their own
+    let signed: Vec<_> = missed.iter().map(|edit| room.songs[0].signed(*edit).unwrap()).collect();
+    let there: Vec<usize> = signed.iter().map(|signed| room.songs[2].signed_so(signed).unwrap()).collect();
+    assert_eq!(of(&room.songs[2], &there), [theirs.clone(), others.clone()]);
+
+    let place = room.songs[0].stays(&missed).remove(0).edits;
+    room.songs[0].put_back(&place).unwrap().unwrap();
+    room.meet();
+    assert_eq!(room.text(), all.replace("A4", "D4"), "not what was there in between");
+    assert_eq!(of(&room.songs[0], &missed), [others.clone()]);
+    room.songs[0].undo().unwrap();
+    room.meet();
+    assert_eq!(room.text(), all, "one step takes all of it back");
+
+    change(&mut room.songs[2], "A4", "C5");
+    room.meet();
+    assert_eq!(of(&room.songs[0], &missed), [others]);
+    assert_eq!(room.songs[0].put_back(&place), Err(Refused::Nothing));
+    assert_eq!(room.text(), all.replace("A4", "C5"));
+}
+
 /// Two at one note, and one of them has only the file. They started from what it
 /// said last, and not from what it said for a moment, however alike the letters.
 #[test]
@@ -636,6 +682,81 @@ fn an_old_copy_with_something_new_in_it_takes_nothing_back() {
         song.outside(&mine).unwrap().unwrap();
         assert_eq!((song.text(), song.aside().len()), (both.as_str(), 0));
     }
+}
+
+/// Somebody has put in a line, and the next one has it in the file and changes it. It stands
+/// there once.
+#[test]
+fn a_new_line_that_is_changed_stands_there_once() {
+    let text = "bpm 120\ntrack bass\nC4:1 D4 E4 F4\nG4:1 A4 B4 C5\n";
+    for (new, then) in [
+        ("C3:1 D3 E3 F3\n", "C3:1 D3 E3 G3\n"),
+        ("C3:1 D3 E3 F3\n", "C3:1 D3 E3 F3 G3:4\n"),
+        ("BD=x...x... SD=....x...\n", "BD=x...x.x. SD=....x..x\n"),
+        ("# low\n", "# low, and slow\n"),
+        // a line that was there already, once more
+        ("C4:1 D4 E4 F4\n", "C4:1 D4 E4 G4\n"),
+        // and one that is nearly like another
+        ("G4:1 A4 B4 D5\n", "G4:1 A4 B4 E5\n"),
+    ] {
+        for at in [text.len(), text.find("G4:1").unwrap()] {
+            let with = |line: &str| format!("{}{line}{}", &text[..at], &text[at..]);
+            // and something else is changed later, that the next one has too
+            for later in [false, true] {
+                let mut song = open("a.1", text);
+                song.edit(song.version(), &[splice(at, "", new)]).unwrap().unwrap();
+                assert!(song.save().is_some());
+                let also = |text: String| if later { text.replace("bpm 120", "bpm 90") } else { text };
+                if later {
+                    change(&mut song, "bpm 120", "bpm 90");
+                    assert!(song.save().is_some());
+                }
+                song.outside(&also(with(then))).unwrap().unwrap();
+                assert_eq!((song.text(), song.aside().len()), (also(with(then)).as_str(), 0), "{new:?} {at} {later}");
+            }
+        }
+    }
+}
+
+/// But whoever hasn't read it takes nothing back: another line in the same place is one
+/// more, and one that is changed is still the one from before.
+#[test]
+fn a_new_line_stays_if_an_old_copy_is_saved() {
+    let text = "bpm 120\ntrack bass\nC4:1 D4 E4 F4\nG4:1 A4 B4 C5\n";
+    let new = "C4:1 D4 E4 G4\n";
+    let mut wrong = String::new();
+    for (theirs, both) in [
+        // somewhere else, and in the same place (there the one that came last stands first, for
+        // everybody: they all put in the same edits one after the other)
+        (text.replace("bpm 120", "bpm 90"), text.replace("bpm 120", "bpm 90") + new),
+        (format!("{text}E3:1 F3 G3 A3\n"), format!("{text}E3:1 F3 G3 A3\n{new}")),
+        (format!("{text}C3:4\n"), format!("{text}C3:4\n{new}")),
+        // a line that the new one is like
+        (text.replace("D4 E4 F4", "D4 E4 A4"), text.replace("D4 E4 F4", "D4 E4 A4") + new),
+        (text.replace("C4:1 D4 E4 F4\n", ""), text.replace("C4:1 D4 E4 F4\n", "") + new),
+        (text.to_string(), format!("{text}{new}")),
+    ] {
+        let mut song = open("a.1", text);
+        song.edit(song.version(), &[splice(text.len(), "", new)]).unwrap().unwrap();
+        assert!(song.save().is_some());
+        song.outside(&theirs).unwrap();
+        if (song.text(), song.aside().len()) != (both.as_str(), 0) {
+            wrong += &format!("saved:\n{theirs}now:\n{}wanted:\n{both}\n", song.text());
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+    // (a line that is nearly the same can be either, and most of the time it's the new one, changed)
+    let mut song = open("a.1", text);
+    song.edit(song.version(), &[splice(text.len(), "", "C3:1 D3 E3 F3\n")]).unwrap().unwrap();
+    assert!(song.save().is_some());
+    song.outside(&format!("{text}C3:1 D3 E3 G3\n")).unwrap().unwrap();
+    assert_eq!(song.text(), format!("{text}C3:1 D3 E3 G3\n"));
+    // somebody has put another line in the place of one, and that one is changed
+    let mut song = open("a.1", text);
+    change(&mut song, "G4:1 A4 B4 C5\n", "C4:1 D4 G4 F4\n");
+    assert!(song.save().is_some());
+    song.outside(&text.replace("D4 E4 F4", "D4 F4 F4")).unwrap().unwrap();
+    assert_eq!(song.text(), "bpm 120\ntrack bass\nC4:1 D4 F4 F4\nC4:1 D4 G4 F4\n");
 }
 
 /// It was set aside because somebody else was first. Whoever saves it once more as
@@ -830,22 +951,22 @@ fn a_text_that_was_never_in_the_file_is_no_old_copy() {
     assert_eq!(room.songs[0].aside().iter().map(|a| a.edit).collect::<Vec<_>>(), [edit]);
 }
 
-/// Newt's file is as far from what Newt had read as from what Ada has made of it since, for
-/// both have changed the same note. It counts as made from the older one, so Newt takes
-/// nothing of Ada's back without a word.
+/// The line is Lark's. Somebody has read it in the song's file, has saved something else
+/// there since, and takes it out now. That is no old copy.
 #[test]
-fn whoever_wrote_from_one_of_two_had_read_the_older() {
-    let mut room = Room::new(vec![open("newt.1", BASS), open("ada.1", BASS)], 1);
+fn whoever_has_read_a_line_in_the_file_can_take_it_out() {
+    let mut room = Room::new(vec![open("file.1", BASS), open("lark.1", BASS)], 1);
     room.meet();
-    change(&mut room.songs[0], "D4", "A2");
+    change(&mut room.songs[1], "D4\n", "D4\n# lark\n");
     room.meet();
-    let read = room.songs[1].text().to_string();
-    change(&mut room.songs[1], "C4", "E4");
-    let song = &room.songs[1];
-    let made_from = |name: &str, file: &str| song.read_by(name, file);
-    assert_eq!(made_from("newt", &read.replace("C4", "F4")), Some(hash(read.as_bytes())));
-    assert_eq!(made_from("newt", &song.text().replace("120", "90")), Some(hash(song.text().as_bytes())));
-    assert_eq!(made_from("crow", &read), None);
+    let song = &mut room.songs[0];
+    let read = song.save().unwrap().to_string();
+    let more = format!("{read}# more\n");
+    song.outside(&more).unwrap().unwrap();
+    song.save();
+    let without = more.replace("# lark\n", "");
+    song.outside(&without).unwrap();
+    assert_eq!(song.text(), without);
 }
 
 /// The hand's note wasn't in the file yet when somebody wrote there. So they can't
@@ -867,16 +988,51 @@ fn what_never_stood_in_the_file_was_read_by_nobody() {
     // It was written over theirs, in the same moment
     let mut song = begin();
     assert_eq!(song.save(), Some(mine.as_str()));
-    song.outside_before(&theirs, hash(BASS.as_bytes())).unwrap().unwrap();
+    song.outside_before(&theirs, 1).unwrap().unwrap();
     assert_eq!(both(&song), (mine.clone(), 1));
     // The next one has read it
     song.outside(&BASS.replace("C4", "C5")).unwrap().unwrap();
     assert_eq!(both(&song), (BASS.replace("C4", "C5"), 1));
-    // Whoever had the file has gone before they could write it
-    let mut song = begin();
-    song.is_behind(BASS);
-    song.outside(&theirs).unwrap().unwrap();
-    assert_eq!(both(&song), (mine, 1));
+}
+
+/// Two new lines that are nearly the same look like one that was changed. Where nobody knows
+/// that the first ever stood in the file, or where it can't have been read, both stay.
+#[test]
+fn a_new_line_that_nobody_can_have_read_stays_beside_the_next() {
+    let [mine, theirs] = ["C5", "D5"].map(|last| format!("G4:1 A4 B4 {last}\n"));
+    let file = format!("{BASS}{theirs}");
+    for how in ["new", "late"] {
+        let mut song = open("a.1", BASS);
+        change(&mut song, "C4:1 D4\n", &format!("C4:1 D4\n{mine}"));
+        let made = match how {
+            "new" => {
+                let now = SystemTime::now();
+                song.save_at(now).unwrap();
+                song.outside_at(&file, now)
+            }
+            _ => {
+                song.save().unwrap();
+                song.outside_before(&file, 1)
+            }
+        };
+        made.unwrap().unwrap();
+        assert!(song.text().contains(&mine) && song.text().contains(&theirs), "{how}: {}", song.text());
+        assert_eq!((song.text().len(), song.aside().len()), (file.len() + mine.len(), 0), "{how}");
+    }
+}
+
+/// Somebody puts a line in, saves, changes it and saves again, all in one moment, and
+/// somebody else's change comes in between. It's their own line, so it stands there once.
+#[test]
+fn who_changes_their_own_new_line_at_once_has_it_once() {
+    let now = SystemTime::now();
+    let mut song = open("a.1", BASS);
+    let [first, second] = ["C5", "D5"].map(|last| format!("{BASS}G4:1 A4 B4 {last}\n"));
+    song.outside_at(&first, now).unwrap().unwrap();
+    change(&mut song, "120", "90");
+    song.save_at(now).unwrap();
+    song.outside_at(&second, now).unwrap().unwrap();
+    assert_eq!((song.text(), song.aside().len()), (second.replace("120", "90").as_str(), 0));
 }
 
 /// Two saves in one breath. When the first is looked at, the file says something
@@ -888,7 +1044,7 @@ fn a_second_save_right_after_the_first_takes_nothing_back() {
     change(&mut room.songs[1], "C4", "E4");
     room.meet();
     let says = room.songs[0].save().unwrap().to_string();
-    room.songs[0].outside_before(&format!("# one\n{BASS}"), hash(BASS.as_bytes())).unwrap().unwrap();
+    room.songs[0].outside_before(&format!("# one\n{BASS}"), 1).unwrap().unwrap();
     room.songs[0].outside(&says.replace("D4", "F4")).unwrap().unwrap();
     room.meet();
     assert_eq!(room.text(), format!("# one\n{}", BASS.replace("C4", "E4").replace("D4", "F4")));
@@ -904,7 +1060,7 @@ fn what_stood_in_the_file_for_an_instant_may_have_been_read() {
         change(&mut song, "D4", "D4\n# two");
         song.save().unwrap();
         let first = format!("# one\n{BASS}");
-        song.outside_before(&first, hash(BASS.as_bytes())).unwrap().unwrap();
+        song.outside_before(&first, 1).unwrap().unwrap();
         if is_written {
             song.save().unwrap();
         }
@@ -928,31 +1084,10 @@ fn a_late_save_takes_back_nothing_that_came_after_it_was_opened() {
     change(&mut song, "D4", "F4");
     song.save().unwrap();
     let now = song.text().to_string();
-    song.outside_before(&BASS.replace("C4", "A4"), hash(BASS.as_bytes())).unwrap().unwrap();
+    song.outside_before(&BASS.replace("C4", "A4"), 1).unwrap().unwrap();
     assert_eq!((song.text(), song.aside().len()), (now.as_str(), 1));
-    song.outside_before(&format!("# late\n{BASS}"), hash(BASS.as_bytes())).unwrap().unwrap();
+    song.outside_before(&format!("# late\n{BASS}"), 1).unwrap().unwrap();
     assert_eq!((song.text(), song.aside().len()), (format!("# late\n{now}").as_str(), 1));
-    assert!(song.remembers(hash(BASS.as_bytes())) && !song.remembers(hash(b"bpm 90\n")));
-}
-
-/// Whoever had the file was killed right after they had heard a late save. The next one
-/// finds it where the file stood before, and has heard it from them already.
-#[test]
-fn a_late_save_that_two_find_one_after_the_other_comes_in_once() {
-    let mut room = Room::new(vec![open("file.1", BASS), open("file.2", BASS)], 1);
-    room.meet();
-    change(&mut room.songs[1], "C4", "E4");
-    room.meet();
-    room.songs[0].save().unwrap();
-    let late = format!("# late\n{BASS}");
-    room.songs[0].outside_before(&late, hash(BASS.as_bytes())).unwrap().unwrap();
-    change(&mut room.songs[1], "D4", "F4");
-    room.meet();
-    let text = format!("# late\n{}", BASS.replace("C4", "E4").replace("D4", "F4"));
-    assert_eq!(room.text(), text);
-    assert_eq!(room.songs[1].outside_before(&late, hash(BASS.as_bytes())).unwrap(), None);
-    room.meet();
-    assert_eq!(room.text(), text);
 }
 
 /// Somebody saves twice where the file stood before, and somebody else has it open there
@@ -963,37 +1098,35 @@ fn what_was_saved_late_and_then_once_more_comes_in_once() {
     change(&mut song, "C4", "E4");
     song.save().unwrap();
     let late = format!("# late\n{BASS}");
-    song.outside_before(&late, hash(BASS.as_bytes())).unwrap().unwrap();
-    song.outside_before(&late.replace("D4", "A2"), hash(BASS.as_bytes())).unwrap().unwrap();
+    song.outside_before(&late, 1).unwrap().unwrap();
+    song.outside_before(&late.replace("D4", "A2"), 1).unwrap().unwrap();
     let both = format!("# late\n{}", BASS.replace("C4", "E4").replace("D4", "A2"));
     assert_eq!((song.text(), song.aside().len()), (both.as_str(), 0));
     song.save().unwrap();
-    song.outside_before(&format!("{BASS}# end\n"), hash(BASS.as_bytes())).unwrap().unwrap();
+    song.outside_before(&format!("{BASS}# end\n"), 1).unwrap().unwrap();
     assert_eq!((song.text(), song.aside().len()), (format!("{both}# end\n").as_str(), 0));
 }
 
-/// Whoever had the file has heard two late saves, and is killed. The next one finds the
-/// second, and then a third.
+/// crow moves wren's line down in the file. Meanwhile lark has taken out the line above both,
+/// and with that wren's stands down there already. It stays, and stands there once.
 #[test]
-fn what_was_saved_late_twice_comes_in_once_for_the_next_one_too() {
-    let mut room = Room::new(vec![open("file.1", BASS), open("file.2", BASS)], 1);
+fn a_line_that_is_moved_to_where_it_stands_by_now_stays() {
+    let text = format!("{BASS}# one\n# two\n");
+    let mut room = Room::new(["crow.1", "lark.1", "wren.1"].map(|name| open(name, &text)).into(), 1);
     room.meet();
-    change(&mut room.songs[1], "C4", "E4");
-    room.meet();
-    room.songs[0].save().unwrap();
-    let first = format!("# late\n{BASS}");
-    let second = first.replace("D4", "A2");
-    for late in [&first, &second] {
-        room.songs[0].outside_before(late, hash(BASS.as_bytes())).unwrap().unwrap();
+    for (who, new) in ["# one\n# crow was here\n", "", "# one\n# wren\n"].into_iter().enumerate() {
+        change(&mut room.songs[who], "# one\n", new);
     }
+    // crow hears wren before lark
+    room.carry(1, 1, usize::MAX);
+    assert_eq!(room.songs[0].text(), format!("{BASS}# one\n# wren\n# crow was here\n# two\n"));
+    room.songs[0].save().unwrap();
     room.meet();
-    let text = second.replace("C4", "E4");
-    assert_eq!(room.text(), text);
-    assert_eq!(room.songs[1].outside_before(&second, hash(BASS.as_bytes())).unwrap(), None);
-    let third = format!("{second}# end\n");
-    room.songs[1].outside_before(&third, hash(BASS.as_bytes())).unwrap().unwrap();
+    let now = format!("{BASS}# crow was here\n# wren\n# two\n");
+    assert_eq!(room.text(), now);
+    room.songs[0].outside(&format!("{BASS}# one\n# crow was here\n# wren\n# two\n")).unwrap();
     room.meet();
-    assert_eq!(room.text(), format!("{text}# end\n"));
+    assert_eq!(room.text(), now);
 }
 
 /// It has been saved so often since that whole copies of it all would be too
@@ -1056,7 +1189,7 @@ fn what_takes_the_whole_song_away_counts_the_second_time() {
         let mut room = Room::new(vec![open("a.1", BASS), open("b.1", BASS)], 1);
         room.meet();
         assert!(room.songs[0].takes_all(wants) && !room.songs[0].takes_all(&BASS.replace("C4", "E4")));
-        room.songs[0].ask(wants, false).unwrap();
+        room.songs[0].ask(wants).unwrap();
         room.meet();
         assert_eq!(room.text(), BASS);
         for song in &room.songs {
@@ -1111,7 +1244,7 @@ fn a_plan_is_a_song_until_something_sounds() {
     room.meet();
     assert!(!room.songs[0].takes_all(&format!("{plan}{BASS}")));
     assert!(room.songs[0].takes_all(BASS));
-    room.songs[0].ask(BASS, false).unwrap();
+    room.songs[0].ask(BASS).unwrap();
     room.meet();
     assert_eq!(room.text(), plan);
 }
@@ -1188,8 +1321,8 @@ fn a_person_can_read_the_lines() {
     otter.edit(1, &[swap(BASS, "C4", "E4"), splice(27, "", "R:2\n")]).unwrap();
     let (to, from) = (otter.connect(), lark.connect());
     let hello = lark.lines(from);
-    assert_eq!(hello, ["patina 2 lark.9q2a has nothing"]);
-    assert!(otter.lines(to)[0].starts_with("patina 2 otter.k3x9 has 27 "));
+    assert_eq!(hello, ["patina 4 lark.9q2a has nothing"]);
+    assert!(otter.lines(to)[0].starts_with("patina 4 otter.k3x9 has 27 "));
     otter.hear(to, &hello[0]).unwrap();
     assert_eq!(otter.lines(to), [r#"song "bpm 120\ntrack bass\nC4:1 D4\n""#, "ready"]);
     otter.hear(to, "ready").unwrap();
@@ -1263,11 +1396,11 @@ fn broken_and_lying_lines_are_refused() {
     }
     for (line, why) in [
         ("patina 1 c.1 has nothing", OtherVersion),
-        ("patina 3 c.1 has nothing", OtherVersion),
-        ("patina 2 a.1 has nothing", SameName),
-        ("patina 2 c/1 has nothing", Unclear),
-        ("patina 2 c.1", Unclear),
-        ("patina 2 c.1 has 27 0", OtherSong),
+        ("patina 99 c.1 has nothing", OtherVersion),
+        ("patina 4 a.1 has nothing", SameName),
+        ("patina 4 c/1 has nothing", Unclear),
+        ("patina 4 c.1", Unclear),
+        ("patina 4 c.1 has 27 0", OtherSong),
         (r#"edit 2 b.1/2 | start@22 "1" => "2""#, Unclear),
     ] {
         let link = song.connect();
@@ -1290,7 +1423,7 @@ fn another_version_hears_nothing_of_the_song() {
     let mut song = open("a.1", BASS);
     let link = song.connect();
     let hello = song.lines(link);
-    assert!(hello.len() == 1 && hello[0].starts_with("patina 2 a.1 has 27 "), "{hello:?}");
+    assert!(hello.len() == 1 && hello[0].starts_with("patina 4 a.1 has 27 "), "{hello:?}");
     assert_eq!(song.hear(link, "patina 1 b.1 has nothing"), Err(Refused::OtherVersion));
     song.edit(1, &[swap(BASS, "C4", "E4")]).unwrap();
     assert_eq!((song.lines(link), song.is_linked(link)), (vec![], false));
@@ -1308,7 +1441,7 @@ fn lines_broken_at_random_do_no_harm() {
     session.end();
     let writer = &mut session.room.songs[0];
     let link = writer.connect();
-    writer.hear(link, "patina 2 x.1 has nothing").unwrap();
+    writer.hear(link, "patina 4 x.1 has nothing").unwrap();
     let lines = writer.lines(link);
     assert!(lines.len() > 50);
     let mut rng = Rng::new(seed(3));
@@ -1333,7 +1466,7 @@ fn lines_broken_at_random_do_no_harm() {
         }
         let mut song = Song::join("y.1");
         let link = song.connect();
-        song.hear(link, "patina 2 x.1 has nothing").unwrap();
+        song.hear(link, "patina 4 x.1 has nothing").unwrap();
         song.hear(link, &lines[1..line].join("\n")).unwrap();
         let before = song.text().to_string();
         if song.hear(link, &words.join(" ")).is_err() {

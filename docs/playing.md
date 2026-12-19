@@ -80,7 +80,8 @@ This is for Windows and Linux for now: the Mac app can't listen yet.
 On that picture, point at a track, hold Tab, sing, and let go. What you sang stands there as
 notes, on the track's own instrument, and is heard from the next time the music comes by. A
 tap on Tab does the same with free hands, until the next one. Escape forgets it, Cmd-Z takes
-it out again. If the song stands still, Tab starts it from where the pointer is.
+it out again. If the song stands still, Tab starts it from where the pointer is. Whoever has
+the song open with you sees it as one change of yours.
 
 - **Notes** go to the octave the track plays in, so a bass line can be hummed where your voice is.
 - **On a drum machine's track** do the drums with your mouth. If all your hits sound alike, a pen on the table for example, they are the drum whose row you point at.

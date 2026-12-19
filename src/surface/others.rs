@@ -1,8 +1,9 @@
 // The others in the song: whose a change is, and where somebody is at work.
 //
 // Everyone has a colour. What is new of theirs glows in it, and their name stands
-// beside what they changed last, for ten seconds. If that is out of sight, the name
-// stands at that edge of the window and points there: the view is yours, and nobody
+// beside what they changed last, for ten seconds, or until nothing of that stands any
+// more. It rests while a sentence there says it already. If that is out of sight, the
+// name stands at that edge of the window and points there: the view is yours, and nobody
 // moves it. A line without a note stands for its whole track, and for what lies nowhere in
 // the picture (a tempo, a comment) no name is shown.
 //
@@ -10,6 +11,10 @@
 // too, just as Enter would put it in; it goes when something else comes there, or when you
 // have had time to read it and have gone on. If its place isn't there any more, the words
 // say so, and there is no outline.
+//
+// If somebody saves the file from an old copy, what others had changed since stays. That is
+// said there, for as long as a name, and with the pointer on these words Backspace brings
+// back what the copy still had.
 //
 // If two changes fit one by one and nobody can read them together, Enter throws the last
 // one back, whoever made it. The words at the top say so.
@@ -20,18 +25,19 @@
 
 use super::band::{notes_of, Band, Body, Score};
 use super::paint::{self, Lamp, Metal, View, BRASS, LEFT};
-use super::{sign, Page, Sign, LEAST, YOU};
+use super::{say, sign, Page, Sign, LEAST, YOU};
 use crate::hand::{put, Hand, Splice};
 use crate::live::wish::{abouts, About};
-use crate::live::{called, Aside, Change};
+use crate::live::{called, Aside, Change, Stays};
+use crate::look;
 use crate::metal::{mix, rgb};
 use crate::panel::TXT_LOW;
-use crate::song::places::Step;
+use crate::song::places::{By, Step};
 use eframe::egui::{
     self, epaint::TextShape, pos2, text::LayoutJob, vec2, Color32, CornerRadius, Event, FontId, Galley, Key, Mesh, Modifiers,
     Painter, Pos2, Rect, Shape, Stroke, TextFormat, Vec2,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -124,6 +130,20 @@ struct Held {
     beside: Option<Vec2>,
 }
 
+/// What stands though a save in the file still had what was there before.
+struct Stood {
+    makers: Vec<String>,
+    edits: Vec<usize>,
+    /// Whose it is, in their colour, and what there is to say.
+    by: (String, Color),
+    says: String,
+    spots: Vec<Spot>,
+    since: Option<f64>,
+    beside: Option<Vec2>,
+    /// Where the words are.
+    seen: Option<Rect>,
+}
+
 /// The others, and what of theirs one still sees.
 pub(super) struct Others {
     me: String,
@@ -131,6 +151,8 @@ pub(super) struct Others {
     colors: Vec<(String, usize)>,
     names: Vec<Name>,
     held: Vec<Held>,
+    stood: Vec<Stood>,
+    pointer: Option<Pos2>,
     /// The changes that were set aside and are known.
     known: HashSet<usize>,
     /// The song before the last change.
@@ -156,6 +178,7 @@ impl Page {
         });
         keep_off.extend(self.in_hand(view).map(|form| Rect::from_points(&form.outline())));
         let now = window.input(|i| i.time);
+        self.others.pointer = self.pointed.filter(|_| self.drag.is_none());
         // (Enter is for one at a time)
         let enter = self.others.again().filter(|_| self.torn.is_none());
         if let Some(next) = self.others.draw(painter, view, &self.score, &keep_off, enter, now) {
@@ -204,6 +227,8 @@ impl Others {
             colors: Vec::new(),
             names: Vec::new(),
             held: Vec::new(),
+            stood: Vec::new(),
+            pointer: None,
             known: aside.iter().map(|aside| aside.edit).collect(),
             was: (Arc::clone(hand), Arc::clone(score)),
             now: 0.0,
@@ -249,8 +274,16 @@ impl Others {
             let now = self.now;
             self.held.retain(|held| held.edit.is_some() && held.since.map_or(true, |since| now - since < STAYS));
         }
-        for change in changes.iter().filter(|change| !change.yours) {
-            let there = spots(&change.at, &self.was, hand, score);
+        if self.was.0.text != hand.text && !self.names.is_empty() {
+            let notes = hand.steps.iter().filter(|step| notes_of(step).is_some());
+            let there: HashSet<_> = notes.flat_map(|step| spots_of(step, score, false)).map(|spot| spot.id()).collect();
+            // (what is no note, a name just stands at)
+            let stands = |spot: &Spot| spot.body.key.is_none() || there.contains(&spot.id()) != spot.gone;
+            self.names.retain(|name| name.spots.iter().any(stands));
+        }
+        let gaps = gaps(changes, &self.was.0.text, &hand.text);
+        for (change, gaps) in changes.iter().zip(&gaps).filter(|(change, _)| !change.yours) {
+            let there = spots(&change.at, gaps, &self.was, hand, score);
             self.stand(&change.who, there, None);
         }
         self.set_aside(aside, hand, score);
@@ -267,7 +300,7 @@ impl Others {
 
     fn set_aside(&mut self, all: &[Aside], hand: &Arc<Hand>, score: &Arc<Score>) {
         let stands = |aside: &Aside| aside.puts.iter().map(|s| s.old.clone()).collect::<Vec<_>>();
-        let there = |aside: &Aside| spots(&[aside.at.clone()], &(Arc::clone(hand), Arc::clone(score)), hand, score);
+        let there = |aside: &Aside| spots(&[aside.at.clone()], &[], &(Arc::clone(hand), Arc::clone(score)), hand, score);
         // (what I took back can't be put in: it is no change of its own. Nor can a note
         // whose place isn't there any more)
         let would = |aside: &Aside| {
@@ -337,12 +370,49 @@ impl Others {
             edit: None,
             by: (named(by), self.color(by)),
             says: " has changed this since. Cmd-Z again for the one before.".into(),
-            spots: spots(&[at], &(Arc::clone(hand), Arc::clone(score)), hand, score),
+            spots: spots(&[at], &[], &(Arc::clone(hand), Arc::clone(score)), hand, score),
             would: None,
             stood: Vec::new(),
             since: None,
             beside: None,
         });
+    }
+
+    /// All that stands though the last save in the file still had what was there before. If
+    /// that save `is_new` it is said, for as long as a name stands, and not once more. What
+    /// isn't among it any more has been changed since: then there is nothing to choose.
+    pub fn stand_by(&mut self, all: &[Stays], is_new: bool, hand: &Arc<Hand>, score: &Arc<Score>) {
+        let mut before = std::mem::take(&mut self.stood);
+        for stays in all {
+            let known = before.iter().position(|stood| !is_new && stood.makers == stays.makers).map(|k| before.remove(k));
+            if known.is_none() && !is_new {
+                continue;
+            }
+            let (since, beside, seen) = known.map_or((None, None, None), |stood| (stood.since, stood.beside, stood.seen));
+            let ink = stays.makers.iter().find(|who| **who != self.me).unwrap_or(&self.me);
+            self.stood.push(Stood {
+                makers: stays.makers.clone(),
+                edits: stays.edits.clone(),
+                by: (self.owners(&stays.makers), self.color(ink)),
+                says: what_stays(&stays.at, hand),
+                spots: spots(&stays.at, &[], &(Arc::clone(hand), Arc::clone(score)), hand, score),
+                since,
+                beside,
+                seen,
+            });
+        }
+    }
+
+    /// `Lark's`, `Lark's and Wren's`, `Your`
+    fn owners(&self, makers: &[String]) -> String {
+        let owner = |who: &String| if *who == self.me { "your".to_string() } else { named(who) + "'s" };
+        capital(&and(&makers.iter().map(owner).collect::<Vec<_>>()))
+    }
+
+    /// The changes that the words at this place are about.
+    pub fn stays_at(&self, at: Pos2) -> Option<Vec<usize>> {
+        let stood = self.stood.iter().find(|stood| stood.seen.is_some_and(|r| r.contains(at)))?;
+        Some(stood.edits.clone())
     }
 
     /// Does a change of yours wait on this track, between these beats? What is said about it
@@ -379,7 +449,8 @@ impl Others {
         let over = |since: Option<f64>| since.is_some_and(|since| now - since >= STAYS + FADES);
         self.names.retain(|name| !over(name.since));
         self.held.retain(|held| held.would.is_some() || !over(held.since));
-        if self.names.is_empty() && self.held.is_empty() {
+        self.stood.retain(|stood| !over(stood.since));
+        if self.names.is_empty() && self.held.is_empty() && self.stood.is_empty() {
             return None;
         }
         let mut next = f64::INFINITY;
@@ -390,6 +461,8 @@ impl Others {
         };
         let mut room = Room::around(view, score, keep_off);
         let mut reads = false;
+        // (who is named in a sentence already, and where)
+        let mut said = Vec::new();
         for held in &mut self.held {
             let Some(goal) = Goal::of(&held.spots, view, score) else { continue };
             if goal.away.is_none() {
@@ -403,7 +476,28 @@ impl Others {
             let says = if waits { first(&held.says) } else { &held.says };
             let words = words(painter, &[(&held.by.0, held.by.1.ink()), (says, YOU)], 16.0 + 4.0 * view.z);
             let shows = if held.would.is_some() { 1.0 } else { shows(held.since) };
-            held.beside = goal.say(painter, &mut room, words, held.by.1.ink(), shows, held.beside);
+            let seen = goal.say(painter, &mut room, words, held.by.1.ink(), shows, held.beside);
+            held.beside = seen.map(|r| goal.beside(r));
+            if seen.is_some() {
+                said.push((held.by.0.clone(), goal.to.expand(SQUARE)));
+            }
+        }
+        for stood in &mut self.stood {
+            let is_pointed = stood.seen.take().zip(self.pointer).is_some_and(|(r, at)| r.contains(at));
+            let Some(goal) = Goal::of(&stood.spots, view, score) else { continue };
+            if goal.away.is_none() {
+                stood.since.get_or_insert(now);
+            }
+            // (they don't go from under the pointer: the key would be for something else then)
+            if is_pointed {
+                stood.since = stood.since.map(|since| since.max(now - STAYS + 0.5));
+            }
+            let words = words(painter, &[(&stood.by.0, stood.by.1.ink()), (&stood.says, YOU)], 16.0 + 2.0 * view.z);
+            stood.seen = goal.say(painter, &mut room, words, stood.by.1.ink(), shows(stood.since), stood.beside);
+            stood.beside = stood.seen.map(|r| goal.beside(r));
+            if stood.seen.is_some() {
+                said.extend(stood.makers.iter().map(|who| (named(who), goal.to.expand(SQUARE))));
+            }
         }
         for name in &mut self.names {
             let shows = shows(name.since);
@@ -419,9 +513,14 @@ impl Others {
             for spot in name.spots.iter().filter(|spot| spot.gone) {
                 spot.outline(painter, view, score, ink.gamma_multiply(0.7 * shows));
             }
+            let who = named(&name.who);
+            if name.but.is_none() && said.iter().any(|(by, there)| *by == who && there.intersects(goal.to)) {
+                continue;
+            }
             let but = name.but.as_ref().map_or(String::new(), |but| format!(", but {but}"));
-            let words = words(painter, &[(&named(&name.who), ink), (&but, TXT_LOW)], 16.0 + 2.0 * view.z);
-            name.beside = goal.say(painter, &mut room, words, ink, shows, name.beside);
+            let words = words(painter, &[(&who, ink), (&but, TXT_LOW)], 16.0 + 2.0 * view.z);
+            let seen = goal.say(painter, &mut room, words, ink, shows, name.beside);
+            name.beside = seen.map(|r| goal.beside(r));
         }
         if reads {
             next = next.min(0.033);
@@ -443,6 +542,57 @@ fn yours(puts: &[Splice], hand: &Hand) -> String {
         0 | 1 => "yours".to_string(),
         2 => "both of yours".to_string(),
         n => format!("all {n} of yours"),
+    }
+}
+
+/// ` bar 8 stays: the file's save still had the old one. Delete brings the old one back.`
+fn what_stays(at: &[Range<usize>], hand: &Hand) -> String {
+    let bars = bars_in(at, hand);
+    let (all, one) = match bars.len() {
+        0 => return format!(" change stays: the file's save didn't have it. {} takes it out.", say::BACK),
+        1 => ("bar", "the old one"),
+        _ => ("bars", "the old ones"),
+    };
+    let stay = if bars.len() == 1 { "stays" } else { "stay" };
+    format!(" {all} {} {stay}: the file's save still had {one}. {} brings {one} back.", runs(&bars), say::BACK)
+}
+
+/// The bars in which these places of the text play. Where something went, it is the step
+/// behind it, or else the one before.
+fn bars_in(at: &[Range<usize>], hand: &Hand) -> BTreeSet<u32> {
+    let steps = || hand.steps.iter().filter(|step| step.by != By::Lane);
+    let mut bars = BTreeSet::new();
+    for at in at {
+        let mut there: Vec<&Step> = steps().filter(|step| at.start < step.place.to && step.place.from < at.end).collect();
+        if there.is_empty() {
+            let line = |place: usize| hand.text[..place].matches('\n').count();
+            let near = steps().filter(|step| line(step.place.from) == line(at.start));
+            let far = |step: &&Step| (step.place.from < at.start, step.place.from.abs_diff(at.start));
+            there.extend(near.min_by_key(far));
+        }
+        bars.extend(there.iter().map(|step| look::bar(&hand.song.clock.bars, step.beat)));
+    }
+    bars
+}
+
+/// `3`, `1-4 and 8`
+fn runs(bars: &BTreeSet<u32>) -> String {
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for bar in bars {
+        match runs.last_mut() {
+            Some((_, last)) if *last + 1 == *bar => *last = *bar,
+            _ => runs.push((*bar, *bar)),
+        }
+    }
+    let run = |(from, to): &(u32, u32)| if from == to { from.to_string() } else { format!("{from}-{to}") };
+    and(&runs.iter().map(run).collect::<Vec<_>>())
+}
+
+/// `a`, `a and b`, `a, b and c`
+fn and(all: &[String]) -> String {
+    match all {
+        [before @ .., last] if !before.is_empty() => format!("{} and {last}", before.join(", ")),
+        _ => all.concat(),
     }
 }
 
@@ -525,9 +675,49 @@ fn lost(was: &str, is: &str) -> Range<usize> {
     from..was.len() - behind
 }
 
-/// What stands in these places of the text; if there are no notes, those that were there;
-/// and otherwise the track that the line belongs to, or the song.
-fn spots(at: &[Range<usize>], was: &(Arc<Hand>, Arc<Score>), hand: &Hand, score: &Score) -> Vec<Spot> {
+/// Where each of these changes took something out of the text that `was`.
+fn gaps(changes: &[Change], was: &str, is: &str) -> Vec<Vec<Range<usize>>> {
+    // (one of them has changed what another one brought: that never stood here)
+    let all_of_it = || vec![vec![lost(was, is)]; changes.len()];
+    if changes.iter().any(|change| change.at.len() != change.gone.len()) {
+        return all_of_it();
+    }
+    let pieces = |(i, change): (usize, &Change)| {
+        let all = change.at.iter().cloned().zip(change.gone.iter().cloned());
+        all.map(|(at, gone)| (i, at, gone)).collect::<Vec<_>>()
+    };
+    let mut all: Vec<_> = changes.iter().enumerate().flat_map(pieces).collect();
+    all.sort_by_key(|(_, at, _)| (at.start, at.end));
+    let (mut gaps, mut come, mut went) = (vec![Vec::new(); changes.len()], 0, 0);
+    for (i, at, gone) in all {
+        let from = (at.start + went).checked_sub(come);
+        (come, went) = (come + at.len(), went + gone.len());
+        let gap = from.map(|from| from..from + gone.len()).filter(|gap| was.get(gap.clone()) == Some(&gone[..]));
+        let Some(gap) = gap else { return all_of_it() };
+        gaps[i].push(with_its_group(was, gap));
+    }
+    gaps
+}
+
+/// Behind a group stands how often it is played, and whoever changes that takes out notes
+/// of the group.
+fn with_its_group(text: &str, gap: Range<usize>) -> Range<usize> {
+    let before = text[..gap.start].trim_end_matches(|c: char| c.is_ascii_digit());
+    let before = before.strip_suffix('x').unwrap_or(before);
+    let mut open = 0;
+    let bracket = before.char_indices().rev().find(|(_, c)| {
+        open += (*c == ')') as i32 - (*c == '(') as i32;
+        open == 0
+    });
+    match bracket.filter(|_| before.ends_with(')')) {
+        Some((at, _)) => at..gap.end,
+        None => gap,
+    }
+}
+
+/// What stands in these places of the text; if there are no notes, those that stood in the
+/// gaps; and otherwise the track that the line belongs to, or the song.
+fn spots(at: &[Range<usize>], gaps: &[Range<usize>], was: &(Arc<Hand>, Arc<Score>), hand: &Hand, score: &Score) -> Vec<Spot> {
     let on = |step: &Step, at: &Range<usize>| at.start < step.place.to && step.place.from < at.end;
     let there: Vec<&Step> = hand.steps.iter().filter(|step| at.iter().any(|at| on(step, at))).collect();
     let all = |steps: &[&Step]| steps.iter().flat_map(|step| spots_of(step, score, false)).collect::<Vec<_>>();
@@ -537,9 +727,9 @@ fn spots(at: &[Range<usize>], was: &(Arc<Hand>, Arc<Score>), hand: &Hand, score:
     }
     let (before, lay) = was;
     if before.text != hand.text {
-        let gap = lost(&before.text, &hand.text);
         let still: HashSet<Sign> = hand.steps.iter().filter_map(sign).collect();
-        let went = before.steps.iter().filter(|step| on(step, &gap) && sign(step).is_some_and(|sign| !still.contains(&sign)));
+        let went = before.steps.iter().filter(|step| gaps.iter().any(|gap| on(step, gap)));
+        let went = went.filter(|step| sign(step).is_some_and(|sign| !still.contains(&sign)));
         let gone: Vec<Spot> = went.flat_map(|step| spots_of(step, lay, true)).filter(|spot| spot.band(score).is_some()).collect();
         if !gone.is_empty() {
             return gone;
@@ -571,6 +761,13 @@ fn spots(at: &[Range<usize>], was: &(Arc<Hand>, Arc<Score>), hand: &Hand, score:
 }
 
 impl Spot {
+    /// The same for the same note, wherever it stands in the text.
+    fn id(&self) -> (Option<String>, [i64; 3], u32) {
+        let whole = |x: f64| (x * 1e4).round() as i64;
+        let body = &self.body;
+        (self.track.clone(), [body.beat, body.end, body.key.unwrap_or(-1.0)].map(whole), body.vel.to_bits())
+    }
+
     fn band<'a>(&self, score: &'a Score) -> Option<(usize, &'a Band)> {
         score.bands.iter().enumerate().find(|(_, band)| self.track.as_ref() == Some(&band.name))
     }
@@ -638,8 +835,13 @@ impl Goal {
         beside.hypot(over) + 0.1 * (r.left() - self.to.left()).abs() + below
     }
 
-    /// Say it at the nearest free place, or where it was. How far that is from here.
-    fn say(&self, painter: &Painter, room: &mut Room, words: Arc<Galley>, ink: Color32, shows: f32, was: Option<Vec2>) -> Option<Vec2> {
+    /// How far that is from here.
+    fn beside(&self, r: Rect) -> Vec2 {
+        r.left_top() - self.to.left_top()
+    }
+
+    /// Say it at the nearest free place, or where it was.
+    fn say(&self, painter: &Painter, room: &mut Room, words: Arc<Galley>, ink: Color32, shows: f32, was: Option<Vec2>) -> Option<Rect> {
         let (pad, arrow) = (vec2(8.0, 3.0), self.away.map_or(0.0, |_| 16.0));
         let size = words.size() + 2.0 * pad + vec2(arrow, 0.0);
         let was = was.map(|was| self.to.left_top() + was);
@@ -662,7 +864,7 @@ impl Goal {
         }
         let at = pos2(left, r.top() + pad.y);
         painter.add(TextShape::new(at, words, ink).with_opacity_factor(shows));
-        Some(r.left_top() - self.to.left_top())
+        Some(r)
     }
 }
 

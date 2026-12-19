@@ -1335,14 +1335,16 @@ pub fn load_song_with_patch(path: &str, patch: Option<&str>) -> Result<Song, Str
             name, path
         ));
     }
-    let text = text_of(std::path::Path::new(path)).map_err(|e| format!("could not read song file {e}"))?;
+    let text = text_of(path).map_err(|e| format!("could not read song file {e}"))?;
     read_song(path, &text)
 }
 
-/// What a song's file says. If a byte in it is no text (from an old editor, or a disk that
+/// What a song's file says. If Patina was stopped just when it gave its place to a new text, it gets
+/// its name back first (src/aside.rs). If a byte in it is no text (from an old editor, or a disk that
 /// fails), this says where it is, so that somebody can mend it.
-pub(crate) fn text_of(path: &std::path::Path) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+pub fn text_of(path: impl AsRef<std::path::Path>) -> Result<String, String> {
+    let path = path.as_ref();
+    let bytes = crate::aside::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     String::from_utf8(bytes).map_err(|e| {
         let good = String::from_utf8_lossy(&e.as_bytes()[..e.utf8_error().valid_up_to()]);
         let (line, before) = good.split('\n').enumerate().last().unwrap_or((0, ""));
@@ -5603,7 +5605,9 @@ fn file_named(name: &str, folder: Option<&std::path::Path>) -> Result<String, St
         Some(rest) => rest.strip_suffix('"').ok_or_else(|| format!("{name}: no closing quote"))?,
         None => name,
     };
-    let beside = folder.map(|f| f.join(name)).filter(|p| p.exists());
+    crate::live::fence::lets(name)?;
+    // (behind the fence only the song's folder counts, even for what isn't there)
+    let beside = folder.map(|f| f.join(name)).filter(|p| crate::live::fence::is_up() || p.exists());
     Ok(beside.and_then(|p| Some(p.to_str()?.to_string())).unwrap_or_else(|| name.to_string()))
 }
 

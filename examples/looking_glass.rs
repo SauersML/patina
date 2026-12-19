@@ -205,7 +205,7 @@ struct Scene {
     /// so every meter has something to say.
     playing: bool,
     sky: bool,
-    /// The text of the sound that is chosen, if not the one the window comes on in.
+    /// The text of the sound that is chosen, if not Init.
     patch: &'static str,
     /// Opened with this song. It plays, or waits if `--keys` offers its tracks.
     song: &'static str,
@@ -247,7 +247,7 @@ fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
         }
     }
     let vm = Arc::new(Mutex::new(engine));
-    let mut ui = if scene.song.is_empty() { SynthUI::new(vm.clone()) } else { SynthUI::over_a_song(vm.clone()) };
+    let mut ui = SynthUI::new(vm.clone());
     ui.set_gpu_available(gpu);
     ui.show_sky(scene.sky);
     ui.set_midi_missing(!scene.keys.is_empty());
@@ -471,7 +471,7 @@ fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f
         if n == 12 && !front {
             std::fs::write(&file, &text).expect("write the song");
         }
-        // (somebody else's change comes by itself)
+        // (somebody else's change comes by itself, and is read beside the window)
         if (12..16).contains(&n) {
             std::thread::sleep(std::time::Duration::from_millis(150));
         }

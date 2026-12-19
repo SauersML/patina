@@ -48,7 +48,12 @@ impl eframe::App for SynthApp {
         self.draw(ctx);
     }
 
+    /// It can take two seconds to leave a song that has just been changed: what somebody
+    /// is saving right now still counts. Nobody has to hear or see that.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.sound.outlet = None;
+        #[cfg(target_os = "macos")]
+        out_of_sight();
         self.ui.leave();
     }
 }
@@ -91,6 +96,10 @@ impl SynthApp {
             None => self.go_on_opening(Duration::ZERO),
         }
         self.ui.update(ctx);
+        // (its picture would stand still until the song has been left)
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
     }
 
     /// Somebody opens this song in the window that is there: it takes the place of what
@@ -271,7 +280,7 @@ impl Order {
         };
         let seen = self.watch.then(|| patina::watch::look(path));
         // (the surface says this text when Space is pressed, and it need not be read again)
-        let text = self.surface.then(|| std::fs::read_to_string(path).ok()).flatten();
+        let text = self.surface.then(|| song::text_of(path).ok()).flatten();
         let mut read = match &text {
             Some(text) => song::read_song(path, text)?,
             None => song::load_song_with_patch(path, self.patch.as_deref())?,
@@ -953,6 +962,25 @@ fn without_services() {
     }
 }
 
+/// Cmd-Q ends the program without asking the window to close first. The window goes, and
+/// who was there before Patina is in front again.
+#[cfg(target_os = "macos")]
+fn out_of_sight() {
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    let Some(here) = objc2_foundation::MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(here);
+    for window in &app.windows() {
+        window.orderOut(None);
+    }
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    // A window that has been told to go still stands there until the program is idle, and
+    // that would be once the song has been left.
+    // SAFETY: what this thread has asked of the screen, on this thread
+    unsafe {
+        let _: () = objc2::msg_send![objc2::class!(CATransaction), flush];
+    }
+}
+
 /// Why there is no window, for whoever wanted one.
 fn no_window(why: &eframe::Error) -> String {
     use egui_wgpu::WgpuError;
@@ -1207,6 +1235,9 @@ USAGE:
     patina --sounds <dir>                    every sound of the bank as a preset of the
                                              Audio Unit, and patina.json: sounds and
                                              knobs for a program that sets them
+    patina join <song> [--as <NAME>]         write a song together with everyone
+                                             who has it open, in a file of your
+                                             own (patina join --help)
     patina feel <song | file.wav> [options]  what a body under the subwoofer would
                                              feel (patina feel --help)
     patina listen <song> [options]           a song in numbers and words: levels by
@@ -1229,7 +1260,7 @@ RENDER OPTIONS (also the `bounce` example's):
 {render}
 {audition}
 
-THE MANUAL of this version, how to write a song first of all:
+THE MANUAL of this version, how to write a song first of all: patina songs, or
     https://github.com/SauersML/patina/blob/v{version}/docs/songs.md";
 
 fn usage() -> String {
@@ -1323,6 +1354,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // note table, before/after and checks (src/tune)
     if args.get(1).map(String::as_str) == Some("tune") {
         return patina::tune::cli::cli(&args[2..]).map_err(Into::into);
+    }
+    // `patina songs`: how a song is written, for whoever has only the app
+    if args.get(1).map(String::as_str) == Some("songs") {
+        // (who wants only the first lines, as `head` does, closes the pipe)
+        let _ = std::io::Write::write_all(&mut std::io::stdout(), include_bytes!("../docs/songs.md"));
+        return Ok(());
+    }
+    // `patina join <x.song> --as lark`: one of several who write a song, with
+    // a file of its own or at the end of a pipe (src/live/join.rs)
+    if args.get(1).map(String::as_str) == Some("join") {
+        return patina::live::join::cli(&args[2..]).map_err(Into::into);
     }
     // `patina patches [words]`: the patch library (src/patches.rs)
     if args.get(1).map(String::as_str) == Some("patches") {

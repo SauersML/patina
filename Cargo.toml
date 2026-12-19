@@ -84,14 +84,16 @@ egui = { version = "0.31", optional = true }
 # has. Cargo gave it cpal's older one, and wgpu-hal did not compile.)
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "24", optional = true, default-features = false, features = ["dx12"] }
+# The sockets of src/live/door.rs, which Rust offers everywhere else
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
 
 # The menu that winit puts up, see `without_services` in src/main.rs, and a song that
 # is opened in the Finder, see src/finder.rs: the versions winit has
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.5.1", optional = true }
 objc2 = { version = "0.5.2", optional = true }
-objc2-app-kit = { version = "0.2.2", optional = true, features = ["NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
-objc2-foundation = { version = "0.2.2", optional = true, features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSString", "NSThread", "NSURL"] }
+objc2-app-kit = { version = "0.2.2", optional = true, features = ["NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSWindow"] }
+objc2-foundation = { version = "0.2.2", optional = true, features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSEnumerator", "NSNotification", "NSString", "NSThread", "NSURL"] }
 
 # examples/looking_glass.rs, which photographs the panels headlessly; eframe
 # already builds both
@@ -109,6 +111,11 @@ required-features = ["plugin", "editor"]
 name = "au_window"
 harness = false
 required-features = ["au"]
+
+# Starts the app itself
+[[test]]
+name = "live_processes"
+required-features = ["app"]
 
 [[example]]
 name = "looking_glass"

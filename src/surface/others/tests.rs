@@ -272,7 +272,8 @@ fn what_was_set_aside_stands_there_and_enter_puts_it_in() {
     room.talk();
     assert!(room.hand.text.contains("D5:4"));
     let seen = room.look(0.0);
-    assert_eq!(seen.said(), ["Wren was first. Enter puts yours there.", "Wren"]);
+    // (the sentence says the name already)
+    assert_eq!(seen.said(), ["Wren was first. Enter puts yours there."]);
     assert_eq!(room.others.again(), Some(mine));
     // Mine is five semitones over what stands there now
     let keys = room.score.bands.iter().find(|band| band.name == "keys").unwrap();
@@ -441,9 +442,61 @@ fn what_stays_is_said_at_its_note() {
     let Err(crate::live::Refused::Changed(by, at)) = room.songs[0].undo() else { panic!("it was taken back") };
     room.others.stays(&by, at, &room.hand, &room.score);
     let seen = room.look(0.0);
-    assert_eq!(seen.said(), ["Wren has changed this since. Cmd-Z again for the one before.", "Wren"]);
+    assert_eq!(seen.said(), ["Wren has changed this since. Cmd-Z again for the one before."]);
     assert!(gap(seen.grounds[0], room.note(4.0)) < 12.0);
     assert!(room.look(0.1 + STAYS + FADES).words.is_empty());
+}
+
+/// It is said as long as a name stands, but doesn't go from under the pointer. It is not
+/// said again for the same save, and it goes at once when there is nothing to choose.
+#[test]
+fn what_a_save_did_not_know_is_said_for_a_while() {
+    let mut room = Room::new("ada.1", SONG);
+    let edit = room.change(1, "C5:4", "G5:4");
+    room.talk();
+    let at = room.songs[0].text().find("G5:4").unwrap();
+    let stays = [Stays { makers: vec!["wren.1".into()], edits: vec![edit], at: vec![at..at + 4] }];
+    let says = format!("Wren's bar 2 stays: the file's save still had the old one. {} brings the old one back.", say::BACK);
+    let stand_by = |room: &mut Room, stays: &[Stays], is_new| room.others.stand_by(stays, is_new, &room.hand, &room.score);
+    let is_said = |room: &mut Room, now: f64| room.look(now).said().contains(&says.as_str());
+
+    stand_by(&mut room, &stays, true);
+    assert!(is_said(&mut room, 0.0));
+    assert_eq!(room.look(0.0).said(), [says.as_str()], "the sentence says the name already");
+    let r = room.others.stood[0].seen.unwrap();
+    assert!(gap(r, room.note(4.0)) < 80.0, "{r:?}");
+    assert_eq!((room.others.stays_at(r.center()), room.others.stays_at(room.note(4.0).center())), (Some(vec![edit]), None));
+    stand_by(&mut room, &stays, false);
+    assert!(is_said(&mut room, 0.5 * STAYS));
+    assert!(!is_said(&mut room, 0.1 + STAYS + FADES));
+    stand_by(&mut room, &stays, false);
+    assert!(!is_said(&mut room, 0.2 + STAYS + FADES), "once more for the same save");
+
+    stand_by(&mut room, &stays, true);
+    assert!(is_said(&mut room, 100.0));
+    room.others.pointer = Some(room.others.stood[0].seen.unwrap().center());
+    for second in 1..30 {
+        assert!(is_said(&mut room, 100.0 + second as f64), "gone after {second}");
+    }
+    stand_by(&mut room, &[], false);
+    assert!(!is_said(&mut room, 130.0));
+}
+
+#[test]
+fn what_stays_is_named_by_its_bars() {
+    let hand = Hand::read("bpm 120\ntrack a patch=init\n(C4:1)x16\nD4:4 E4:4\n", None).unwrap();
+    let place = |words: &str| {
+        let at = hand.text.find(words).unwrap();
+        at..at + words.len()
+    };
+    let says = |at: &[Range<usize>]| what_stays(at, &hand).split(". ").next().unwrap().to_string();
+    let (one, more) = ("the file's save still had the old one", "the file's save still had the old ones");
+    assert_eq!(says(&[place("E4:4")]), format!(" bar 6 stays: {one}"));
+    assert_eq!(says(&[place("E4:4"), place("C4")]), format!(" bars 1-4 and 6 stay: {more}"));
+    // (something went from there)
+    let gone = place("E4:4").start;
+    assert_eq!(says(&[gone..gone]), format!(" bar 6 stays: {one}"));
+    assert_eq!(says(&[place("patch")]), " change stays: the file's save didn't have it");
 }
 
 #[test]
@@ -456,6 +509,60 @@ fn what_is_gone_leaves_its_outline() {
     assert_eq!((seen.said(), seen.outlines.len()), (vec!["Wren"], 1));
     assert!(seen.outlines[0].center().distance(was.center()) < 8.0, "{:?} and {was:?}", seen.outlines);
     assert!(gap(seen.grounds[0], was) < 12.0);
+}
+
+/// Two take a note out at once, and each name has its own outline. Fewer rounds of a group
+/// are notes that are gone, too.
+#[test]
+fn everyone_has_the_outlines_of_their_own_change() {
+    let gone = |room: &Room, who: &str| {
+        let name = room.others.names.iter().find(|name| name.who == who).unwrap();
+        name.spots.iter().filter(|spot| spot.gone).map(|spot| spot.body.beat).collect::<Vec<_>>()
+    };
+    let mut room = Room::new("zoe.1", SONG);
+    room.change(1, "D4:4", "R:4");
+    room.change(2, "B4:4", "R:4");
+    room.talk();
+    assert_eq!((gone(&room, "wren.1"), gone(&room, "lark.1")), (vec![8.0], vec![20.0]));
+
+    let mut room = Room::new("zoe.1", SONG);
+    room.change(1, "(BD SD)x16", "(BD SD)x14 R:4");
+    room.talk();
+    assert_eq!(gone(&room, "wren.1"), [28.0, 29.0, 30.0, 31.0]);
+    assert_eq!((room.look(0.0).said(), room.look(0.1).outlines.len()), (vec!["Wren"], 4));
+
+    for (text, gap, from) in [
+        ("(BD SD)x16", 8..10, 0),
+        ("R (BD (SD)x2)x16", 14..16, 2),
+        ("R (BD (SD)x2)x16", 11..12, 6),
+        ("R BD x16", 5..8, 5),
+        ("BD)x16", 4..6, 4),
+    ] {
+        assert_eq!(with_its_group(text, gap.clone()), from..gap.end, "{text} {gap:?}");
+    }
+}
+
+/// A name goes once nothing of what they did stands any more.
+#[test]
+fn a_name_goes_with_its_change() {
+    let mut room = Room::new("zoe.1", SONG);
+    room.change(1, "C5:4", "D5:4");
+    room.talk();
+    assert_eq!(room.look(0.0).said(), ["Wren"]);
+    room.change(0, "F4:4", "F3:4");
+    room.talk();
+    assert_eq!(room.look(1.0).said(), ["Wren"], "that was another note");
+    room.change(2, "D5:4", "E5:4");
+    room.talk();
+    assert_eq!(room.look(2.0).said(), ["Lark"]);
+    // What was taken out comes back
+    room.change(1, "D4:4", "R:4");
+    room.talk();
+    assert_eq!(room.look(3.0).outlines.len(), 1);
+    room.change(0, "R:4", "D4:4");
+    room.talk();
+    let seen = room.look(4.0);
+    assert_eq!((seen.said(), seen.outlines.len()), (vec!["Lark"], 0));
 }
 
 /// A change to a line that is no note stands at the beginning of its track. One that is for

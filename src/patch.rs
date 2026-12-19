@@ -269,6 +269,7 @@ fn dir_from(here: &Path, in_music: Option<PathBuf>) -> PathBuf {
 /// saved in the Mac app, and the song is played from a terminal. (That comes
 /// last, so that every song keeps the sounds it has.)
 pub(crate) fn find(name: &str, beside: Option<&Path>) -> Result<String, String> {
+    crate::live::fence::lets(name)?;
     find_from(name, beside, &dir(), in_music().as_deref())
 }
 

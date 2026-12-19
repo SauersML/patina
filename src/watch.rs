@@ -46,7 +46,7 @@ use crate::physical::{instrument_for_channel, InstrumentKind};
 use crate::sampler::slot_for_channel;
 use crate::song::recordings::Recordings;
 use crate::song::{
-    end_seconds, load_song_with_patch, read_song_on, EventKind, Param, Player, Song, SongClock, PARAM_DEFS,
+    end_seconds, load_song_with_patch, read_song_on, text_of, EventKind, Param, Player, Song, SongClock, PARAM_DEFS,
 };
 use crate::voice_manager::{ParamValues, VoiceManager};
 use parking_lot::{Condvar, Mutex};
@@ -883,7 +883,7 @@ impl Watcher {
     /// beat, and what is new.
     fn change(&mut self) -> Result<(f64, String), String> {
         // (a MIDI file is no text)
-        let text = std::fs::read_to_string(&self.path).ok();
+        let text = text_of(&self.path).ok();
         let song = match &text {
             Some(text) => self.read(text.clone())?,
             None => {

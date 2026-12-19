@@ -8,7 +8,7 @@ name: sing
 on:
   push:
     branches: ["sing/**"]
-    paths: ["src/sing.rs", "src/sing/**", "src/hand/line.rs", "examples/singing.*", ".github/workflows/sing.yml"]
+    paths: ["src/sing.rs", "src/sing/**", "src/hand/line.rs", "src/surface/sing.rs", "examples/singing.*", ".github/workflows/sing.yml"]
   workflow_dispatch:
 
 env:
@@ -37,4 +37,5 @@ jobs:
       - name: Tests
         if: always()
         run: |
-          cargo test --release --no-default-features --lib -- sing:: hand::
+          sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+          cargo test --release --lib --bin patina -- sing:: hand:: surface:: booth::

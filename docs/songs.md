@@ -24,10 +24,11 @@ automate reverb_wet: 0.5 during CH1 base 0.15
 |---|---|
 | `C4` `F#3` `Eb5` `60` | a note; C4 is MIDI 60 |
 | `[C4 E4 G4]` | a chord |
-| `R` or `.` | a rest |
-| `C4:2` | its length in beats |
+| `R` or `.` | a rest, as long as a note would be there; `R:2` is two beats |
+| `C4:2` | its length in beats; without one it's the track's `len=`, or else 1 |
 | `C4@0.6` | its velocity |
 | `C4>G3` | a glide from its own pitch to another over the note; `A1:4>-12` in semitones, `[C4>D4 G4]:2` for one note of a chord |
+| `C4:2>G3@0.6` | length, glide and velocity on one note |
 | `(C4 E4)x4` | four times; the bracket closes on the line it opens on |
 | `>16` | go to beat 16, forwards or back, on any track or lane |
 | `\|` | a bar line, for the reader |
@@ -66,6 +67,13 @@ automate lead.cutoff
 - For lanes: only `*`. It slows breakpoints down; a `{formula}` keeps its speed and runs longer.
 - `vel=` and `len=` on its line are its own, else the track's. It may play phrases defined above it, and holds no `>16`.
 
+## Sounds
+
+`patch=NAME` is a finished sound. One of your own is a `synth` block in the song, played with
+`synth=NAME`: [own-synth.md](own-synth.md). It has the knobs it names itself, `attack`,
+`release` and the track's strip (`gain`, `pan`, the sends), and none of the finished
+sounds' own, such as `cutoff`.
+
 ## Drums
 
 `track NAME kit=909` is a drum machine of its own: `BD` `SD` `RS` `CP` `CH` `OH`, the
@@ -90,6 +98,7 @@ automate beat.hh_level
 - `|` starts the next bar. A shorter row repeats if it fits a whole number of times, so `BD=x...` is four on the floor. A group or phrase is a bar of its own each time.
 - `grid=0.5` on the track (or phrase) makes a step an eighth. `SD:4=x..x..x..x..` spreads a row over 4 beats, for triplets. `RS=5/16+2` is five hits as evenly as they go over 16 steps, two steps later.
 - A grid mixes with notes and swings with `swing=`. What would play wrong is an error: a row twice in a bar, 15 steps against 16, a drum hit twice at once.
+- A drum you build yourself (`track thud synth=thud`, [how](own-synth.md)) is played with notes, not with a grid. `A1@0.5` is quieter than `A1` there too, unless a line of the synth says `vel` and does something else with it.
 - Every `kit=909` track has its own knobs (`automate beat.sd_tune`), strip and stem; without a track's name a drum knob turns them all. `kit=beat` plays the drums of the track `beat` instead. `lt_tune` `mt_tune` `ht_tune` tune the toms in semitones, `cr_tune` and `rd_tune` the crash and the ride (they have a level and a decay too). The levels (`bd_level`, ...) are gains up to 4, `hh_level` up to 16, because a closed hat is short and high: at its default of 0.7 it is about 14 dB softer to the ear than a kick, at 4 about as loud.
 
 `kit=break` is another kit: small, acoustic, dry and close, for breaks. It has `BD`
@@ -140,7 +149,8 @@ knob; `automate lead.cutoff` is one track's. The first token is where the lane s
 beat 16. Shapes: `lin`, `exp` (for frequencies), `log`, `smooth`, `step`.
 
 `set reverb_wet=0.2 lead.cutoff=900` sets knobs that stay put, any number on a line,
-under the `track` line they belong to. A lane written after it takes over.
+under the `track` line they belong to. A lane written after it takes over, also from what
+stands on the track line itself (`reverb_send=`).
 
 **The room is on unless the song turns it off.** `reverb_wet` starts at 0.3 and sends
 the whole mix into the reverb, dry recordings too. Only a `vocal=` track gets a fifth
