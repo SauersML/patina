@@ -1011,7 +1011,7 @@ fn whose_line_went_while_they_were_away_hears_it_once() {
         let (mut program, own) = come(name, &song);
         assert_eq!((read(&own), read(&song)), (Some(old.clone()), Some(old.clone())), "{name}");
         program.leaves();
-        let said = program.said.lock().unwrap().clone();
+        let said = program.said.lock().unwrap().text.clone();
         assert_eq!(said.matches("line 3 was `C4:1 E4`, yours; ").count(), n, "{name}: {said}");
     }
 }
