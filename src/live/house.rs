@@ -1043,13 +1043,12 @@ impl Host {
     /// This can't go into the song: it can't be read, or nobody knows what it was made from. But
     /// everybody can see that it's there.
     fn lies_beside(&mut self, found: Found) {
-        // (in an empty one there is nothing that anybody could miss)
-        if is_blank(&found.text) {
+        // (in an empty one there is nothing that anybody could miss. But an old file that somebody
+        // has emptied is theirs, as one that can't be read is)
+        if is_blank(&found.text) && found.aside.is_none() {
             self.book.known.files.insert(found.stood, 0);
             let mut room = self.inner.room.lock();
-            if found.aside.is_none() {
-                room.song.stands(String::new());
-            }
+            room.song.stands(String::new());
             say(&mut room, "the file was empty, and nobody had taken the song out. So it stands there again".to_string());
             return;
         }
