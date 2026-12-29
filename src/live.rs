@@ -781,7 +781,12 @@ impl Song {
         let all = Splice { at: 0, old: text.clone(), new: file.to_string() };
         let mut changes = words::changes(&text, &[all]).ok_or(Refused::NotThere)?;
         let old: Vec<Old> = changes.iter().map(|(range, _)| page.old(&text, range.clone())).collect();
-        let there: Vec<_> = old.iter().zip(&changes).map(|(old, (_, new))| self.says(old, new)).collect();
+        // (between two others, the same line only counts as there if it has stood in the file: who saved
+        // this can't have read it otherwise, and it was put there twice)
+        let has_stood = |at: &Range<usize>| self.writers(at.clone()).iter().all(|(_, by)| self.past.has_had(*by));
+        let is_there = |old: &Old, at: &Range<usize>| matches!(old, Old::These(_)) || has_stood(at);
+        let says = |old: &Old, new: &str| self.says(old, new).filter(|at| is_there(old, at));
+        let there: Vec<_> = old.iter().zip(&changes).map(|(old, (_, new))| says(old, new)).collect();
         // (a line that is moved may stand there by now. But then it's the same that is taken out
         // where it stood before, so it has to come in again)
         let goes = |(old, there): (&Old, &Option<Range<usize>>)| match old {

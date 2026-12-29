@@ -155,6 +155,11 @@ impl Past {
         self.texts.last()
     }
 
+    /// Has this edit stood in the file, in one of these?
+    pub fn has_had(&self, edit: usize) -> bool {
+        self.texts.iter().any(|text| edit < text.knew.0 || text.knew.1.contains(&edit))
+    }
+
     /// Of these the first so many can have been read by whoever saves in the old file that had made
     /// way for this one. None: in the file itself.
     pub fn before(&self, aside: Option<u64>) -> usize {
