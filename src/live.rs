@@ -633,6 +633,8 @@ impl Song {
         let is_meant = how.knew.or(is_again.then_some(self.version()));
         let now = || ((self.version(), Vec::new()), self.text.clone());
         let read = if is_meant.is_some() && self.once.is_none() { None } else { self.read_for(file, how.when, how.aside)? };
+        // (after a restart the file may have more of what came than anybody has written down)
+        let read = read.map(|read| if how.cut { self.with_what_it_has(read, file, how.when, how.aside) } else { read });
         let (((version, also), old), other) = match read {
             // (what was only asked never stood in the song: it's meant now, as it is)
             Some(((_, also), _)) if also.last().is_some_and(|last| self.edits[*last].asks) => (now(), true),
@@ -850,6 +852,49 @@ impl Song {
             }
         }
         Ok(Some((self.past.knew(at, aside), text)))
+    }
+
+    /// The text from which somebody has made this, after a restart. What only may have stood in the file
+    /// says nothing of what was read there, so it goes on from the last text that surely stood there,
+    /// with each of the edits that came later and that the file has, in its place: whoever has all
+    /// that an edit brought has read it. (Of two that are as close, that one.)
+    fn with_what_it_has(&self, read: (Knew, String), file: &str, when: u64, aside: Option<u64>) -> (Knew, String) {
+        let known = self.past.known_only();
+        let Some((at, _)) = known.closest_at(file, Some(when), aside) else { return read };
+        let (version, mut also) = known.knew(at, aside);
+        let mut page = self.page_in(version, &also);
+        let mut text = page.text(&self.edits);
+        let later = self.order.iter().copied().filter(|edit| *edit >= version && !also.contains(edit));
+        for edit in later.collect::<Vec<_>>() {
+            // (whoever has it had what it changes, and what it was put beside)
+            let had = |c: &Chars| c.by < version || also.contains(&c.by);
+            let rests = match &self.edits[edit].what {
+                What::Pieces(pieces) => pieces.iter().all(|piece| match &piece.old {
+                    Old::These(chars) => chars.iter().all(had),
+                    Old::Between(left, right) => [left, right].into_iter().flatten().all(had),
+                }),
+                What::Back(_) => false,
+            };
+            if !rests || self.edits[edit].asks || self.is_aside(edit) {
+                continue;
+            }
+            let mut with = page.clone();
+            with.apply(edit, &self.edits);
+            let there = with.text(&self.edits);
+            if there != text && words::has_what_came(&text, &there, file) {
+                (page, text) = (with, there);
+                also.push(edit);
+            }
+        }
+        also.sort();
+        let mut both = Past::default();
+        both.add(Text::new((0, Vec::new()), 0, 0), Some(&read.1));
+        both.add(Text::new((0, Vec::new()), 0, 1), Some(&text));
+        if both.closest(file).is_some_and(|(i, _)| i == 1) {
+            ((version, also), text)
+        } else {
+            read
+        }
     }
 
     /// What stood there before the last save, each with what has been saved since in it. None of

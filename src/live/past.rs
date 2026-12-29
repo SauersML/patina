@@ -160,6 +160,13 @@ impl Past {
         self.texts.iter().any(|text| edit < text.knew.0 || text.knew.1.contains(&edit))
     }
 
+    /// The same without those that only may have stood there, and nobody knows when.
+    pub fn known_only(&self) -> Past {
+        let mut known = self.clone();
+        known.texts.retain(|text| text.made.is_some() || text.when != u64::MAX);
+        known
+    }
+
     /// Of these the first so many can have been read by whoever saves in the old file that had made
     /// way for this one. None: in the file itself.
     pub fn before(&self, aside: Option<u64>) -> usize {
