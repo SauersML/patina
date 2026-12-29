@@ -1206,9 +1206,18 @@ mod tests {
         let sr = 48_000.0;
         let spec = BodySpec::violin_strad();
         let s = 1.15;
-        let (b1, bs) = (build_modes(&spec, sr, 1.0), build_modes(&spec, sr, s));
+        let (b1, mut bs) = (build_modes(&spec, sr, 1.0), build_modes(&spec, sr, s));
+        // The bigger body has more modes under the ceiling, as it should: 138 against 124. Their
+        // tails would move |p/F| at 3200 Hz by 1%, so each body is heard through the same ones
+        let top = TOP_HZ.min(0.45 * sr);
+        assert!(bs.len() > b1.len());
+        bs.retain(|m| m.hz * s < top);
+        assert_eq!(bs.len(), b1.len());
 
         // Every mode frequency scales as 1/s, |Y(f/s)| scales as s^-2, |p/F(f/s)| scales as s^-1.
+        for (a, b) in b1.iter().zip(&bs) {
+            assert!((b.hz * s / a.hz - 1.0).abs() < 1e-12, "{} Hz is {} Hz in the bigger body", a.hz, b.hz);
+        }
         for f in [275.0, 460.0, 530.0, 1200.0, 3200.0] {
             let ((y1, p1), (ys, ps)) = (answer(&b1, f, only(3), 3), answer(&bs, f / s, only(3), 3));
             let (y, p) = (ys / (y1 / (s * s)), ps / (p1 / s));
