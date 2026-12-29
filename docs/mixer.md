@@ -67,7 +67,8 @@ track two synth=two dist=0.5 dist_mode=5
 [G3 E4]:3 [G3 D4]:3
 ```
 
-With `dist_mode=0` the bass is gone.
+With `dist_mode=0` the C3 is gone. Under the fifth a quieter G2 stays even then,
+a little sharp: twice G3 less D4 is 98.3 Hz, and every drive makes that one.
 
 ## Three bands
 

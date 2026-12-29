@@ -3852,7 +3852,12 @@ fn strip_inserts_hear_the_whole_chord() {
 }
 
 /// The page's example (docs/mixer.md): under G3 with E4 lies a C3, under
-/// G3 with D4 a G2, and only when the drive is one-sided.
+/// G3 with D4 a G2, the plain difference of the two, and only when the
+/// drive is one-sided. Under the fifth every drive also makes twice G3
+/// less D4, 98.3 Hz: 0.7 Hz from that G2, nearer than two seconds can
+/// tell apart (the centred drive's -28 dB there is all of it, and it is
+/// -136 dB under the sixth). So there the one-sided G2 has to stand well
+/// above the centred drive's.
 #[test]
 fn one_sided_drive_plays_the_bass_in_the_page() {
     let take = |mode: &str| -> Vec<f64> {
@@ -3879,9 +3884,13 @@ fn one_sided_drive_plays_the_bass_in_the_page() {
         20.0 * (level(hz) / level(196.0)).log10()
     };
     let (even, uneven) = (take("0"), take("5"));
-    for (from, hz) in [(24_000, 329.63 - 196.0), (168_000, 293.66 - 196.0)] {
+    for (from, hz, is_fifth) in [(24_000, 329.63 - 196.0, false), (168_000, 293.66 - 196.0, true)] {
         let (gone, there) = (under_g3(&even, from, hz), under_g3(&uneven, from, hz));
-        assert!(gone < -35.0, "{hz:.1} Hz with the centred drive: {gone:.1} dB");
+        if is_fifth {
+            assert!(there - gone > 12.0, "{hz:.1} Hz: {there:.1} dB one-sided, {gone:.1} dB centred");
+        } else {
+            assert!(gone < -35.0, "{hz:.1} Hz with the centred drive: {gone:.1} dB");
+        }
         assert!((-18.0..-4.0).contains(&there), "{hz:.1} Hz with the one-sided drive: {there:.1} dB");
     }
 }
