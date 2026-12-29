@@ -317,15 +317,19 @@ impl Book {
 
     /// A program with this mark has the file from now on.
     pub fn begin(&mut self, song: &mut Song, mark: &str) {
-        self.record(song);
         self.known.marks.push(mark.to_string());
+        self.record(song);
         self.known.is_over = false;
         song.put = self.known.put(mark, 0).unwrap_or(0);
         self.add(&[Line::By(mark.to_string())]);
     }
 
-    /// All that has come into the song since.
+    /// All that has come into the song since. (Nothing before the file is ours: until then it isn't
+    /// clear that this is its song.)
     pub fn record(&mut self, song: &Song) {
+        if self.known.marks.is_empty() {
+            return;
+        }
         let mut new = song.said_since(self.written);
         let sent = |i: &usize| song.edits[*i].count < LATER;
         new.extend(self.unsent.iter().filter(|i| sent(i)).map(|i| Line::Said(song.line(&song.edits[*i]))));
