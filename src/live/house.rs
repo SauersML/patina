@@ -1251,7 +1251,11 @@ impl Host {
     /// always has to be saved twice. But whoever works alone may begin a new song with
     /// one save, and where there is no note yet nobody loses any.
     fn has_to_ask(&self, text: &str) -> bool {
-        let beside = self.guest.upgrade().is_some_and(|guest| guest.room.lock().own);
+        let guest = self.guest.upgrade().map(|guest| {
+            let room = guest.room.lock();
+            (room.own, room.song.me().to_string())
+        });
+        let beside = guest.as_ref().is_some_and(|(own, _)| *own);
         let mut room = self.inner.room.lock();
         if !room.song.takes_all(text) {
             return false;
@@ -1259,8 +1263,12 @@ impl Host {
         if text.trim().is_empty() {
             return true;
         }
-        // (the window beside the song's own file belongs to whoever writes there)
-        let others = room.others(usize::from(!room.own && !beside));
+        // (the window beside the song's own file belongs to whoever writes there. Whose place this is
+        // is here also before it has said so: what lay in the file is read before anybody is heard)
+        let here = room.song.here();
+        let unheard = guest.is_some_and(|(_, me)| is_somebody(&me) && !here.contains(&me));
+        let count = here.iter().filter(|who| is_somebody(who)).count() + usize::from(unheard);
+        let others = count > usize::from(!room.own && !beside);
         let now = room.song.text().to_string();
         drop(room);
         let has_notes = || match Hand::read(&now, self.song.parent()) {
