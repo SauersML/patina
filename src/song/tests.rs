@@ -5062,3 +5062,14 @@ fn a_long_ring_a_light_stroke_and_a_hollow_body_are_only_for_the_strings_they_ch
     }
     assert!(!plays("cello vln_ring=short") && !plays("cello vln_stroke=heavy") && !plays("violin vln_body=full"));
 }
+
+#[test]
+fn gesture_locks_are_audible_and_travel_with_swung_phrases() {
+    let play = |notes: &str| samples(&format!("bpm 120\ngate 1\nsynth testhit\n\
+        amount = .6 0..1\nout = amount*sine(pitch)\nrelease = 40ms\n\
+        gesture mutehit\namount 0\nphrase pair\nC4:.25 E4:.25{{mutehit}}\n\
+        track a synth=testhit swing=.62\n{notes}\n"));
+    let expanded = play("C4:.25 E4:.25{amount=0} C4:.25 E4:.25{amount=0}");
+    assert_eq!(play("(pair)x2"), expanded);
+    assert_ne!(play("(C4:.25 E4:.25)x2"), expanded);
+}

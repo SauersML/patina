@@ -1038,7 +1038,13 @@ pub enum EventKind {
     /// `synth` block that shapes its sound over the note (synth/) and a growl
     /// whose mouth walks over it. Sorts right before its note-on; only their
     /// tracks carry these.
-    Length { channel: u16, seconds: f64 },
+    Length {
+        channel: u16,
+        seconds: f64,
+        // Travels with the existing, stable length/note pair through swing,
+        // tempo, phase, tape alignment, looping and audition.
+        gesture: Option<std::sync::Arc<crate::synth::Gesture>>,
+    },
     /// The song's beat clock: at this event the song is at `beat`, moving
     /// at `bpm` until the next one. Every song carries these, and so does a
     /// .mid file that counts in beats: one at the downbeat, then one wherever
@@ -1422,6 +1428,7 @@ enum TrackMode {
     Bus,
     /// `phrase NAME`: tokens for note tracks to play by that name
     Phrase(String),
+    Gesture(String),
 }
 
 /// What a lane turns.
@@ -1437,7 +1444,7 @@ enum Lane {
 
 /// The words that start a line of the format, which no phrase can be named.
 pub(crate) const DIRECTIVES: &[&str] = &[
-    "automate", "body", "bounce", "bpm", "bus", "gate", "grains", "gran_pitches", "limit_holds",
+    "automate", "body", "bounce", "bpm", "bus", "gate", "gesture", "grains", "gran_pitches", "limit_holds",
     "macro", "meter", "modes", "partials", "phrase", "recording_chain", "round", "section", "set",
     "stroke", "synth", "tail", "track", "tune", "tuning",
 ];
@@ -1609,6 +1616,7 @@ fn parse_song_pass(
     let mut tuned_keys: std::collections::HashMap<(usize, u8), Vec<(f64, f64, f64)>> =
         std::collections::HashMap::new();
 
+    let mut gestures = crate::synth::Gestures::default();
     let mut phrases = crate::compose::Phrases::default();
     // every `{expr}` so far: a phrase keeps the number of its own
     let mut gens: Vec<crate::gen::Expr> = Vec::new();
@@ -1817,6 +1825,11 @@ fn parse_song_pass(
             }
             "meter" => {} // read before the first line
             "round" => round = Some(Round::beats(line, &bars).map_err(&err)?),
+            "gesture" => {
+                let name = line[7..].trim();
+                gestures.define(name).map_err(err)?;
+                mode = TrackMode::Gesture(name.to_owned());
+            }
             "phrase" => {
                 // `phrase NAME [vel=] [len=]`: tokens to play by name (compose.rs)
                 let words: Vec<&str> = line.split_whitespace().skip(1).collect();
@@ -3132,6 +3145,7 @@ fn parse_song_pass(
                         "a bus plays no notes: its tracks= do (start a track line first)".into(),
                     ));
                 }
+                TrackMode::Gesture(name) => gestures.row(name, line).map_err(err)?,
                 TrackMode::Phrase(name) => {
                     let line = expand_groups(&written).map_err(err)?;
                     phrases.write(name, tokenize(&line).map_err(err)?, line_no + 1).map_err(err)?;
@@ -3257,6 +3271,16 @@ fn parse_song_pass(
                             track_beat += dur;
                             continue;
                         }
+                        // Read before lyrics (the inline controls contain `=`)
+                        // and before note modifiers (gesture strength has its own `@`).
+                        let (token, gesture) = if let Some((base, rest)) = token.split_once('{') {
+                            let spec = rest.strip_suffix('}').ok_or_else(|| err("put {gesture} last on a note".into()))?;
+                            let block = synth_of(channel, &instruments)
+                                .ok_or_else(|| err("per-note controls need a synth= track".into()))?;
+                            (base.to_owned(), Some(gestures.compile(block, spec).map_err(err)?))
+                        } else {
+                            (token, None)
+                        };
                         // `=lyric` rides the note it belongs to; split it
                         // off before note parsing (phoneme durations use
                         // ':' and '@' of their own)
@@ -3270,6 +3294,9 @@ fn parse_song_pass(
                             .map_err(|m| err(format!("token '{}': {}", token, m)))?;
                         let said = |m: String| err(format!("token '{token}': {m}"));
                         let (mut notes, dur, vel, shift, mut fine) = parse_note_token(&token, vel, len, drums).map_err(said)?;
+                        if gesture.is_some() && notes.is_empty() {
+                            return Err(said("a rest cannot play a gesture".into()));
+                        }
                         let (dur, vel, shift) = (dur * played.stretch, vel * played.vel, shift * played.stretch);
                         if played.semitones != 0 {
                             if drums.is_some() {
@@ -3408,7 +3435,9 @@ fn parse_song_pass(
                             }
                             // (the off beat, seconds below, like a bend's)
                             if growls || synth_of(channel, &instruments).is_some() {
-                                events.push((sound_beat, 2, EventKind::Length { channel, seconds: off_beat }));
+                                events.push((sound_beat, 2, EventKind::Length {
+                                    channel, seconds: off_beat, gesture: gesture.clone(),
+                                }));
                             }
                             events.push((sound_beat, 2, EventKind::NoteOn { note, velocity: vel, channel }));
                         }
@@ -4840,6 +4869,12 @@ fn lift_gens(line: &Piece, exprs: &mut Vec<crate::gen::Expr>) -> Result<Piece, S
         if src.contains('{') {
             return Err("an expression cannot hold another '{'".into());
         }
+        // In note phrases C4{crack} is a suffix, not a lane formula.
+        if open > 0 && !line.text[..open].ends_with(|c: char| c.is_whitespace() || c == '(') {
+            out.push(line, open..close + 1);
+            done = close + 1;
+            continue;
+        }
         let expr = crate::gen::Expr::parse(src).map_err(|m| format!("{{{}}}: {}", src.trim(), m))?;
         out.push(line, open..open + 1);
         out.write(&exprs.len().to_string(), line, open);
@@ -5674,8 +5709,8 @@ fn tokenize(line: &Piece) -> Result<Vec<(String, Place)>, String> {
         }
         from.get_or_insert(i);
         match c {
-            '[' => depth += 1,
-            ']' => depth -= 1,
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth -= 1,
             _ => {}
         }
         if depth < 0 {

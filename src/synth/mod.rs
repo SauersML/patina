@@ -28,12 +28,15 @@
 
 mod code;
 mod drops;
+mod gesture;
 mod math;
 mod metal;
 mod play;
 mod write;
 
 pub use play::SynthInstrument;
+pub use gesture::Gesture;
+pub(crate) use gesture::Gestures;
 pub(crate) use write::turned;
 
 use crate::song::Param;

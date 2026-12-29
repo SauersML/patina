@@ -74,6 +74,53 @@ automate lead.cutoff
 `release` and the track's strip (`gain`, `pan`, the sends), and none of the finished
 sounds' own, such as `cutoff`.
 
+### Per-note controls and gestures
+
+On a `synth=` track, put a knob setting in braces **at the end** of a note or
+chord. `D3:.25@.95{palm=.9,buzz=.1}` hits hard with the palm down;
+`D3:.25@.4{palm=.1,buzz=.8}` is soft but rings. These are the synth block's
+own named knobs, **not** shared strip controls like gain or reverb send.
+
+To move several knobs together, define a `gesture` before using it:
+
+```song
+bpm 124
+synth skin
+  palm = .32 0..1
+  buzz = .44 0..1
+  out = sine(pitch)*exp(-t/(92ms-79ms*palm)) + hiss()*buzz*exp(-t/58ms)
+
+gesture crack
+  palm .9 .15:35ms
+  buzz+ -.1 .46:45ms 0:60ms
+
+phrase pair
+  D3:.25@.95{crack} F3:.25@.4{crack*2@.6}
+track hands synth=skin
+  (pair)x8
+automate hands.buzz
+  .2 .5:4@smooth
+```
+
+- A row starts with a value. Each `value:duration` reaches the next value
+  linearly over that interval and the last value holds through release.
+  Use `ms` or `s`, or use percentages of the **held** note after timing and
+  gate: `palm .9 .1:20% .5:80%`. Use one clock per row. Each row has at most
+  64 points. The player interpolates between control-block endpoints.
+- `palm` replaces the track's value; `buzz+` adds to the moving lane. A
+  single offset is `D3{buzz+=.1}`. The result stays within knob limits.
+- `crack*2@.6` takes twice as long and applies 60% of the change from the
+  underlying lane. Both factors are optional (duration .001–1000, strength
+  0–1). The note's own `@` still sets its velocity. Combine names and settings
+  with commas, at most one setting per knob.
+- The gesture follows the hit through swing, repeats, phrase changes and
+  overlapping releases. `[D3 A3]{crack}` gives each voice its own movement.
+  A monophonic slur changes gesture without restarting the oscillator;
+  returning to a still-held key resumes its original clock.
+
+Try [Fingerprints](../songs/fingerprints.song). Keep the shape of an
+individual strike in a gesture, the changing pressure across bars in a lane.
+
 ## Drums
 
 `track NAME kit=909` is a drum machine of its own: `BD` `SD` `RS` `CP` `CH` `OH`, the

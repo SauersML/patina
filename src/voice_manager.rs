@@ -2583,9 +2583,14 @@ impl VoiceManager {
 
     /// How long the next note on an instrument's channel is written, s.
     pub fn set_note_length(&mut self, channel: u16, seconds: f64) {
+        self.prepare_note(channel, seconds, None);
+    }
+
+    pub(crate) fn prepare_note(&mut self, channel: u16, seconds: f64, gesture: Option<std::sync::Arc<crate::synth::Gesture>>) {
         let i = crate::physical::instrument_for_channel(channel);
         if let Some(inst) = i.and_then(|i| self.instruments.get_mut(i)).and_then(|s| s.as_mut()) {
             inst.set_length(seconds);
+            inst.set_gesture(gesture);
         }
     }
 

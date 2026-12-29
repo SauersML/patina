@@ -2034,6 +2034,12 @@ impl Instrument {
         }
     }
 
+    pub(crate) fn set_gesture(&mut self, gesture: Option<std::sync::Arc<crate::synth::Gesture>>) {
+        if let Body::Synth(s) = &mut self.body {
+            s.set_gesture(gesture);
+        }
+    }
+
     /// How long the next note is written, s (song.rs EventKind::Length).
     pub fn set_length(&mut self, seconds: f64) {
         match &mut self.body {

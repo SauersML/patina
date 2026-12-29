@@ -43,7 +43,9 @@ pub(crate) fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
             semitones,
             seconds,
         } => vm.bend_note(channel, note, semitones, seconds as f32),
-        &EventKind::Length { channel, seconds } => vm.set_note_length(channel, seconds),
+        EventKind::Length { channel, seconds, gesture } => {
+            vm.prepare_note(*channel, *seconds, gesture.clone());
+        }
         &EventKind::Clock { beat, bpm } => vm.set_song_clock(beat, bpm),
         &EventKind::DuckHit { channel } => vm.duck_hit(channel),
         EventKind::SliceOn { channel, hit } => vm.slice_on(*channel, hit),

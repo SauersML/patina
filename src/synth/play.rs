@@ -20,7 +20,7 @@ use super::code::{Arg, Code, Line, Op, Pass, Run, Wave};
 use super::drops::{Pool, Rain};
 use super::math::{self, pick, sine};
 use super::metal::Metal;
-use super::Synth;
+use super::{Gesture, Synth};
 use crate::gen::{Func, NoiseWalk};
 use crate::oscillator::PROGRAM_V;
 use crate::physical::{Bend, Gate};
@@ -300,6 +300,14 @@ struct Desk {
     crowd: f32,
 }
 
+/// A slurred key has its own clock without restarting the synth's `t`.
+#[derive(Clone)]
+struct Stroke {
+    gesture: Arc<Gesture>,
+    start: f64,
+    length: f64,
+}
+
 struct Voice {
     key: u8,
     vel: f32,
@@ -320,7 +328,10 @@ struct Voice {
     slide: f64,
     bend: Bend,
     hz: f64,
+    /// The lane alone, so gestures never feed back into its smoothing.
     knobs: [Vec<f32>; 2],
+    stroke: Option<Stroke>,
+    played: [Vec<f32>; 2],
     note: Vec<[f32; 2]>,
     cells: Vec<f64>,
     tanks: Vec<Vec<f32>>,
@@ -361,6 +372,8 @@ impl Voice {
             bend: Bend::default(),
             hz: 440.0,
             knobs: std::array::from_fn(|_| vec![0.0; synth.knobs.len()]),
+            stroke: None,
+            played: std::array::from_fn(|_| vec![0.0; synth.knobs.len()]),
             note: vec![[0.0; 2]; code.note_slots],
             cells: vec![0.0; code.cells],
             tanks: code.delays.iter().map(|s| vec![0.0; 2 * tank_length(*s, r)]).collect(),
@@ -422,6 +435,29 @@ impl Voice {
         }
     }
 
+    /// Follow the lane even under an absolute gesture. Only a gestured voice
+    /// copies the endpoints; `Now` interpolates them as usual, through release.
+    fn turn_knobs(&mut self, goals: &[f32], r: &Rates) {
+        let follow = math::fall(BLOCK as f64 / (KNOB_S * r.song)) as f32;
+        let [now, next] = &mut self.knobs;
+        for ((now, next), &goal) in now.iter_mut().zip(next.iter_mut()).zip(goals) {
+            *now = *next;
+            *next += (goal - *next) * follow;
+            // (the last bit is for a knob on its way to 0)
+            if (goal - *next).abs() <= 1e-5 * goal.abs() + 1e-9 {
+                *next = goal;
+            }
+        }
+        if let Some(stroke) = &self.stroke {
+            let [from, to] = &mut self.played;
+            from.copy_from_slice(now);
+            to.copy_from_slice(next);
+            let t = self.t - stroke.start;
+            stroke.gesture.apply(t, stroke.length, from);
+            stroke.gesture.apply(t + BLOCK as f64 / r.song, stroke.length, to);
+        }
+    }
+
     /// The next block, into `out`.
     #[allow(clippy::too_many_arguments)]
     fn block(&mut self, code: &Code, desk: &mut Desk, r: &Rates, goals: &[f32], wheel: f64, step: f64, idle: f64) {
@@ -436,16 +472,8 @@ impl Voice {
             self.bend.x += self.bend.inc * BLOCK as f64;
         }
         self.hz = self.base * octaves(self.slide + self.bend.offset()) * wheel;
-        let follow = math::fall(BLOCK as f64 / (KNOB_S * r.song)) as f32;
-        let [now, next] = &mut self.knobs;
-        for ((now, next), &goal) in now.iter_mut().zip(next.iter_mut()).zip(goals) {
-            *now = *next;
-            *next += (goal - *next) * follow;
-            // (the last bit is for a knob on its way to 0)
-            if (goal - *next).abs() <= 1e-5 * goal.abs() + 1e-9 {
-                *next = goal;
-            }
-        }
+        self.turn_knobs(goals, r);
+        let knobs = if self.stroke.is_some() { &self.played } else { &self.knobs };
         let now = Now {
             n,
             t: self.t,
@@ -457,7 +485,7 @@ impl Voice {
             length: self.length,
             gate: if self.held { 1.0 } else { 0.0 },
             hz: [if first { self.hz } else { start }, self.hz],
-            knobs: [&self.knobs[0], &self.knobs[1]],
+            knobs: [&knobs[0], &knobs[1]],
             first,
             luck: self.luck,
         };
@@ -1174,13 +1202,14 @@ pub struct SynthInstrument {
     step: f64,
     /// The next note's length, s, when the song knows it.
     length: Option<f64>,
+    gesture: Option<Arc<Gesture>>,
     last_hz: Option<f64>,
     /// Samples since the last key.
     idle: u64,
     /// The player's pitch wheel, a ratio on every note.
     wheel: f64,
     /// With one voice: the keys held down, the newest last.
-    keys: Vec<(u8, f64)>,
+    keys: Vec<(u8, f64, Option<Stroke>)>,
     count: u64,
     /// Samples since the strokes that rain were last counted.
     turn: usize,
@@ -1235,10 +1264,11 @@ impl SynthInstrument {
             beat: 0.0,
             step: 2.0 / song,
             length: None,
+            gesture: None,
             last_hz: None,
             idle: 0,
             wheel: 1.0,
-            keys: Vec::with_capacity(128),
+            keys: Vec::with_capacity(if synth.voices == 1 { 128 } else { 0 }),
             count: 0,
             turn: 0,
             synth,
@@ -1281,6 +1311,11 @@ impl SynthInstrument {
         self.length = Some(seconds);
     }
 
+    /// For the next note only. Key-up leaves the gesture on its ringing voice.
+    pub(crate) fn set_gesture(&mut self, gesture: Option<Arc<Gesture>>) {
+        self.gesture = gesture;
+    }
+
     /// A panic: every key up, and what sounds is gone in 3 ms, however long
     /// it would ring.
     pub fn stop(&mut self) {
@@ -1293,15 +1328,23 @@ impl SynthInstrument {
     pub fn note_on(&mut self, key: u8, hz: f64, vel: f32) {
         // (rounded, so that every machine means the same pitch)
         let hz = hz as f32 as f64;
-        let length = self.length.take();
+        let beat_s = 1.0 / (self.step * self.rates.song);
+        let length = self.length.take().unwrap_or(beat_s).max(1e-3);
+        let mut stroke = self.gesture.take().map(|gesture| Stroke { gesture, start: 0.0, length });
         self.idle = 0;
         self.keys.retain(|k| k.0 != key);
-        if self.keys.len() < 128 {
-            self.keys.push((key, hz));
-        }
         if self.synth.voices == 1 {
-            // a key played over a held one only moves the pitch
-            if let Some(v) = self.voices.iter_mut().find(|v| v.on && v.held && !v.leaving) {
+            // A slur changes pitch and gesture at the next block, not the
+            // envelope or `progress`. Keep each held key's original start.
+            let held = self.voices.iter_mut().find(|v| v.on && v.held && !v.leaving);
+            if let (Some(v), Some(s)) = (&held, &mut stroke) {
+                s.start = v.t;
+            }
+            if self.keys.len() < 128 {
+                self.keys.push((key, hz, stroke.clone()));
+            }
+            if let Some(v) = held {
+                v.stroke = stroke;
                 v.slide += v.bend.offset() + octaves_up(v.base / hz);
                 v.bend = Bend::default();
                 (v.key, v.base) = (key, hz);
@@ -1322,7 +1365,6 @@ impl SynthInstrument {
                 v.leaving = true;
             }
         }
-        let beat_s = 1.0 / (self.step * self.rates.song);
         let quiet = |v: &Voice| if v.on { v.gate } else { -1.0 };
         let v = self
             .voices
@@ -1345,7 +1387,8 @@ impl SynthInstrument {
         };
         v.hz = hz * octaves(v.slide);
         v.beat = self.beat;
-        v.length = length.unwrap_or(beat_s).max(1e-3);
+        v.length = length;
+        v.stroke = stroke;
         for k in &mut v.knobs {
             k.copy_from_slice(&self.goals);
         }
@@ -1358,9 +1401,10 @@ impl SynthInstrument {
     pub fn note_off(&mut self, key: u8) {
         self.keys.retain(|k| k.0 != key);
         for v in self.voices.iter_mut().filter(|v| v.on && v.held && v.key == key) {
-            // with one voice, back to the key still down
+            // Back to the key still down, as if its gesture had kept running.
             match self.keys.last() {
-                Some(&(key, hz)) if self.synth.voices == 1 => {
+                Some(&(key, hz, ref stroke)) if self.synth.voices == 1 => {
+                    v.stroke = stroke.clone();
                     v.slide += v.bend.offset() + octaves_up(v.base / hz);
                     v.bend = Bend::default();
                     (v.key, v.base) = (key, hz);
@@ -1432,6 +1476,63 @@ impl SynthInstrument {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn player(voices: usize) -> SynthInstrument {
+        let text = format!("synth it\nvoices = {voices}\nloud = 1 0..1\nout = sine(pitch)*loud\n");
+        let found = crate::synth::Blocks::read(&text, &[]).unwrap();
+        SynthInstrument::new(found.get("it").unwrap().clone(), 48_000.0)
+    }
+
+    #[test]
+    fn gesture_stays_on_its_voice_through_release() {
+        let (mut s, mut plain) = (player(3), player(3));
+        s.set_length(0.01);
+        s.set_gesture(Some(Arc::new(Gesture::fixed(0, 0.0))));
+        s.note_on(45, 110.0, 1.0);
+        for _ in 0..240 {
+            assert!(s.render().0.abs() < 1e-12);
+        }
+        // The next note plays normally, even while the first one rings out.
+        s.note_on(52, 165.0, 1.0);
+        plain.note_on(52, 165.0, 1.0);
+        let mut peak = 0.0f32;
+        for i in 0..480 {
+            if i == 240 {
+                s.note_off(45);
+            }
+            let x = plain.render().0;
+            peak = peak.max(x.abs());
+            assert!((s.render().0 - x).abs() < 1e-12);
+        }
+        assert!(peak > 1e-5);
+        assert_eq!(s.active_voices(), 2);
+    }
+
+    #[test]
+    fn slur_changes_gesture_not_the_lane_or_voice_clock() {
+        let mut s = player(1);
+        s.set_gesture(Some(Arc::new(Gesture::fixed(0, 0.25))));
+        s.note_on(45, 110.0, 1.0);
+        s.set_knob(0, 0.0);
+        for _ in 0..BLOCK {
+            s.render();
+        }
+        let i = s.voices.iter().position(|v| v.held).unwrap();
+        let lane = s.voices[i].knobs[1][0];
+        assert!(lane > 0.25 && lane < 1.0);
+        s.note_on(52, 165.0, 1.0);
+        for _ in 0..BLOCK {
+            s.render();
+        }
+        assert!(s.voices[i].stroke.is_none());
+        assert_eq!(s.voices[i].knobs[0][0], lane);
+        s.note_off(52);
+        s.render();
+        let v = &s.voices[i];
+        assert_eq!(v.stroke.as_ref().unwrap().start, 0.0);
+        assert_eq!(v.played[1][0], 0.25);
+        assert!(v.t > 2.0 * BLOCK as f64 / s.rates.song);
+    }
 
     /// A sound that has died away and a knob turned to 0 end at nothing. On
     /// the way there nothing that remembers may stop among the denormal

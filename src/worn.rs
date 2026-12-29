@@ -832,7 +832,7 @@ mod tests {
             let text = format!("synth it\nout = sine(pitch)*(1 - p)\ntrack lead synth=it{wow}\nR:1 C3:2 R:1 E3:1\n");
             let song = parse_song_text(&text).unwrap();
             let pairs = song.events.windows(2).filter_map(|w| match (&w[0].kind, &w[1].kind) {
-                (&EventKind::Length { channel: a, seconds }, &EventKind::NoteOn { channel: b, .. }) => {
+                (&EventKind::Length { channel: a, seconds, .. }, &EventKind::NoteOn { channel: b, .. }) => {
                     (a == b && w[0].time == w[1].time).then_some((w[0].time, seconds))
                 }
                 _ => None,

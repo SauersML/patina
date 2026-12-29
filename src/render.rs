@@ -318,7 +318,7 @@ pub fn export_events(song: &crate::song::Song, path: &str) -> Result<()> {
             crate::song::EventKind::Violin { channel, ev, ahead, .. } => {
                 format!("\"type\":\"violin\",\"ev\":\"{:?}\",\"ch\":{},\"ahead\":{:.6}", ev, channel, ahead)
             }
-            crate::song::EventKind::Length { channel, seconds } => {
+            crate::song::EventKind::Length { channel, seconds, .. } => {
                 format!("\"type\":\"length\",\"secs\":{:.6},\"ch\":{}", seconds, channel)
             }
             crate::song::EventKind::Tune {
