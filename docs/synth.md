@@ -34,22 +34,6 @@ built in ([all the names](patches.md#more-names)). On a Mac a name that is in no
 these is looked for in the Music folder too, so a song from a terminal finds what you
 saved in the app.
 
-Behind them begins a library: eleven patches so far, in families (basses, a lead, a
-pluck, a bell, a pad, strings, keys, brass, a drum). Each says what it is for and
-which keys it was made for, and has a short phrase that shows it, at −24 LUFS.
-[All of them, with pictures](patches.md). From a terminal:
-
-```
-patina patches                          # by family, and all the other names
-patina patches bass mono                # those that match both words
-patina patches tin-bell                 # one of them: what it's for, its phrase
-patina patches tin-bell --render b.wav  # hear the phrase
-patina patches tin-bell --song          # the phrase as a song, to go on from
-```
-
-A patch introduces itself in its opening comment (`# for:`, `# tags:`, `# keys:`,
-`# wheel:`, `# play:`). With those lines, yours reads the same way.
-
 Behind them is a library: a few dozen patches in families (basses, leads, plucks, bells, pads, strings, keys, brass, drums, risers, textures).
 Each says what it is for and which keys it was made for, and has a short phrase that
 shows it, at −24 LUFS. [All of them, with pictures](patches.md). From a terminal:

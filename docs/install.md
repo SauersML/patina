@@ -49,8 +49,9 @@ terminal, in any folder, with the app in Applications on a Mac:
 
 Where the manual says `patina` or `cargo run --release --`, write that path, or the
 one to `patina.exe` (Windows) or `patina` (Linux) in the folder you unpacked. The
-songs of this repository are in "Source code" next to the app on the releases page.
-Some need a recording that isn't there; Patina says which file it misses.
+songs of this repository are in `Patina-songs-and-sounds.zip` next to the app on the
+releases page (from 0.3.0 on; before that in "Source code"). Some need a recording
+that isn't there; Patina says which file it misses.
 
 ## Plug-ins, built here
 
