@@ -405,6 +405,8 @@ impl House {
             doubt: None,
             tried: Instant::now(),
             portion: 10,
+            away: None,
+            back: false,
         };
         let thread = std::thread::spawn(move || host.run());
         House(Arc::new(Roof { inner, thread: Some(thread), place }))
@@ -698,6 +700,10 @@ struct Host {
     tried: Instant,
     /// So many lines are heard in one step.
     portion: usize,
+    /// Since when the song's file isn't there, though it was. And whether the song is to come there
+    /// all the same.
+    away: Option<Instant>,
+    back: bool,
 }
 
 impl Host {
@@ -823,6 +829,7 @@ impl Host {
             // where it went, so it comes back. Who moves it away themselves keeps it)
             if found.aside.is_some() && sheet.is_missing() {
                 self.inner.room.lock().song.stands(String::new());
+                self.back = true;
             }
             self.takes(found);
         }
@@ -846,6 +853,18 @@ impl Host {
         if room.broken.is_some() || sheet.is_unclear() || sheet.is_gone() || !self.late.is_empty() {
             return;
         }
+        // (whoever has taken the file away keeps it: nothing new comes where it stood, and after an
+        // instant everybody hears why. Once it's back the song goes into it again)
+        if sheet.is_away() && !self.back {
+            drop(room);
+            let since = *self.away.get_or_insert_with(Instant::now);
+            if since.elapsed() > BLINK {
+                let name = self.song.file_name().unwrap_or_default().to_string_lossy();
+                self.trouble(Some(format!("{name} isn't there any more. The song goes into it again once it is back")));
+            }
+            return;
+        }
+        self.away = None;
         let may = self.book.is_whole() || !room.own && !room.others(1);
         let unsaved = room.song.unsaved();
         // (somebody has saved just what the song says: so it has come there without us)
@@ -865,6 +884,7 @@ impl Host {
         // (what can't be written now is tried again at the next look)
         match sheet.write(&text) {
             Ok(Some(put)) => {
+                self.back = false;
                 let mut room = self.inner.room.lock();
                 room.song.put = self.book.known.put(sheet.mark(), put.number).unwrap_or(room.song.put + 1);
                 room.song.has_come(version, Some(text), put.seen);
@@ -1374,6 +1394,7 @@ impl Host {
         // (somebody has moved it away, and nobody else has the last text)
         if !self.song.exists() && room.song.version() > 0 {
             room.song.stands(String::new());
+            self.back = true;
             drop(room);
             self.puts();
             room = self.inner.room.lock();

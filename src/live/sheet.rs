@@ -248,6 +248,11 @@ impl Sheet {
         self.gone
     }
 
+    /// The file has been read here, and it isn't there now: somebody has taken it away.
+    pub fn is_away(&self) -> bool {
+        (self.says.is_some() || self.odd) && !self.gone && !end_of(&self.path).exists()
+    }
+
     /// Does something still lie aside? It goes once it has been read for the last time.
     pub fn has_old(&self) -> bool {
         !self.old.is_empty()
