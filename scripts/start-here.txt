@@ -1,0 +1,19 @@
+Patina {version}
+https://github.com/SauersML/patina
+
+Patina is a synthesizer modeled on analog circuits, and a song in it is a text file.
+Play it on the keys, open it as a plug-in in a DAW, or write a song and render it.
+
+Start here: https://github.com/SauersML/patina#-start
+  The first song, what to click the first time on a Mac, and the manual.
+
+Songs, sounds and the manual
+  Patina-songs-and-sounds.zip, on the page of every release from 0.3.0 on, has the
+  example songs, the file of every sound that comes with Patina (patch=) and the
+  manual. With the app, in a terminal: `patina songs` prints the manual,
+  `patina patches` lists the sounds, and `patina patches NAME --song` prints one of
+  them as a song to start from.
+
+Every release: https://github.com/SauersML/patina/releases
+To share Patina, send this link: https://github.com/SauersML/patina/releases/latest
+Questions and problems: https://github.com/SauersML/patina/issues

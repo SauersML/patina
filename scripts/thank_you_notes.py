@@ -4,8 +4,10 @@
     python3 -I scripts/thank_you_notes.py app|plugin|plugin,editor|au FOLDER [TARGET...]
 
 Writes FOLDER/packages.txt (every package and the fonts in it, each with its
-licence and the text of it) and FOLDER/rust-library.html (the same for Rust's
-own library, as Rust ships it). Without a TARGET it is the machine this runs on.
+licence and the text of it), FOLDER/rust-library.html (the same for Rust's
+own library, as Rust ships it) and FOLDER/README.txt (which Patina this is, and
+where it lives: scripts/start-here.txt). Without a TARGET it is the machine this
+runs on.
 Stops when a package comes under terms that are not in READ below: read them,
 then add them or drop the package.
 """
@@ -191,6 +193,12 @@ def main(feature, folder, *targets):
     (folder / "packages.txt").write_bytes(("\n".join(out) + "\n").replace("\r\n", "\n").encode())
     rust = pathlib.Path(say("rustc", "--print", "sysroot").strip()) / "share/doc/rust/COPYRIGHT-library.html"
     shutil.copyfile(rust, folder / "rust-library.html")
+    # Whoever is given only the download finds where Patina comes from, and the songs, sounds and manual
+    root = pathlib.Path(__file__).resolve().parent.parent
+    version = re.search(r'^version = "(.*)"', (root / "Cargo.toml").read_text(encoding="utf-8"), re.M)[1]
+    about = (root / "scripts/start-here.txt").read_text(encoding="utf-8").replace("{version}", version)
+    about += "\npackages.txt and rust-library.html, beside this file, are the licenses of everything built into Patina.\n"
+    (folder / "README.txt").write_bytes(about.replace("\r\n", "\n").encode())
     print(f"{folder}: {len(packages)} packages, {len(found)} texts; {len(bare)} packages only name their licence")
 
 

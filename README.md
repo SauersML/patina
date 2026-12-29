@@ -15,7 +15,8 @@ plug-in in Logic or another host, or write a song in a text file and render it.
 `Patina-app-windows.zip` or `Patina-app-linux.tar.gz`, unpack it and open Patina. Click a
 sound at the top and play on Z to M and Q to ]. A Mac refuses the first start:
 [what to click](docs/install.md). For Logic or another DAW there are
-[plug-ins](docs/install.md#the-audio-unit-from-a-release).
+[plug-ins](docs/install.md#the-audio-unit-from-a-release). `Patina-songs-and-sounds.zip`, on
+the same page, has the example songs, the file of every sound and the manual.
 
 ![Patina's window while a chord sounds: a big brass knob for the cutoff with the filter's curve inside it, three oscillators on the left, two envelopes on the right, a keyboard and drum pads below](docs/window.webp)
 

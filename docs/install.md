@@ -28,7 +28,13 @@ the same files under "Artifacts", for anybody signed in to GitHub.
   file: `sudo apt install libasound2t64`.
 
 The folder `licenses` in every download has the terms of everything built into
-it (in the Mac app: Show Package Contents, then Contents/Resources).
+it (in the Mac app: Show Package Contents, then Contents/Resources), and a
+`README.txt` that says which Patina it is and where it comes from. The Mac zip has
+the same beside the app, as `Start here.txt`.
+
+`Patina-songs-and-sounds.zip`, on the page of every release from 0.3.0 on, has the
+example songs, the file of every sound that comes with Patina and this manual, for
+whoever has only the app. `patina --version` says which Patina it is.
 
 ### A song with the app
 

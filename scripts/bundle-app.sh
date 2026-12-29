@@ -117,4 +117,11 @@ codesign --force --sign - "$app"
 # Extended attributes would become ._ files, and those break the signature for
 # whoever unpacks with unzip
 ditto -c -k --norsrc --noextattr --keepParent "$app" target/bundled/Patina-app-macos.zip
+# Beside the app, for whoever is given only the zip: which Patina it is, where it comes from, and where its
+# songs, sounds and manual are
+about=$(mktemp -d)
+sed "s/{version}/$version/" scripts/start-here.txt > "$about/Start here.txt"
+printf '\nThe licenses of everything built into Patina are in Patina.app/Contents/Resources/licenses.\n' >> "$about/Start here.txt"
+zipped="$PWD/target/bundled/Patina-app-macos.zip"
+(cd "$about" && zip -q -X "$zipped" "Start here.txt")
 echo "$app and target/bundled/Patina-app-macos.zip, version $version"

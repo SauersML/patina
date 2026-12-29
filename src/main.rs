@@ -1191,7 +1191,8 @@ fn say_song(text: &str) -> String {
 }
 
 const USAGE: &str = "\
-Patina: analog synth simulator
+Patina {version}: analog synth simulator
+Where it lives, with its songs, sounds and manual: {repo}
 
 USAGE:
     patina                                   open the synth (silent until played)
@@ -1254,6 +1255,7 @@ USAGE:
                                              a metal plate's mode shapes, for a film
     patina --plate-energy <song> <out.bin> [--track <NAME>] [--fps <60>]
                                              how much each mode of a plate track rings
+    patina --version                         which Patina this is, and where it lives
     patina --help                            show this message
 
 RENDER OPTIONS (also the `bounce` example's):
@@ -1261,13 +1263,17 @@ RENDER OPTIONS (also the `bounce` example's):
 {audition}
 
 THE MANUAL of this version, how to write a song first of all: patina songs, or
-    https://github.com/SauersML/patina/blob/v{version}/docs/songs.md";
+    {repo}/blob/v{version}/docs/songs.md";
+
+/// Where Patina lives: the code, every release, the songs and the manual.
+const REPO: &str = "https://github.com/SauersML/patina";
 
 fn usage() -> String {
     USAGE
         .replace("{render}", patina::render::RenderOptions::USAGE)
         .replace("{audition}", patina::audition::USAGE)
         .replace("{version}", env!("CARGO_PKG_VERSION"))
+        .replace("{repo}", REPO)
 }
 
 /// The app's options, each with what has to stand behind it.
@@ -1385,6 +1391,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Help never touches the audio device: it must work on a headless box
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{}", usage());
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("Patina {}\n{REPO}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     let options = patina::render::RenderOptions::from_args(&mut args)?;
