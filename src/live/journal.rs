@@ -243,6 +243,7 @@ impl Song {
             return None;
         }
         song.settle();
+        song.forget_lapsed();
         let is_it = |(version, stood, _): &(usize, Stood, u64)| {
             hash(song.text_in(*version).as_bytes()) == stood.is
         };

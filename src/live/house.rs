@@ -1436,6 +1436,10 @@ impl Host {
             }
             return;
         }
+        // (a save that only asked has nobody left whom it asked: whoever has the file next begins
+        // without it. That is written down also if an old file still lies there)
+        room.song.lapse();
+        passes_on(&self.inner, &mut self.book, &mut room);
         // (somebody has moved it away, and nobody else has the last text)
         if !self.song.exists() && room.song.version() > 0 {
             room.song.stands(String::new());

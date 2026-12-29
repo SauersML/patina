@@ -69,7 +69,7 @@ pub use lines::hash;
 use crate::hand::Splice;
 use page::{said, Chars, Edit, Fate, Old, Page, Piece, What, Why};
 use past::{Knew, Past, Text};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -920,6 +920,40 @@ impl Song {
         mixed
     }
 
+    /// The edits that only asked and have been taken back since.
+    fn lapsed(&self) -> HashSet<usize> {
+        let back = self.edits.iter().filter_map(|edit| match edit.what {
+            What::Back(of) => Some(of),
+            What::Pieces(_) => None,
+        });
+        back.filter(|of| self.edits[*of].asks).collect()
+    }
+
+    /// Everybody leaves the song's file, and nobody is left whom the saves that only asked (`asks`)
+    /// have asked. So I take them back, for everyone.
+    fn lapse(&mut self) {
+        let lapsed = self.lapsed();
+        let open: Vec<usize> = (0..self.edits.len()).filter(|i| self.edits[*i].asks && !lapsed.contains(i)).collect();
+        // (an edit that takes back one that was set aside is set aside itself, and changes nothing)
+        for ask in &open {
+            let _ = self.make(What::Back(*ask), String::new());
+        }
+        self.forget_lapsed();
+    }
+
+    /// What was asked by those that have lapsed counts as asked no more (`takes_all`): saved again it
+    /// asks again.
+    fn forget_lapsed(&mut self) {
+        let lapsed = self.lapsed();
+        if lapsed.is_empty() {
+            return;
+        }
+        self.past.forget(|(_, also)| also.iter().any(|edit| lapsed.contains(edit)));
+        let edits = &self.edits;
+        let was_asked = |once: &u64| lapsed.iter().any(|ask| hash(edits[*ask].brings.as_bytes()) == *once);
+        self.once.take_if(|once| was_asked(once));
+    }
+
     /// The file says this, and nothing new comes of it.
     fn stands(&mut self, text: String) {
         self.file = text;
@@ -968,12 +1002,17 @@ impl Song {
         both.closest(file).is_some_and(|(i, _)| i == 1)
     }
 
-    /// Every edit that was set aside, in everyone's order.
+    /// Every edit that was set aside, in everyone's order. (Not what only asked and has lapsed:
+    /// see `lapse`.)
     pub fn aside(&self) -> Vec<Aside> {
+        let lapsed = self.lapsed();
         let mut all = Vec::new();
         for i in &self.order {
             let Some(Some(Fate::Aside(p, why))) = self.page.1.fate.get(*i).copied() else { continue };
             let edit = &self.edits[*i];
+            if lapsed.contains(i) || matches!(edit.what, What::Back(of) if self.edits[of].asks) {
+                continue;
+            }
             let (at, _) = self.spot(*i, p);
             let (puts, lost) = self.puts(*i);
             let wanted = match &edit.what {

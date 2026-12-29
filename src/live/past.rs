@@ -141,6 +141,18 @@ impl Past {
         self.texts[i].lines = Some(lines);
     }
 
+    /// These never stood there, as far as anybody knows from now on.
+    pub fn forget(&mut self, gone: impl Fn(&Knew) -> bool) {
+        let bytes = &mut self.bytes;
+        self.texts.retain(|text| {
+            let goes = gone(&text.knew);
+            if goes {
+                *bytes = bytes.saturating_sub(4 * text.lines.as_ref().map_or(0, Vec::len));
+            }
+            !goes
+        });
+    }
+
     /// Another song begins.
     pub fn clear(&mut self) {
         *self = Self::default();

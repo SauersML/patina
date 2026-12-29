@@ -92,7 +92,7 @@ Tried by their keys, with Patina running, gone, and started again. Not tried: Te
 - What is saved at once goes in whole or not at all. If one of its places was taken, you are told of every one of them, line by line.
 - What the others change comes with the bars it sounds in. After a save of your own you are told if it moved a note into another bar (`hum: your D5 was in bar 7 and is in bar 8 now`), or if a track is longer than the round.
 - A text that can't be read isn't sent to anybody. Its writer is told the line and the reason.
-- A save that leaves nothing of the song is set aside first, because an editor that trips does the same. Whoever means it saves it once more. Alone in a song you can write another over it at once; only an empty file has to be saved twice.
+- A save that leaves nothing of the song is set aside first, because an editor that trips does the same. Whoever means it saves it once more. Alone in a song you can write another over it at once; only an empty file has to be saved twice. Once everybody has left the song, what was set aside that way is gone, and the next such save asks again.
 - `patina listen x.lark.song` says how loud each track is beside the others, and what stands in every bar.
 
 For a song that is still being written, `round 8 bars` makes its first eight bars go round
