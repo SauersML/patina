@@ -898,6 +898,26 @@ impl Song {
         }
     }
 
+    /// Has this a line that came into the song only after the text it is closest to (the first of
+    /// those that are as close)? Then it knew more than that, and nobody can tell what it was made from.
+    fn knew_more(&mut self, file: &str) -> bool {
+        self.recall_texts();
+        let Some(text) = self.past.first_closest(file) else { return false };
+        let since = lines_beyond(&self.text, &text);
+        lines_beyond(file, &text).iter().any(|(_, line)| since.iter().any(|(_, later)| later == line))
+    }
+
+    /// Is this closer to a text that nobody could place than to any that the song has had?
+    fn is_from(&mut self, unclear: &str, file: &str) -> bool {
+        self.recall_texts();
+        let Some((_, text)) = self.past.closest(file) else { return false };
+        // (of two that are as close it takes the last)
+        let mut both = Past::default();
+        both.add(Text::new((0, Vec::new()), 0, 0), Some(&text));
+        both.add(Text::new((0, Vec::new()), 0, 1), Some(unclear));
+        both.closest(file).is_some_and(|(i, _)| i == 1)
+    }
+
     /// Every edit that was set aside, in everyone's order.
     pub fn aside(&self) -> Vec<Aside> {
         let mut all = Vec::new();

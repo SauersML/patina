@@ -188,6 +188,27 @@ impl Past {
         self.texts.iter().rposition(|text| lines.is_some() && text.lines == lines)
     }
 
+    /// Of those with the fewest whole lines from there to `file`, the first.
+    pub fn first_closest(&self, file: &str) -> Option<String> {
+        let mut has = vec![0u32; self.lines.len()];
+        for n in file.split_inclusive('\n').filter_map(|line| self.numbers.get(line)) {
+            has[*n as usize] += 1;
+        }
+        let in_file = file.split_inclusive('\n').count();
+        let far = |lines: &[u32]| {
+            let (mut left, mut alike) = (has.clone(), 0);
+            for n in lines.iter().map(|n| *n as usize) {
+                if left[n] > 0 {
+                    left[n] -= 1;
+                    alike += 1;
+                }
+            }
+            lines.len() + in_file - 2 * alike
+        };
+        let all = self.texts.iter().filter_map(|text| text.lines.as_deref());
+        all.min_by_key(|lines| far(lines)).map(|lines| self.text(lines))
+    }
+
     /// The text with the fewest changes from there to `file`, and of those the
     /// last: whoever writes in the file has usually just read it. So a change is a
     /// word, however many letters of it are others. From E4 to C4 it's no shorter

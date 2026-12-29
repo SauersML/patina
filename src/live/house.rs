@@ -398,6 +398,7 @@ impl House {
             first: None,
             late: Vec::new(),
             beside: None,
+            unclear: None,
             kept: 0,
             asked: None,
             leaves: false,
@@ -687,6 +688,9 @@ struct Host {
     /// The song's file says this, and it can't go into the song. It lies beside it as soon as the song
     /// stands there.
     beside: Option<Stood>,
+    /// What the song's file said that nobody could place. An editor may still have it open, and what it
+    /// lacks would go out of the song.
+    unclear: Option<String>,
     /// The song's own file has the first so many changes, as the one says that has it. And when that
     /// was asked last: on which link, and for how many.
     kept: usize,
@@ -972,6 +976,20 @@ impl Host {
         if (self.first.is_some() || aside.is_some()) && (is_empty || text.is_err()) {
             return self.lies_beside(found);
         }
+        // (an editor may still have open what nobody could place. Saved as it was, nothing comes of it,
+        // and with more in it, it lies beside the song too)
+        let unclear = self.unclear.clone().filter(|_| aside.is_none());
+        if let (Some(unclear), Ok(text)) = (unclear, text) {
+            if self.inner.room.lock().song.is_from(&unclear, text) {
+                if *text == unclear {
+                    self.book.known.files.insert(*stood, 0);
+                    self.inner.room.lock().song.stands(unclear);
+                    return;
+                }
+                self.unclear = Some(text.clone());
+                return self.lies_beside(found);
+            }
+        }
         let read = match text {
             Ok(text) if text.trim().is_empty() => Ok(()),
             Ok(text) => self.can_be_read(text),
@@ -1091,7 +1109,10 @@ impl Host {
         let name = to.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut room = self.inner.room.lock();
         let mut files = room.left.take().map_or(Vec::new(), |(files, _, _)| files);
-        files.push(name);
+        // (it may have been named already, as it was set aside)
+        if !files.contains(&name) {
+            files.push(name);
+        }
         let said = left::said(&self.song, &files);
         room.left = Some((files, said, Instant::now()));
         drop(room);
@@ -1206,6 +1227,11 @@ impl Host {
                 }
                 // (what was read there nobody knows, for that file has no journal, or another song's)
                 Some(found) if own => self.lies_beside(found),
+                // (nor if it has a line that came later than the text it's closest to)
+                Some(found) if found.text.as_ref().is_ok_and(|text| self.inner.room.lock().song.knew_more(text)) => {
+                    self.unclear = found.text.clone().ok();
+                    self.lies_beside(found)
+                }
                 Some(found) => self.takes(found),
                 None => {}
             }
