@@ -376,9 +376,15 @@ impl Sheet {
             return None;
         }
         self.sure = self.since.elapsed() > TICK;
-        // (an editor may be putting a new file in its place just now)
+        // (an editor may be putting a new file in its place just now. What was read counts only if it's the
+        // file that this look found: one that has only just come, or another one by now, is read once two
+        // looks agree on it)
         let says = std::fs::read(&self.path).ok()?;
-        let stood = Stood { is: hash(&says), when: seen.map_or(0, |(when, _)| nanos(when)) };
+        let Some((when, _)) = seen.filter(|_| stamp(&self.path.to_string_lossy()) == seen) else {
+            self.sure = false;
+            return None;
+        };
+        let stood = Stood { is: hash(&says), when: nanos(when) };
         let text = match as_text(says) {
             Ok(text) => text,
             Err(why) => {
