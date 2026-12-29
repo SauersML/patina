@@ -759,8 +759,10 @@ fn a_late_save_is_heard_once_however_many_programs_are_killed() {
     let read = BASS.replace("C4", "E4");
     wait("ada's note", || says(&own) == read);
     kill(newt, &own);
-    let lies_there = |number| lies_aside(&own, number, format!("{BASS}# late\n"));
-    lies_there(1);
+    // (Newt's file was new, so the text that said BASS made way for the second one, which Ada's note brought)
+    lies_aside(&own, 2, format!("{BASS}# late\n"));
+    let is_it = |name: &String| name.starts_with(".x.newt.song.") && name.ends_with("-2.was");
+    let old = file.names().into_iter().find(is_it).unwrap();
 
     let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
     let all = format!("{read}# late\n");
@@ -769,7 +771,8 @@ fn a_late_save_is_heard_once_however_many_programs_are_killed() {
     std::fs::write(&own, &all).unwrap();
     wait("Newt's next line", || window.news(0).text == all && file.text() == all);
     kill(newt, &own);
-    lies_there(2);
+    // (it still lies there, and says the same)
+    std::fs::write(file.0.join(&old), format!("{BASS}# late\n")).unwrap();
     change(&window, "# late\n", "# later\n");
 
     let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
