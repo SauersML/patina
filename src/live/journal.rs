@@ -272,16 +272,7 @@ impl Book {
     /// The journal of this file, and the song as `me` knows it from there.
     pub fn open(me: &str, file: &Path) -> (Song, Self) {
         let mut book = Self::default();
-        let since = Instant::now();
-        let opened = loop {
-            match Journal::open(file) {
-                // (whoever was killed or is just leaving still has it for an instant)
-                Err(e) if e.kind() == ErrorKind::WouldBlock && since.elapsed() < LEAVES => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                done => break done,
-            }
-        };
+        let opened = Journal::at_last(|| Journal::open(file));
         let (journal, lines) = match opened {
             Ok(opened) => opened,
             Err(e) => {
@@ -512,6 +503,22 @@ impl Journal {
         Self::at(path)
     }
 
+    /// The same, and while another program has it, so long as that may be one that was killed or is
+    /// just leaving, it's asked again. (Or one that a program here has just started, maybe for a test:
+    /// until it has become a program of its own it has all the open files of this one, and a lock
+    /// belongs to the open file, so it has the lock too.)
+    fn at_last(open: impl Fn() -> io::Result<(Self, Vec<Line>)>) -> io::Result<(Self, Vec<Line>)> {
+        let since = Instant::now();
+        loop {
+            match open() {
+                Err(e) if e.kind() == ErrorKind::WouldBlock && since.elapsed() < LEAVES => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                done => return done,
+            }
+        }
+    }
+
     fn at(path: PathBuf) -> io::Result<(Self, Vec<Line>)> {
         path.parent().map_or(Ok(()), fs::create_dir_all)?;
         let held = lock_options().open(path.with_extension("patina-lock"))?;
@@ -551,6 +558,11 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Opened once more, after it was let go, as `Book::open` does: other tests start programs.
+    fn again(path: &Path) -> (Journal, Vec<Line>) {
+        Journal::at_last(|| Journal::at(path.to_path_buf())).unwrap()
+    }
 
     fn empty(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("patina-journal-{name}-{}", std::process::id()));
@@ -592,11 +604,11 @@ mod tests {
         }
         assert_eq!(Journal::at(path.clone()).err().unwrap().kind(), ErrorKind::WouldBlock);
         drop(journal);
-        let (mut journal, says) = Journal::at(path.clone()).unwrap();
+        let (mut journal, says) = again(&path);
         assert_eq!(says, some());
         journal.add(&some()[..1]).unwrap();
         drop(journal);
-        assert_eq!(Journal::at(path.clone()).unwrap().1, some());
+        assert_eq!(again(&path).1, some());
         fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }
 
@@ -611,10 +623,10 @@ mod tests {
             let before = lines(&all.as_bytes()[..cut]);
             assert_eq!(before, some()[..before.len()], "{cut}");
             fs::write(&path, &all.as_bytes()[..cut]).unwrap();
-            let (mut journal, _) = Journal::at(path.clone()).unwrap();
+            let (mut journal, _) = again(&path);
             journal.add(&[next.clone()]).unwrap();
             drop(journal);
-            let after = Journal::at(path.clone()).unwrap().1;
+            let after = again(&path).1;
             assert_eq!(after, [&before[..], &[next.clone()]].concat(), "{cut}");
         }
         assert_eq!(lines(all.as_bytes()).len(), some().len());
@@ -637,7 +649,7 @@ mod tests {
         assert!(journal.late.is_empty());
         journal.file.write_all(whole(&some()[..2]).as_bytes()).unwrap();
         drop(journal);
-        assert_eq!(Journal::at(path.clone()).unwrap().1, [one, two]);
+        assert_eq!(again(&path).1, [one, two]);
         fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }
 }
