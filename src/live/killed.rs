@@ -174,7 +174,7 @@ type Does<'a> = &'a [(usize, (&'a str, &'a str))];
 #[test]
 fn only_what_was_saved_there_is_new() {
     const CROWS: (usize, (&str, &str)) = (CROW, ("# one\n", "# one\n# crow\n"));
-    let rows: [(Does, Does, &[(&str, &str)]); 9] = [
+    let rows: [(Does, Does, &[(&str, &str)]); 8] = [
         // two take the same line out, or one of them writes something else there
         (&[CROWS], &[(LARK, ("# two\n", "")), (WREN, ("# two\n", ""))], &[MORE]),
         (&[CROWS], &[(LARK, ("# two\n", "")), (WREN, ("# two\n", "# wren\n"))], &[MORE]),
@@ -199,16 +199,11 @@ fn only_what_was_saved_there_is_new() {
             &[(WREN, ("# lark\n", "# wren\n"))],
             &[MORE],
         ),
-        // crow takes out what it had read, also what it had changed before
+        // crow takes out what it had read (and what it had changed before: below)
         (
             &[CROWS, (WREN, ("# two\n", "# two\n# wren\n"))],
             &[(LARK, ("# wren\n", "# wren\n# lark\n"))],
             &[("# wren\n", ""), MORE],
-        ),
-        (
-            &[(WREN, ("# two\n", "# two\n# wren\n")), (CROW, ("# wren", "# wren and crow"))],
-            &[(LARK, ("# one\n", "# one\n# lark\n"))],
-            &[("# wren and crow\n", ""), MORE],
         ),
         // crow goes on from somebody's new notes
         (
@@ -235,6 +230,28 @@ fn only_what_was_saved_there_is_new() {
         assert_eq!((table.next(&left), table.file.aside().len()), (saves(now), aside), "row {n}");
         table.clear();
     }
+}
+
+/// wren writes a line and crow changes it, and crow's file gets that. Then an editor saves crow's file
+/// without the line and with one more, and crow's program is killed. That file is also just what stood
+/// there before wren's line came, with one line more: an editor that never showed what came since saves
+/// the same. A line that is only taken out doesn't show what was read (words.rs), and where nobody can
+/// tell, the older text counts. So nobody's words go: the line stays, and only the new one comes in.
+#[test]
+fn a_line_only_taken_out_stays_where_an_old_copy_would_say_the_same() {
+    let mut table = Table::new("taken");
+    table.does(WREN, ("# two\n", "# two\n# wren\n"));
+    table.meet(&[CROW, LARK, WREN]);
+    table.does(CROW, ("# wren", "# wren and crow"));
+    table.meet(&[CROW, LARK, WREN]);
+    let left = with(&with(&table.writes(), ("# wren and crow\n", "")), MORE);
+    table.kill();
+    table.does(LARK, ("# one\n", "# one\n# lark\n"));
+    table.meet(&[LARK, WREN]);
+    table.meet(&[LARK, WREN]);
+    let now = table.file.text().to_string();
+    assert_eq!((table.next(&left), table.file.aside().len()), (with(&now, MORE), 0));
+    table.clear();
 }
 
 /// wren changes something, and crow something else in the same place. Then crow's program is killed.
