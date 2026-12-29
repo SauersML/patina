@@ -949,8 +949,10 @@ impl Host {
         let Paper::Open(sheet) = &mut self.paper else { return };
         let Found { text, stood, aside } = &found;
         let is_ours = self.first.as_ref().is_some_and(|first| first.ours == stood.is);
+        // (what lies aside under the same name with the same text was read already)
+        let is_there = aside.as_ref().is_some_and(|aside| self.book.knows_there(aside, stood));
         let mut room = self.inner.room.lock();
-        if self.book.knows(stood) || is_ours {
+        if self.book.knows(stood) || is_ours || is_there {
             let version = self.first.as_ref().map_or(0, |first| first.version);
             let is_known = self.book.knows(stood);
             match (aside, text) {

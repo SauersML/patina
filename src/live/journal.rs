@@ -181,6 +181,9 @@ pub(super) struct Known {
     /// The files whose text is in it, and how many changes have to be in the song's file before
     /// that one may go.
     pub files: HashMap<Stood, usize>,
+    /// Those that lay aside: by the name of that file and what it said, the same as in `files`. (Such a
+    /// name is there once, so what is found there again with the same text is the same save.)
+    pub there: HashMap<(String, u64, u64), usize>,
     /// What was seen in the file last: after how many changes, and when.
     pub last: Option<(usize, Stood, u64)>,
     /// Everybody had left.
@@ -209,8 +212,11 @@ impl Known {
             }
             Line::Read(read) => {
                 let made = read.made.map(|line| song.recall(&line)).transpose()?;
-                let aside = read.aside.and_then(|(mark, number)| self.put(&mark, number));
                 let took = Took { knew: read.knew, made, other: read.other, once: read.once, cut: false };
+                if let Some((mark, number)) = &read.aside {
+                    self.there.insert((mark.clone(), *number, read.stood.is), needs(&took));
+                }
+                let aside = read.aside.and_then(|(mark, number)| self.put(&mark, number));
                 self.files.insert(read.stood, needs(&took));
                 song.takes_in(read.text.as_deref(), read.stood.is, &took, read.stood.when, aside);
             }
@@ -362,7 +368,19 @@ impl Book {
         self.unsent.extend(took.made.filter(|made| song.edits[*made].count == LATER));
         self.written = song.edits.len();
         self.known.files.insert(stood, needs(took));
+        if let Some(aside) = aside {
+            self.known.there.insert((aside.mark.clone(), aside.number, stood.is), needs(took));
+        }
         self.add(&[Line::Read(read)]);
+    }
+
+    /// Was this read before, where it lies aside? Then it is known, also with another time.
+    pub fn knows_there(&mut self, aside: &Aside, stood: &Stood) -> bool {
+        let Some(needs) = self.known.there.get(&(aside.mark.clone(), aside.number, stood.is)).copied() else {
+            return false;
+        };
+        self.known.files.entry(*stood).or_insert(needs);
+        true
     }
 
     /// The song stands in the file as it was after so many changes.
