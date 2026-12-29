@@ -128,6 +128,10 @@ impl Song {
             return Err(Refused::NoSong);
         }
         let edit = self.read(line)?;
+        // (only a journal writes down an edit that has no count yet: on a link every edit has one)
+        if edit.count == LATER {
+            return Err(Refused::Unclear);
+        }
         let own = self.makers.get(&edit.who).map_or(&[][..], Vec::as_slice);
         let known = own.get(edit.n - 1).map(|i| &self.edits[*i]);
         if known == Some(&edit) {
