@@ -1194,7 +1194,14 @@ impl Host {
             drop(room);
             let is_said = |text: &String| self.inner.room.lock().song.has_said(text);
             match found {
-                Some(Found { text: Ok(text), .. }) if is_said(&text) => self.inner.room.lock().song.stands(text),
+                // (it brings nothing, so once it has made way for the song it may go)
+                Some(Found { text: Ok(text), stood, .. }) if is_said(&text) => {
+                    let mut room = self.inner.room.lock();
+                    self.book.record(&room.song);
+                    let took = super::Took { knew: (0, Vec::new()), made: None, other: false, once: false, cut: false };
+                    self.book.read(&room.song, stood, None, &took, &text);
+                    room.song.stands(text);
+                }
                 // (what was read there nobody knows, for that file has no journal, or another song's)
                 Some(found) if own => self.lies_beside(found),
                 Some(found) => self.takes(found),
