@@ -928,7 +928,9 @@ impl Host {
         }
         let kept = room.own.then_some(self.kept);
         drop(room);
-        if may {
+        // (while a text that can't be read stands in the song's place, what lies aside may be all that
+        // is left of the song)
+        if may && !sheet.is_put_back() {
             sheet.clear(|_, stood| self.book.has(&stood, kept));
         }
         if self.strange.is_some_and(|since| since.elapsed() > STRANGE) {

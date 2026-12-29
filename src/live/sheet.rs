@@ -53,6 +53,9 @@ pub(super) struct Sheet {
     gone: bool,
     /// Since when nothing can be written there.
     stuck: Option<Instant>,
+    /// A text that can't be read was put back in its place: what was written there last lies aside
+    /// now, and the song isn't in its file until it's written there again.
+    lost: bool,
 }
 
 struct Old {
@@ -145,6 +148,7 @@ impl Sheet {
             marks,
             gone: false,
             stuck: None,
+            lost: false,
         };
         // (what never came is in the journal, so nobody needs it)
         aside::clear(&end_of(path), |aside| aside.is == Is::Coming && sheet.is_ours(&aside.mark));
@@ -265,6 +269,11 @@ impl Sheet {
 
     pub fn has_before(&self) -> bool {
         self.old.iter().any(|old| old.news)
+    }
+
+    /// Is a text that can't be read back in the file's place, and the song not written there since?
+    pub fn is_put_back(&self) -> bool {
+        self.lost
     }
 
     /// Has it been emptied, and may that only be the beginning of a save?
@@ -404,7 +413,7 @@ impl Sheet {
         self.sure = false;
         match done {
             Ok(when) => {
-                self.stuck = None;
+                (self.stuck, self.lost) = (None, false);
                 let stood = Stood { is: hash(text.as_bytes()), when: nanos(when) };
                 // (if another one stands there by now that's news)
                 (self.seen, self.since, self.says) =
@@ -446,6 +455,7 @@ impl Sheet {
         let is_back = done.is_ok();
         if is_back {
             self.old.retain(|old| old.aside != *aside);
+            self.lost = true;
             self.unread();
             self.saved.get_or_insert(self.since);
         }
