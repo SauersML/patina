@@ -361,6 +361,8 @@ impl Sheet {
         let seen = stamp(&self.path.to_string_lossy());
         self.moved = seen != self.seen;
         if seen.is_none() && self.list() {
+            // (so it's known that there was none)
+            self.seen = None;
             return None;
         }
         if self.moved {
