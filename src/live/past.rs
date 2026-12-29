@@ -65,10 +65,12 @@ impl Text {
         Self { knew, when, put, ..Self::default() }
     }
 
-    /// Was this written by somebody who had nothing but the same file? (Then they are one and the
-    /// same here: each has read what was saved there before.)
-    fn is_by_them(&self, aside: Option<u64>) -> bool {
-        self.made.is_some() && (self.aside.is_none() || self.aside == aside)
+    /// Was this saved in the song's file itself, by somebody who had nothing but that file? (Then
+    /// they are one and the same here: each has read what was saved there before. What was saved
+    /// in an old file after it had made way nobody else has read: whoever reads the song's file
+    /// has the new text.)
+    fn is_by_them(&self) -> bool {
+        self.made.is_some() && self.aside.is_none()
     }
 }
 
@@ -162,7 +164,7 @@ impl Past {
     /// What somebody knew who has read this one, and has saved there since.
     pub fn knew(&self, i: usize, aside: Option<u64>) -> Knew {
         let (version, mut also) = self.texts[i].knew.clone();
-        let later = self.texts[i + 1..self.before(aside)].iter().filter(|text| text.is_by_them(aside));
+        let later = self.texts[i + 1..self.before(aside)].iter().filter(|text| text.is_by_them());
         also.extend(later.filter_map(|text| text.made).filter(|made| *made >= version));
         also.sort();
         also.dedup();
@@ -171,7 +173,7 @@ impl Past {
 
     /// The last one that somebody has saved there, and those just before it, the oldest first.
     pub fn last_saved(&self, aside: Option<u64>, most: usize) -> Option<(usize, std::ops::Range<usize>)> {
-        let last = self.texts[..self.before(aside)].iter().rposition(|text| text.is_by_them(aside))?;
+        let last = self.texts[..self.before(aside)].iter().rposition(|text| text.is_by_them())?;
         Some((last, last.saturating_sub(most)..last))
     }
 
@@ -248,7 +250,7 @@ impl Past {
         let has_read = |i: usize| i > 0 && words::has_what_came(&with_text(i - 1).1, &with_text(i).1, file);
         let near = (0..far.len()).rev().filter(|i| far[*i] == least);
         let (at, text) = near.clone().map(with_text).min_by_key(|(i, text)| {
-            let is_new = self.can_have_read(*i, when, aside) == Some(false) && !has_read(*i);
+            let is_new = self.can_have_read(*i, when) == Some(false) && !has_read(*i);
             (is_new, differs(text), if is_new { *i } else { 0 })
         })?;
         // Two lines came, and the first of them was taken out: without both it's as many lines
@@ -264,7 +266,7 @@ impl Past {
         // (Two that were put there at the same moment look just like that, and both have to
         // stay. So if nobody knows, it hasn't been read)
         let is_later = |i: &usize| far[*i] > least && *i > at;
-        let is_read = |i: &usize| self.can_have_read(*i, when, aside) == Some(true);
+        let is_read = |i: &usize| self.can_have_read(*i, when) == Some(true);
         let later = (0..far.len()).rev().filter(is_later).filter(is_read).map(with_text);
         let later = later.filter(|(_, there)| words::went_on(&text, there, file)).min_by_key(|(i, _)| far[*i]);
         let near = later.unwrap_or((at, text));
@@ -273,7 +275,7 @@ impl Past {
         // that has only just come was done by nobody)
         let nearest = differs(&near.1);
         let is_wish = |i: &usize| wished[*i] > 0 && far[*i] - wished[*i] <= least;
-        let is_known = |i: &usize| self.can_have_read(*i, when, aside) != Some(false);
+        let is_known = |i: &usize| self.can_have_read(*i, when) != Some(false);
         let mut done = (0..far.len()).rev().filter(is_wish).filter(is_known).map(with_text);
         let is_done = |text: &str| wish::done(text, file).is_some_and(|rest| differs(&rest) <= nearest);
         Some(done.find(|(_, text)| is_done(text)).unwrap_or(near))
@@ -286,11 +288,11 @@ impl Past {
     }
 
     /// Can whoever saved the file at this moment have read that one there?
-    fn can_have_read(&self, i: usize, when: Option<u64>, aside: Option<u64>) -> Option<bool> {
+    fn can_have_read(&self, i: usize, when: Option<u64>) -> Option<bool> {
         let text = &self.texts[i];
         let has_waited = |when| match text.made {
             // (it was saved over, or somebody else has saved it elsewhere)
-            Some(_) => text.is_by_them(aside) || when > text.when,
+            Some(_) => text.is_by_them() || when > text.when,
             None => when >= text.when.saturating_add(UNREAD),
         };
         when.map(has_waited)
@@ -381,7 +383,8 @@ mod tests {
 
     /// Two who save in the same file are one and the same: the second has read what the first has
     /// saved, also if they go on from an older text. Who has the old file open that made way has
-    /// not, unless that was saved before.
+    /// not, unless that was saved before. What was saved in the old file since, nobody else there
+    /// has read either.
     #[test]
     fn who_saves_there_has_read_what_was_saved_there() {
         let mut past = past(&[("a\n", 0), ("b\n", 5)]);
@@ -393,10 +396,10 @@ mod tests {
         let says: Vec<_> = past.texts.iter().map(|text| past.text(text.lines.as_ref().unwrap())).collect();
         assert_eq!(says, ["a\n", "b\n", "c\n", "e\n", "d\n"]);
         assert_eq!([past.before(None), past.before(Some(2)), past.before(Some(1))], [5, 4, 1]);
-        assert_eq!([past.knew(0, None), past.knew(0, Some(2))], [(1, vec![7]), (1, vec![7, 9])]);
+        assert_eq!([past.knew(0, None), past.knew(0, Some(2))], [(1, vec![7]), (1, vec![7])]);
         assert_eq!([past.knew(2, None), past.knew(4, None)], [(2, vec![7]), (9, vec![])]);
-        assert_eq!([3, 2].map(|i| past.can_have_read(i, Some(10), None)), [Some(false), Some(true)]);
-        assert_eq!(past.can_have_read(3, Some(12), None), Some(true));
+        assert_eq!([3, 2].map(|i| past.can_have_read(i, Some(10))), [Some(false), Some(true)]);
+        assert_eq!(past.can_have_read(3, Some(12)), Some(true));
         assert_eq!([past.same("d\n"), past.same("x\n")], [Some(4), None]);
         assert_eq!(past.last_saved(None, 1), Some((2, 1..2)));
     }
