@@ -404,11 +404,12 @@ impl Book {
         self.known.files.contains_key(stood)
     }
 
-    /// And has the song's file all that it brought? Not if that needs more than the first `most`
-    /// changes.
-    pub fn has(&self, stood: &Stood, most: usize) -> bool {
+    /// And has the song's file all that it brought? If this is one's own file, the song's file is
+    /// another one, and it has the first `kept` changes. (Then this file need not have them: it may
+    /// have given its place to none.)
+    pub fn has(&self, stood: &Stood, kept: Option<usize>) -> bool {
         let last = self.known.last.as_ref().map_or(0, |(version, ..)| *version);
-        self.known.files.get(stood).is_some_and(|needs| *needs <= last.min(most))
+        self.known.files.get(stood).is_some_and(|needs| *needs <= kept.unwrap_or(last))
     }
 
     /// Of those that made way for a new text, which one was the last?

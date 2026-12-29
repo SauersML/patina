@@ -926,10 +926,10 @@ impl Host {
             room.song.keeps(version);
             self.inner.send(&mut room);
         }
-        let most = if room.own { self.kept } else { usize::MAX };
+        let kept = room.own.then_some(self.kept);
         drop(room);
         if may {
-            sheet.clear(|_, stood| self.book.has(&stood, most));
+            sheet.clear(|_, stood| self.book.has(&stood, kept));
         }
         if self.strange.is_some_and(|since| since.elapsed() > STRANGE) {
             self.strange = None;
