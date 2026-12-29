@@ -1190,7 +1190,8 @@ impl Host {
                 return Err(format!("{} {why}", path.display()));
             }
             self.book.begin(&mut room.song, sheet.mark());
-            room.song.may_have_come(..);
+            // (it may be from long ago, from before a cable broke, say)
+            room.song.may_have_any();
             self.paper = Paper::Open(sheet);
             drop(room);
             let is_said = |text: &String| self.inner.room.lock().song.has_said(text);

@@ -889,6 +889,15 @@ impl Song {
         }
     }
 
+    /// A file that nobody has written down, beside a song that came from elsewhere: it may say any
+    /// text that the song ever had, however long ago, and nobody knows when. (Each is worked out
+    /// once somebody needs it.)
+    fn may_have_any(&mut self) {
+        for version in 1..=self.version() {
+            self.past.add(Text::new((version, Vec::new()), u64::MAX, self.put), None);
+        }
+    }
+
     /// Every edit that was set aside, in everyone's order.
     pub fn aside(&self) -> Vec<Aside> {
         let mut all = Vec::new();
