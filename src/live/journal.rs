@@ -487,6 +487,16 @@ fn options() -> fs::OpenOptions {
     options
 }
 
+/// The lock beside it. Windows locks only a file that is open to be read or written, and one that
+/// is open to be appended to is neither: then it says "Access is denied".
+fn lock_options() -> fs::OpenOptions {
+    let mut options = File::options();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+}
+
 fn whole(lines: &[Line]) -> String {
     let whole = |line: &Line| {
         let says = line.say();
@@ -504,7 +514,7 @@ impl Journal {
 
     fn at(path: PathBuf) -> io::Result<(Self, Vec<Line>)> {
         path.parent().map_or(Ok(()), fs::create_dir_all)?;
-        let held = options().open(path.with_extension("patina-lock"))?;
+        let held = lock_options().open(path.with_extension("patina-lock"))?;
         held.try_lock().map_err(|e| match e {
             TryLockError::WouldBlock => ErrorKind::WouldBlock.into(),
             TryLockError::Error(e) => e,
