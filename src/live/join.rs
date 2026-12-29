@@ -391,8 +391,14 @@ impl<'a> Told<'a> {
         if others && news.broken.is_some() && news.broken == self.broken {
             say.push(LATER.to_string());
         }
+        // (a wish or a question that goes is said below, words and all, as done or no longer asked: whoever
+        // asked takes out the line with its answer, and that is nobody's loss)
+        let words = |wish: String| wish.rsplit_once(" (").map_or(wish.clone(), |(words, _)| words.to_string());
+        let now: BTreeSet<String> = wishes(text).iter().map(|wish| wish.to_string()).collect();
+        let gone: BTreeSet<String> = self.wishes.keys().filter(|wish| !now.contains(*wish)).cloned().map(words).collect();
+        let is_lost = |went: &&Went| !wishes(&went.was).into_iter().any(|wish| gone.contains(&words(wish.to_string())));
         let went = std::mem::take(&mut self.went);
-        say.extend(went.iter().chain(&news.went).map(|went| self.lost(went)));
+        say.extend(went.iter().chain(&news.went).filter(is_lost).map(|went| self.lost(went)));
         say.extend(self.stays(&news.missed, text));
         if !answered && news.changes.iter().any(|change| change.yours) {
             say.push(format!("{YOURS}it came in, and somebody has changed it again since"));
@@ -927,10 +933,12 @@ mod tests {
         file.outside(&BASS.replace("120", "90")).unwrap().unwrap();
         talk(&mut lark, &mut file);
         let said = told.tell(news(&lark, told.version, &[]));
-        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(said.len(), 4, "{said:?}");
         assert_eq!(said[0], "x.song: line 1 is now\n  > 1  bpm 90\n    2  track bass");
         assert!(said[1].starts_with("x.song: something went"), "{said:?}");
-        assert_eq!(said[2], "bass: bar 1 is different");
+        // (and all of what went: whoever writes in the song's file has no name, so everybody hears it)
+        assert_eq!(said[2], "line 4 was `E4 F4`, saved in x.song; x.song has taken it out");
+        assert_eq!(said[3], "bass: bar 1 is different");
     }
 
     /// Two write nearly the same line in the same place, and the second hasn't read the first.
