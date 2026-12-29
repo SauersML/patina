@@ -12,6 +12,10 @@ const CROW: usize = 0;
 const LARK: usize = 1;
 const WREN: usize = 2;
 const MORE: (&str, &str) = ("# three\n", "# three\n# more\n");
+/// From one thing at the table to the next, in nanoseconds as the disk counts: ten seconds. Whoever
+/// saves less than two seconds after a text came into the file can't have read it (past.rs), and
+/// these are saves by somebody who had.
+const STEP: u64 = 10_000_000_000;
 
 /// This text with one place changed that is there.
 fn with(text: &str, (old, new): (&str, &str)) -> String {
@@ -102,7 +106,7 @@ impl Table {
     fn writes(&mut self) -> String {
         let song = &mut self.songs[CROW];
         song.save();
-        self.clock += 1000;
+        self.clock += STEP;
         let stood = Stood { is: hash(song.text().as_bytes()), when: self.clock };
         self.book.came(song, song.version(), stood, self.clock);
         let says = song.text().to_string();
@@ -112,7 +116,7 @@ impl Table {
 
     /// Somebody has saved this in crow's file, or where it lay before the text with this number came.
     fn saves(&mut self, says: &str, aside: Option<u64>) {
-        self.clock += 1000;
+        self.clock += STEP;
         let song = &mut self.songs[CROW];
         let stood = Stood { is: hash(says.as_bytes()), when: self.clock };
         let last = self.book.known.last.as_ref().unwrap().1.is;
@@ -456,7 +460,9 @@ fn at_any_moment() {
         let text = table.same();
         let aside = format!("{:?}", table.file.aside());
         for (line, goes) in all {
-            let is = (text.matches(&line).count(), aside.contains(line.trim_end()));
+            // (what is set aside names what it wanted, and of a line that was changed that is only the new
+            // words: `m010`, not `# m010`)
+            let is = (text.matches(&line).count(), aside.contains(line.trim_start_matches("# ").trim_end()));
             let is_right = is == (1, false) || is.1 || goes && is.0 == 0;
             assert!(is_right, "round {round}: {line:?} is there {} times, goes: {goes}\n{text}\n{aside}", is.0);
         }
