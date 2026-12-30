@@ -1338,7 +1338,20 @@ fn behind<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.get(i + 1).map(String::as_str)
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// What went wrong is said as it was written. (Returned from `main`, Rust would quote it: a path on
+/// Windows would show every backslash twice, and a message of several lines would be one line with
+/// `\n` in it.)
+fn main() -> std::process::ExitCode {
+    match patina_main() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn patina_main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = std::env::args().collect();
 
     // `patina feel <song.song | file.wav> [options]`: what a body in the
