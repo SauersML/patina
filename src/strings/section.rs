@@ -324,7 +324,48 @@ impl Hands {
     const REST: Hands = Hands { db: [4.0; L], dn: [100.0; L], vb: Z, fb: Z };
 }
 
+/// The point junction solves the mean force. A ribbon of hair also radiates
+/// during each slip: individual contacts let go at different times. Use the
+/// actual friction work to excite that short, distributed component. It is
+/// a second *output* of the junction, not feedback into the delay line or
+/// pitch tracker. No slip or no load => no fresh energy. Each lane uses its
+/// own existing rosin grain; adding the path does not advance any RNG.
+struct BowContact {
+    work: V,
+    fine: V,
+    slow: V,
+    mix: V,
+    work_k: f32,
+    fine_k: f32,
+    slow_k: f32,
+    density: f32,
+}
+
+impl BowContact {
+    fn new(sr: f32) -> Self {
+        let pole = |hz: f32| 1.0 - (-TAU * hz / sr).exp();
+        Self {
+            work: Z, fine: Z, slow: Z, mix: Z,
+            work_k: 1.0 - (-1.0 / (0.00045 * sr)).exp(),
+            fine_k: pole(5600.0), slow_k: pole(1100.0),
+            density: (sr / 96_000.0).sqrt(),
+        }
+    }
+
+    #[inline(always)]
+    fn step(&mut self, l: usize, dissipated: f32, white: f32) -> f32 {
+        // Remember a hair crossing for a fraction of a millisecond; preserve
+        // the pulses of the slip train rather than gating a stationary hiss.
+        self.work[l] += self.work_k * (dissipated - self.work[l]);
+        let sample = self.work[l].max(0.0).sqrt() * self.density * white;
+        self.fine[l] += self.fine_k * (sample - self.fine[l]);
+        self.slow[l] += self.slow_k * (self.fine[l] - self.slow[l]);
+        self.mix[l] * (self.fine[l] - self.slow[l])
+    }
+}
+
 struct Block {
+    contact: BowContact,
     os: usize,
     mask: usize,
     w: usize,
@@ -372,6 +413,8 @@ struct Block {
     // bridge resonance (SVF), body
     bg: V,
     leak: V,
+    shear: V,
+    shear_goal: V,
     ba: V,
     s1: V,
     s2: V,
@@ -398,6 +441,7 @@ impl Block {
             *t += (1.0 - sum) / 8.0;
         }
         Block {
+            contact: BowContact::new(sr * os as f32),
             os,
             mask: len - 1,
             w: 0,
@@ -438,6 +482,8 @@ impl Block {
             taps,
             bg: Z,
             leak: Z,
+            shear: Z,
+            shear_goal: Z,
             ba: Z,
             s1: Z,
             s2: Z,
@@ -479,6 +525,7 @@ impl Block {
         let w = self.w;
         let xb = Self::read::<W>(&self.to_bridge, self.mask, w, &h.db);
         let xn = Self::read::<W>(&self.to_nut, self.mask, w, &h.dn);
+        let mut radiated = xb;
         let mut out_b = Z;
         let mut out_n = Z;
         for l in 0..W {
@@ -508,7 +555,9 @@ impl Block {
             let f = (free / (1.0 + yt)).max(-lim).min(lim);
             let slip = free - f * (1.0 + yt);
             self.roll[l] = f + self.roll_k[l] * (self.roll[l] - f);
-            self.warm[l] = (self.warm[l] + self.heat[l] * (f * slip).abs()) * self.cool[l];
+            let work = (f * slip).abs();
+            self.warm[l] = (self.warm[l] + self.heat[l] * work) * self.cool[l];
+            radiated[l] += self.contact.step(l, work, white);
             self.pull[l] += self.flesh * (self.pluck[l] - self.pull[l]);
             let f = f + self.pull[l];
             out_b[l] = vn + f;
@@ -529,7 +578,7 @@ impl Block {
         self.to_bridge[w & self.mask] = out_b;
         self.to_nut[w & self.mask] = out_n;
         self.w = w.wrapping_add(1);
-        xb
+        radiated
     }
 
     /// Render `n` host samples toward `goal`, calling `out` with each player's left and right.
@@ -584,7 +633,10 @@ impl Block {
                 let v2 = self.s2[l] + self.bg[l] * v1;
                 self.s1[l] = 2.0 * v1 - self.s1[l];
                 self.s2[l] = 2.0 * v2 - self.s2[l];
-                u[l] = v2 + self.leak[l] * v1;
+                // The rocking mode passes more of a hard, near-bridge
+                // stroke. Smooth its contribution across control boundaries.
+                self.shear[l] += self.hp * (self.shear_goal[l] - self.shear[l]);
+                u[l] = v2 + self.leak[l] * (1.0 + self.shear[l]) * v1;
             }
             let (mut ol, mut or) = (Z, Z);
             for m in self.modes.iter_mut() {
@@ -633,12 +685,15 @@ impl Block {
 
     /// Everything that sounds, back to rest.
     fn hush(&mut self) {
+        self.contact.work = Z;
+        self.contact.fine = Z;
+        self.contact.slow = Z;
         self.to_bridge.fill(Z);
         self.to_nut.fill(Z);
         self.hist.fill(Z);
         for v in [
             &mut self.lp_b, &mut self.lp_n, &mut self.dc_b, &mut self.dc_n, &mut self.roll, &mut self.warm,
-            &mut self.s1, &mut self.s2, &mut self.hx, &mut self.hy, &mut self.pull,
+            &mut self.s1, &mut self.s2, &mut self.hx, &mut self.hy, &mut self.pull, &mut self.shear,
         ] {
             *v = Z;
         }
@@ -1605,6 +1660,14 @@ impl Player {
         b.heat[l] = HOT[c.light as usize] / (0.5 * (fb * vf.max(0.02) * f0 * v0).max(1e-8).sqrt() * period);
         b.cool[l] = (-1.0 / (0.1 * period)).exp();
         b.noise_amt[l] = 0.06;
+        // The winding of a bowed cello carries substantial upper partials.
+        // A softer contact and a bow farther from the bridge excite less of
+        // the rocking mode. Keep plucked response and the mute's isolation.
+        let bite = (0.115 / self.beta).clamp(0.55, 1.6);
+        if c.fam == Family::Cello {
+            b.contact.mix[l] = 0.23 * bite;
+            b.shear_goal[l] = (0.74 + 2.25 * d) * bite * grip;
+        }
         // Below the softest bow that still speaks, the sound is faded: from nothing
         let n = (d / 0.05).min(1.0);
         let come = 1.0 - self.swell.0 * (1.0 - self.since / self.swell.1).max(0.0);
@@ -1622,6 +1685,48 @@ mod tests {
     use crate::strings::violin::DeskNote;
 
     const SR: f32 = 48_000.0;
+
+    #[test]
+    fn rosin_work_belongs_to_the_slipping_lane_and_decays_after_lift() {
+        for rate in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let mut hair = BowContact::new(rate);
+            hair.mix = [1.0; L];
+            let mut energy = 0.0;
+            for i in 0..512 {
+                let grain = if i & 1 == 0 { -0.6 } else { 0.6 };
+                let a = hair.step(1, 0.01, grain);
+                let b = hair.step(2, 0.04, grain);
+                assert_eq!(hair.step(0, 0.0, grain), 0.0);
+                assert!((2.0 * a - b).abs() < 1e-6);
+                energy += a * a;
+            }
+            assert!(energy > 1e-6);
+            for _ in 0..(0.04 * rate) as usize {
+                hair.step(1, 0.0, 0.6);
+            }
+            assert!(hair.step(1, 0.0, -0.6).abs() < 1e-7);
+        }
+    }
+
+    #[test]
+    fn bow_contact_resets_on_hush_and_plucks_do_not_drive_it() {
+        let mut cello = section(Family::Cello, 1);
+        let _ = hold(&mut cello, 54.0, 0.72, 0.2, 0.05);
+        let work = |s: &Section| s.blocks[0].contact.work.iter().sum::<f32>();
+        assert!(work(&cello) > 0.0);
+        cello.blocks[0].hush();
+        assert_eq!(work(&cello), 0.0);
+        let mut fresh = section(Family::Cello, 1);
+        let mut ev = note(&[50.0], 0.76);
+        if let VlnEvent::Desks { pizz, .. } = &mut ev {
+            *pizz = true;
+        }
+        fresh.event_song(&ev, 0.0, 0.0);
+        for _ in 0..12_000 {
+            fresh.render();
+        }
+        assert_eq!(work(&fresh), 0.0);
+    }
 
     /// Lanes never read one another: four players sound the same whether four
     /// others play beside them or are left out.
