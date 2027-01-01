@@ -33,6 +33,8 @@ Numbers take units: `9ms 2s 800hz 2khz -6db 7st 10ct`. All the arithmetic and fu
 
 `harmonics(pitch, how loud)` stacks sines and asks your formula how loud each one is: `k` is its number, `f` its frequency. `1/k` is a saw, `k % 2 / k` a square, `exp(-((f - 700hz)/200hz)^2)` a bump at 700 Hz, and since the formula can move, so can any filter you can think of. The whole keeps the strength of one sine. A third word scatters where the sines start (0..1).
 
+A fourth word sets **each harmonic’s phase** in radians, in addition to the scatter. For example, `harmonics(pitch, 1/k, 0, k % 2 * tau/4)` starts odd harmonics a quarter turn ahead of even ones. Try `side * f * 0.1ms * tau` for opposite time offsets in the two ears, or move the phase with a knob to change the shape that hits a distortion stage without changing the written partial levels. As with loudness, Patina updates the curve once a block; it crossfades the sine and cosine weights, so a sudden half-turn passes through silence rather than jumping.
+
 **A beat that is in tune.** `strokes(4hz, pitch)` strikes four times a second and tells you how often `pitch` has swung since the last stroke. A stroke only falls where a swing begins, so `sine` of it is a drum in tune, and however close the strokes come they add up instead of cutting each other off. Under 16 a second they keep time; faster ones each wait the same whole number of swings, which makes them an undertone of the key (its octave below, then the fifth under that, ...); as many a second as the pitch has swings, they are the note.
 
 ```song

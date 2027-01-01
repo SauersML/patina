@@ -264,6 +264,7 @@ pub(super) struct Line {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Spectrum {
     pub lines: Vec<Line>,
+    pub phased: bool,
     /// The end values it reads: while they rest, so does the spectrum.
     pub reads: Vec<u16>,
 }
@@ -302,7 +303,11 @@ impl Code {
         let block = super::play::BLOCK as f32;
         let ears = |l: &Line| l.op.price() * if l.wide { 2.0 } else { 1.0 };
         let main = self.main.iter().map(|l| {
-            ears(l)
+            let phase_cost = match l.op {
+                Op::Harmonics(j) if self.spectra[j as usize].phased => 1.75,
+                _ => 1.0,
+            };
+            ears(l) * phase_cost
                 * match (l.run, l.op) {
                     (Run::Block, Op::Hiss | Op::Harmonics(_) | Op::Metal | Op::Drops) => 1.0,
                     (Run::Block, _) if self.folds => 4.0,
@@ -374,8 +379,8 @@ pub(super) struct Maker {
     same: HashMap<(Op, [usize; 4], i8), usize>,
     defs: Vec<Def>,
     done: HashMap<(usize, Option<u16>), usize>,
-    /// The amplitude step of each `harmonics`.
-    spectra: Vec<usize>,
+    /// Amplitude and optional phase of each `harmonics`.
+    spectra: Vec<(usize, Option<usize>)>,
     looked_at: usize,
     folds: bool,
 }
@@ -972,7 +977,7 @@ impl Maker {
                 return Ok(total.unwrap());
             }
             "harmonics" => {
-                count(2, 3, "harmonics(pitch, how loud harmonic k is)")?;
+                count(2, 4, "harmonics(pitch, loudness, scatter, phase in radians)")?;
                 if at.spectrum.is_some() {
                     return Err("harmonics() can't stand inside harmonics()".into());
                 }
@@ -983,12 +988,19 @@ impl Maker {
                     None => self.number(0.0, 0),
                 };
                 let n = self.spectra.len() as u16;
-                self.spectra.push(0);
+                self.spectra.push((0, None));
                 let k = self.step(Op::K(n), &[], 0);
                 let f = self.mul(k, hz);
                 let inside = Scope { spectrum: Some((n, k, f)), ..at.clone() };
                 let loud = self.node(&args[1], &inside)?;
-                self.spectra[n as usize] = loud;
+                let phase = args.get(3).map(|a| self.node(a, &inside)).transpose()?;
+                self.spectra[n as usize] = (loud, phase);
+                if let Some(id) = phase {
+                    if self.steps[id].power != 0 {
+                        return Err("the phase in harmonics() is in radians, not a time or frequency".into());
+                    }
+                    return Ok(self.step(Op::Harmonics(n), &[hz, loud, scatter, id], 0));
+                }
                 return Ok(self.step(Op::Harmonics(n), &[hz, loud, scatter], 0));
             }
             _ => {}
@@ -1207,9 +1219,9 @@ impl Maker {
             }
         }
         last[root] = usize::MAX;
-        for &loud in &self.spectra {
-            if loud < n {
-                last[loud] = usize::MAX;
+        for &(loud, phase) in &self.spectra {
+            for id in [Some(loud), phase].into_iter().flatten().filter(|&id| id < n) {
+                last[id] = usize::MAX;
             }
         }
 
@@ -1334,10 +1346,15 @@ impl Maker {
                 }
             }
         }
-        for (j, &loud) in self.spectra.iter().enumerate().filter(|(_, l)| **l < n) {
+        for (j, &(loud, phase)) in self.spectra.iter().enumerate() {
+            if loud >= n || phase.is_some_and(|id| id >= n) {
+                continue;
+            }
+            code.spectra[j].phased = phase.is_some();
             let mut reads: Vec<u16> = Vec::new();
             let lines = code.spectra[j].lines.iter().flat_map(|l| l.args);
-            for a in lines.chain([place[loud], place_end[loud]]) {
+            let direct = [Some(loud), phase].into_iter().flatten().flat_map(|i| [place[i], place_end[i]]);
+            for a in lines.chain(direct) {
                 if let Arg::End(e) = a {
                     if !reads.contains(&e) {
                         reads.push(e);

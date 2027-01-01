@@ -277,6 +277,9 @@ struct Loudness {
     /// Each harmonic's loudness per ear, at the block's start and its end.
     from: [Vec<f32>; 2],
     to: [Vec<f32>; 2],
+    /// Optional cosine coefficients at both ends of the block. With phase
+    /// enabled, `from` and `to` above carry the corresponding sine weights.
+    quadrature: Option<[[Vec<f32>; 2]; 2]>,
     /// Harmonics above these are silent.
     n: [usize; 2],
     /// What the curve was worked out from.
@@ -384,6 +387,7 @@ impl Voice {
                 .map(|s| Loudness {
                     from: curve(),
                     to: curve(),
+                    quadrature: s.phased.then(|| [curve(), curve()]),
                     n: [0; 2],
                     seen: vec![0.0; 2 * s.reads.len() + 2],
                     fresh: true,
@@ -1037,6 +1041,9 @@ fn harmonics(
     if !l.fresh && l.seen == seen {
         for ear in 0..ears {
             l.from[ear].copy_from_slice(&l.to[ear]);
+            if let Some([from, to]) = &mut l.quadrature {
+                from[ear].copy_from_slice(&to[ear]);
+            }
         }
         l.n[0] = l.n[1];
     } else {
@@ -1076,6 +1083,27 @@ fn harmonics(
             // (what nobody can hear is nothing, before it gets among the denormal numbers)
             to[..n].iter_mut().for_each(|a| *a = pick((*a * scale).abs() > 1e-12, *a * scale, 0.0));
         }
+        // Normalize amplitude before splitting it into sine and cosine.
+        // Interpolating these signed coefficients is continuous through a
+        // 2π wrap, a silent partial, or a partial entering at the band edge.
+        if let Some(q) = &mut l.quadrature {
+            q.swap(0, 1);
+            let [previous, next] = q;
+            for ear in 0..ears {
+                let radians = shelf.get(line.args[3], ear);
+                for k in 0..n {
+                    let turns = radians.at(k) / std::f32::consts::TAU;
+                    let turns = if turns.is_finite() { turns.fract() } else { 0.0 };
+                    let a = l.to[ear][k];
+                    next[ear][k] = flush(a * sine(turns));
+                    l.to[ear][k] = flush(a * sine(turns + 0.25));
+                }
+                next[ear][n..].fill(0.0);
+                if l.fresh {
+                    previous[ear].copy_from_slice(&next[ear]);
+                }
+            }
+        }
         l.n[1] = n;
         if l.fresh {
             for ear in 0..ears {
@@ -1099,13 +1127,40 @@ fn harmonics(
     let n = l.n[0].max(l.n[1]);
     let [left, right] = out;
     let start = &l.start[..n];
-    if ears == 1 {
+    if let Some([previous, next]) = &l.quadrature {
+        for (ear, dst) in [left, right].into_iter().take(ears).enumerate() {
+            stack_phased(&turn[ear], start, [&l.from[ear], &l.to[ear]], [&previous[ear], &next[ear]], dst);
+        }
+    } else if ears == 1 {
         stack(&turn[0], start, [(&l.from[0], &l.to[0])], [left]);
     } else if two_pitches {
         stack(&turn[0], start, [(&l.from[0], &l.to[0])], [left]);
         stack(&turn[1], start, [(&l.from[1], &l.to[1])], [right]);
     } else {
         stack(&turn[0], start, [(&l.from[0], &l.to[0]), (&l.from[1], &l.to[1])], [left, right]);
+    }
+}
+
+/// One complex rotation per partial, independent of its written phase.
+/// Rotate the endpoints by the same legacy scatter before the inner loop.
+fn stack_phased(
+    turn: &[[f32; BLOCK]; 2],
+    start: &[[f32; 2]],
+    sin: [&[f32]; 2],
+    cos: [&[f32]; 2],
+    out: &mut [f32; BLOCK],
+) {
+    let [re, im] = turn;
+    let (mut x, mut y) = ([1.0f32; BLOCK], [0.0f32; BLOCK]);
+    out.fill(0.0);
+    for (k, &[c, s]) in start.iter().enumerate() {
+        let [a, b] = [0, 1].map(|i| [sin[i][k] * c - cos[i][k] * s, sin[i][k] * s + cos[i][k] * c]);
+        for i in 0..BLOCK {
+            let next = x[i] * re[i] - y[i] * im[i];
+            y[i] = x[i] * im[i] + y[i] * re[i];
+            x[i] = next;
+            out[i] += (a[0] + (b[0] - a[0]) * RAMP[i]) * y[i] + (a[1] + (b[1] - a[1]) * RAMP[i]) * x[i];
+        }
     }
 }
 

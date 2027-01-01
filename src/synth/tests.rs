@@ -144,6 +144,35 @@ fn nothing_folds_back() {
 }
 
 #[test]
+fn partial_phase_steers_one_harmonic_per_ear() {
+    let mut s = synth("out = harmonics(pitch, k <= 2, 0, k == 2 ? side*tau/4 : 0)");
+    let x = play(&mut s, 250.0, 1.0, 0.3);
+    let mid: Vec<_> = x[2400..].iter().map(|a| a[0] + a[1]).collect();
+    let side: Vec<_> = x[2400..].iter().map(|a| a[0] - a[1]).collect();
+    assert!(level(&mid, 250.0) > 0.5 && level(&mid, 500.0) < 1e-4);
+    assert!(level(&side, 500.0) > 0.5 && level(&side, 250.0) < 1e-4);
+    assert!(read("out = harmonics(pitch, 1/k, 0, f)").is_err());
+}
+
+#[test]
+fn zero_partial_phase_keeps_scatter_and_spectrum() {
+    let a = hear("out = harmonics(pitch, 1/k, 0.3)", 312.0, 0.15);
+    let b = hear("out = harmonics(pitch, 1/k, 0.3, 0)", 312.0, 0.15);
+    assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5));
+}
+
+#[test]
+fn partial_phase_alone_wakes_a_cached_spectrum() {
+    for phase in ["tau*0.5*(t > 90ms)", "(f > 350hz)*(t > 90ms)*tau*0.5"] {
+        let a = hear("out = harmonics(pitch, k == 1)", 400.0, 0.18);
+        let b = hear(&format!("out = harmonics(pitch, k == 1, 0, {phase})"), 400.0, 0.18);
+        assert!(a[2000..3500].iter().zip(&b[2000..3500]).all(|(x, y)| (x - y).abs() < 1e-5));
+        let err: f64 = a[7200..].iter().zip(&b[7200..]).map(|(x, y)| (x + y).abs()).sum();
+        assert!(err < 12.0, "phase expression {phase}: {err}");
+    }
+}
+
+#[test]
 fn harmonics_follow_their_formula() {
     let hz = 200.0;
     let x = hear("out = harmonics(pitch, k < 40 ? 1/k : 0)", hz, 0.6);
