@@ -17,6 +17,7 @@
 //!   - Continuous fretless portamento: `D4>G4:2`, `A4/3>C5:1.5Lv0.3`, `3/0>3/5:2`
 //!   - Modifiers (suffixes in any order):
 //!       `d` down-bow, `u` up-bow, `L` legato slur (no bow change), `s` spiccato,
+//!       `V0` / `V0.08` vibrato onset delay in seconds (section model),
 //!       `p` pizzicato, `t` sul tasto, `P` sul ponticello, `*` / `*N` harmonic,
 //!       `v` / `v0.3` vibrato depth (semitones; `v0` off), `:beats`, `@vel`, `~shift`,
 //!       `@0.2>0.9` a hairpin over the note, `%` / `%7` tremolo (strokes per second;
@@ -161,6 +162,7 @@ struct Modifiers {
     pos_override: Option<f32>,
     harmonic: Option<usize>,
     vib: Option<f32>,
+    vib_delay: Option<f32>,
 }
 
 fn parse_float_prefix(s: &str, allow_sign: bool) -> Option<(f64, &str)> {
@@ -337,6 +339,15 @@ fn parse_modifiers(mut s: &str) -> Result<Modifiers, String> {
                     m.harmonic = Some(2);
                     s = &s[1..];
                 }
+            }
+            b'V' => {
+                let (delay, r) = parse_float_prefix(&s[1..], false)
+                    .ok_or_else(|| format!("expected vibrato delay in seconds after V in {s}"))?;
+                if !(0.0..=10.0).contains(&delay) || m.vib_delay.is_some() {
+                    return Err("write one vibrato delay V0 to V10 (seconds)".into());
+                }
+                m.vib_delay = Some(delay as f32);
+                s = r;
             }
             b'v' => {
                 if let Some((depth, r)) = parse_float_prefix(&s[1..], false) {
@@ -568,6 +579,9 @@ impl ViolinScore {
         // Rest: R / R:beats / . / .:beats
         if let Some(rest_tail) = token.strip_prefix("R").or_else(|| token.strip_prefix(".")) {
             let m = parse_modifiers(rest_tail)?;
+            if m.vib_delay.is_some() {
+                return Err("vibrato delay V needs a bowed note".into());
+            }
             let dur = m.dur.unwrap_or(ctx.len);
             if dur <= EPS {
                 return Ok(0.0);
@@ -581,6 +595,9 @@ impl ViolinScore {
         // Damp + rest: X / X:beats
         if let Some(damp_tail) = token.strip_prefix("X") {
             let m = parse_modifiers(damp_tail)?;
+            if m.vib_delay.is_some() {
+                return Err("vibrato delay V needs a bowed note".into());
+            }
             let dur = m.dur.unwrap_or(ctx.len);
             let at = (beat + m.shift).max(0.0);
             self.cancel_lift(at);
@@ -610,6 +627,9 @@ impl ViolinScore {
         };
 
         let m = parse_modifiers(tail)?;
+        if m.vib_delay.is_some() && (m.pizz || self.players.is_none()) {
+            return Err("vibrato delay V needs a bowed note on the section model (not violin=)".into());
+        }
         let dur = m.dur.unwrap_or(ctx.len);
         if dur <= EPS {
             return Ok(0.0);
@@ -679,6 +699,7 @@ impl ViolinScore {
                     pizz: m.pizz,
                     pos: m.pos_override,
                     vib: m.vib,
+                    vib_delay: m.vib_delay,
                     harmonic: m.harmonic,
                     trem: m.trem,
                 },
@@ -794,6 +815,24 @@ mod tests {
             beat += score.token(t, beat, Ctx { vel: 0.75, len: 1.0, swing: 0.5 }).unwrap();
         }
         score.finish().iter().filter(|e| matches!(e.2, VlnEvent::BowLift)).map(|e| e.0).collect()
+    }
+
+    #[test]
+    fn vibrato_delay_is_in_seconds_and_scoped_to_one_bowed_token() {
+        let ctx = Ctx { vel: 0.75, len: 1.0, swing: 0.5 };
+        let mut sc = ViolinScore::section(STANDARD_TUNING, 1);
+        for (i, tok) in ["A4:1dv0.19V0@.4>.8", "[A4 E5]:1LV.085", "D4v.1"].iter().enumerate() {
+            sc.token(tok, i as f64, ctx).unwrap();
+        }
+        let delays: Vec<_> = sc.finish().into_iter().filter_map(|(_, _, e)| match e {
+            VlnEvent::Desks { vib_delay, .. } => Some(vib_delay),
+            _ => None,
+        }).collect();
+        assert_eq!(delays, [Some(0.0), Some(0.085), None]);
+        for bad in ["A4V", "A4V-1", "A4V11", "A4V0V1", "R:1V0", "XV0", "A4pV0"] {
+            assert!(ViolinScore::section(STANDARD_TUNING, 1).token(bad, 0.0, ctx).is_err(), "{bad}");
+        }
+        assert!(ViolinScore::new(STANDARD_TUNING).token("D4V0", 0.0, ctx).is_err());
     }
 
     #[test]

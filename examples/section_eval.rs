@@ -15,7 +15,7 @@ fn main() {
         let ev = VlnEvent::Desks {
             notes: note.split('+').map(|m| DeskNote { midi: m.parse().unwrap(), to: None, string: None }).collect(),
             secs: f(5) as f64, vel: f(3), vel_to: None, dir: 0, slur: false, spiccato: false, pizz: false,
-            pos: std::env::var("POS").ok().map(|p| p.parse().unwrap()), vib: Some(f(4)), harmonic: None, trem: None,
+            pos: std::env::var("POS").ok().map(|p| p.parse().unwrap()), vib: Some(f(4)), vib_delay: None, harmonic: None, trem: None,
         };
         s.event_song(&ev, 0.0, 0.0);
         for (k, on) in [(f(5), true), (0.6, false)] {

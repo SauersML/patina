@@ -222,6 +222,8 @@ pub enum VlnEvent {
         pizz: bool,
         pos: Option<f32>,
         vib: Option<f32>,
+        /// Seconds from the player's attack to starting the vibrato fade-in.
+        vib_delay: Option<f32>,
         harmonic: Option<usize>,
         /// Tremolo strokes per second.
         trem: Option<f32>,

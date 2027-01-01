@@ -879,6 +879,8 @@ enum Act {
         pizz: bool,
         pos: Option<f32>,
         vib: Option<f32>,
+        /// Seconds from the player's attack to starting the vibrato fade-in.
+        vib_delay: Option<f32>,
         harmonic: Option<usize>,
         trem: Option<f32>,
         swell: (f32, f32),
@@ -1168,7 +1170,7 @@ impl Section {
         let n = self.players.len();
         let solo = self.spec.players == 1;
         match ev {
-            VlnEvent::Desks { notes, secs, vel, vel_to, dir, slur, spiccato, pizz, pos, vib, harmonic, trem } => {
+            VlnEvent::Desks { notes, secs, vel, vel_to, dir, slur, spiccato, pizz, pos, vib, vib_delay, harmonic, trem } => {
                 let low = notes.iter().map(|n| n.midi).fold(f32::INFINITY, f32::min);
                 let hz = 440.0 * ((low - 69.0) / 12.0).exp2();
                 // From rest a note is half as loud as it will be after not quite half
@@ -1220,6 +1222,7 @@ impl Section {
                             pizz: *pizz,
                             pos: *pos,
                             vib: *vib,
+                            vib_delay: *vib_delay,
                             harmonic: *harmonic,
                             trem: *trem,
                             swell: comes,
@@ -1258,6 +1261,7 @@ impl Section {
                 pizz: false,
                 pos: None,
                 vib: None,
+                vib_delay: None,
                 harmonic: None,
                 trem: None,
             },
@@ -1601,7 +1605,7 @@ impl Player {
                 self.set_ends(c, b, l);
             }
             Act::Vib(d) => self.note_vib = Some(*d),
-            Act::Note { midi, to, secs, string, vel, vel_to, dir, slur, spiccato, pizz, pos, vib, harmonic, trem, swell } => {
+            Act::Note { midi, to, secs, string, vel, vel_to, dir, slur, spiccato, pizz, pos, vib, vib_delay, harmonic, trem, swell } => {
                 let mut sounding = self.bowing && self.grip > 0.2;
                 let mut crossing = false;
                 if c.solo && !self.bowing && c.hand.on && !*pizz {
@@ -1643,10 +1647,17 @@ impl Player {
                     self.slide_dur = *secs;
                 }
                 if !*slur || !sounding {
-                    self.vib_age = -(0.10 + 0.12 * self.rng.unipolar());
+                    // Keep the normal draw even for an override. Editing the left
+                    // hand must not re-seed the finger landing or the next note.
+                    let wait = 0.10 + 0.12 * self.rng.unipolar();
+                    self.vib_age = -vib_delay.unwrap_or(wait);
                     self.vib_on = 0.0;
                     // a finger never lands on quite the same spot twice
                     self.drift = 3.0 * gauss(&mut self.rng);
+                } else if let Some(delay) = vib_delay {
+                    // A marked slur starts a new finger envelope, not a new bow.
+                    self.vib_age = -*delay;
+                    self.vib_on = 0.0;
                 }
                 self.set_ends(c, b, l);
                 // Every box has loud and quiet notes; every player knows theirs
@@ -2190,9 +2201,43 @@ mod tests {
             pizz: false,
             pos: None,
             vib: None,
+            vib_delay: None,
             harmonic: None,
             trem: None,
         }
+    }
+
+    #[test]
+    fn vibrato_delay_preserves_random_draws_and_unmarked_slurs() {
+        let play = |delay: Option<f32>, slur: bool| {
+            let mut ev = note(&[54.0], 0.64);
+            if let VlnEvent::Desks { vib, vib_delay, slur: legato, .. } = &mut ev {
+                *vib = Some(0.15);
+                *vib_delay = delay;
+                *legato = slur;
+            }
+            ev
+        };
+        let mut natural = section(Family::Cello, 1);
+        let mut early = section(Family::Cello, 1);
+        for (s, wait) in [(&mut natural, None), (&mut early, Some(0.0))] {
+            s.event_song(&play(wait, false), 0.0, 0.0);
+            for _ in 0..3840 { s.render(); }
+        }
+        let i = early.players.iter().position(|p| p.bowing).unwrap();
+        assert_eq!(natural.players[i].vib_on, 0.0);
+        assert!((0.2..0.6).contains(&early.players[i].vib_on));
+        assert_eq!(natural.players[i].drift, early.players[i].drift);
+        assert_eq!(natural.players[i].vib_phase, early.players[i].vib_phase);
+        for _ in 0..12000 { early.render(); }
+        early.event_song(&play(None, true), 0.0, 0.0);
+        for _ in 0..960 { early.render(); }
+        assert!(early.players[i].vib_on > 0.7);
+        early.event_song(&play(Some(0.06), true), 0.0, 0.0);
+        for _ in 0..960 { early.render(); }
+        assert_eq!(early.players[i].vib_on, 0.0);
+        for _ in 0..3840 { early.render(); }
+        assert!(early.players[i].vib_on > 0.1);
     }
 
     fn hold(s: &mut Section, midi: f32, vel: f32, from: f32, secs: f32) -> Vec<f64> {
