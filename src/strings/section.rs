@@ -364,8 +364,113 @@ impl BowContact {
     }
 }
 
+/// Finite bow contact. The junction solves for force at a single point;
+/// neighbouring hairs transmit that motion with a spread of arrival times.
+/// Approximate that distribution by two cascaded exponential kernels. This
+/// acts on the outgoing wave, never inside the string or pitch-control loop.
+struct Ribbon {
+    a: V,
+    b: V,
+    rate: V,
+    goal: V,
+}
+
+impl Ribbon {
+    const CLEAR: Self = Self { a: Z, b: Z, rate: [1.0; L], goal: [1.0; L] };
+
+    /// Use the open length and pitch for transverse wave speed: stopping
+    /// the same string higher doesn't make its waves travel faster. The
+    /// effective contact narrows with a faster stroke and near the bridge.
+    /// Width is a voicing approximation, not a literal measurement of hair.
+    fn bandwidth(open_hz: f32, velocity: f32, beta: f32) -> f32 {
+        let speed = (velocity.abs() / 0.40).min(1.0);
+        let width = (0.014 - 0.006 * speed) * (beta / 0.115).clamp(0.68, 1.65);
+        let wave_speed = 2.0 * 0.69 * open_hz;
+        // Keep the two contact scales (hair spread and local compliance)
+        // in series so that a very thin string still has a finite bandwidth.
+        (1.0 / (width / wave_speed + 1.0 / 38000.0) / 3.8).clamp(1450.0, 9300.0)
+    }
+
+    #[inline(always)]
+    fn radiate(&mut self, l: usize, wave: f32, slew: f32) -> f32 {
+        self.rate[l] += slew * (self.goal[l] - self.rate[l]);
+        let a = self.rate[l];
+        self.a[l] = wave + (1.0 - a) * (self.a[l] - wave);
+        self.b[l] = self.a[l] + (1.0 - a) * (self.b[l] - self.a[l]);
+        self.b[l]
+    }
+}
+
+/// One mechanical port, not four independent terminations. In normalized
+/// travelling-wave units the common coordinate of four equal-impedance
+/// strings is x = (a1+a2+a3+a4)/2. Differential motion does not drive this
+/// port. A rigid bridge reflects -x. A moving one reflects -x+2*sum(w*BP(x)),
+/// where each unit-peak bandpass represents one damped admittance mode.
+/// Each -1+2*BP is allpass; positive weights summing to <=1 give a passive
+/// convex combination with the rigid reflection. The bow can supply energy;
+/// the bridge cannot. Unlike a send to a resonator, this changes the return
+/// wave in *every* string, including the one the bow just left.
+struct SharedBridge {
+    modes: [MobilityMode; 4],
+    returning: Vec<V>,
+}
+
+struct MobilityMode {
+    g: f32,
+    k: f32,
+    norm: f32,
+    weight: f32,
+    s1: f32,
+    s2: f32,
+}
+
+impl MobilityMode {
+    fn new(sr: f32, hz: f32, q: f32, weight: f32) -> Self {
+        let g = (std::f32::consts::PI * (hz / sr).min(0.45)).tan();
+        let k = 1.0 / q;
+        Self { g, k, norm: (1.0 + g * (g + k)).recip(), weight, s1: 0.0, s2: 0.0 }
+    }
+
+    #[inline(always)]
+    fn step(&mut self, x: f32) -> f32 {
+        let v1 = (self.s1 + self.g * (x - self.s2)) * self.norm;
+        self.s1 = 2.0 * v1 - self.s1;
+        self.s2 += 2.0 * self.g * v1;
+        self.weight * self.k * v1
+    }
+}
+
+impl SharedBridge {
+    fn cello(sr: f32, body_size: f32, len: usize) -> Self {
+        // Low corpus modes and the broader bridge hill. Scale with the same
+        // body as the radiating modes. Couplings are conservative estimates.
+        let mode = |hz, q, w| MobilityMode::new(sr, hz / body_size, q, w);
+        Self {
+            modes: [mode(98.0, 9.0, 0.019), mode(176.0, 11.0, 0.013),
+                mode(203.0, 12.0, 0.021), mode(bridge_hz(Family::Cello), 1.5, 0.013)],
+            returning: vec![Z; len],
+        }
+    }
+
+    #[inline(always)]
+    fn velocity(&mut self, incident: &V) -> f32 {
+        let common = 0.5 * (incident[0] + incident[1] + incident[2] + incident[3]);
+        self.modes.iter_mut().map(|m| m.step(common)).sum()
+    }
+
+    fn clear(&mut self) {
+        self.returning.fill(Z);
+        for mode in &mut self.modes {
+            (mode.s1, mode.s2) = (0.0, 0.0);
+        }
+    }
+}
+
 struct Block {
     contact: BowContact,
+    ribbon: Ribbon,
+    bridge: Option<Box<SharedBridge>>,
+    cello: bool,
     os: usize,
     mask: usize,
     w: usize,
@@ -484,6 +589,9 @@ impl Block {
             leak: Z,
             shear: Z,
             shear_goal: Z,
+            ribbon: Ribbon::CLEAR,
+            bridge: None,
+            cello: false,
             ba: Z,
             s1: Z,
             s2: Z,
@@ -519,13 +627,41 @@ impl Block {
         })
     }
 
+    /// A leg can be as short as one sample for high stops near the
+    /// bridge. Use linear interpolation there; no read of the current slot.
+    #[inline(always)]
+    fn read_leg(buf: &[V], mask: usize, w: usize, d: &V) -> V {
+        let mut v = Self::read::<4>(buf, mask, w, d);
+        for l in 0..4 {
+            if d[l] < 2.0 {
+                let a = buf[w.wrapping_sub(1) & mask][l];
+                v[l] = a + (d[l] - 1.0) * (buf[w.wrapping_sub(2) & mask][l] - a);
+            }
+        }
+        v
+    }
+
     /// One internal step of the strings: returns the wave arriving at the bridge.
     #[inline(always)]
     fn string<const W: usize>(&mut self, h: &Hands) -> V {
         let w = self.w;
-        let xb = Self::read::<W>(&self.to_bridge, self.mask, w, &h.db);
+        let (xb, mut radiated) = if let Some(port) = &mut self.bridge {
+            // The old delay represented a complete round trip. For a moving
+            // termination the outgoing and returning legs must meet there at
+            // the same instant, even when the four contact points differ.
+            let half = each!(W, l => 0.5 * h.db[l].max(2.0));
+            let incident = Self::read_leg(&self.to_bridge, self.mask, w, &half);
+            let velocity = port.velocity(&incident);
+            // The bridge-end reflection below supplies the minus sign. In
+            // units of twice the string impedance, force = a - velocity/2.
+            port.returning[w & self.mask] = each!(W, l => incident[l] - velocity);
+            let ret = Self::read_leg(&port.returning, self.mask, w, &half);
+            (ret, each!(W, l => incident[l] - 0.5 * velocity))
+        } else {
+            let wave = Self::read::<W>(&self.to_bridge, self.mask, w, &h.db);
+            (wave, wave)
+        };
         let xn = Self::read::<W>(&self.to_nut, self.mask, w, &h.dn);
-        let mut radiated = xb;
         let mut out_b = Z;
         let mut out_n = Z;
         for l in 0..W {
@@ -557,7 +693,9 @@ impl Block {
             self.roll[l] = f + self.roll_k[l] * (self.roll[l] - f);
             let work = (f * slip).abs();
             self.warm[l] = (self.warm[l] + self.heat[l] * work) * self.cool[l];
-            radiated[l] += self.contact.step(l, work, white);
+            if self.cello {
+                radiated[l] += self.contact.step(l, work, white);
+            }
             self.pull[l] += self.flesh * (self.pluck[l] - self.pull[l]);
             let f = f + self.pull[l];
             out_b[l] = vn + f;
@@ -622,7 +760,10 @@ impl Block {
             let mut u = Z;
             for l in 0..W {
                 self.gain[l] += 0.004 * (self.force_gain[l] - self.gain[l]);
-                let x = x[l] * self.gain[l];
+                let mut x = x[l] * self.gain[l];
+                if self.cello {
+                    x = self.ribbon.radiate(l, x, self.hp);
+                }
                 self.hx[l] += self.hp * (x - self.hx[l]);
                 let x = x - self.hx[l];
                 self.hy[l] += self.hp * (x - self.hy[l]);
@@ -691,6 +832,10 @@ impl Block {
         self.to_bridge.fill(Z);
         self.to_nut.fill(Z);
         self.hist.fill(Z);
+        self.ribbon = Ribbon::CLEAR;
+        if let Some(port) = &mut self.bridge {
+            port.clear();
+        }
         for v in [
             &mut self.lp_b, &mut self.lp_n, &mut self.dc_b, &mut self.dc_n, &mut self.roll, &mut self.warm,
             &mut self.s1, &mut self.s2, &mut self.hx, &mut self.hy, &mut self.pull, &mut self.shear,
@@ -836,6 +981,11 @@ pub struct Section {
     bow_lane: bool,
     /// When the score last lifted the bow, in samples of `clock`.
     lift: f64,
+    /// Distance from bridge in units of open vibrating length. Unlike beta
+    /// this stays continuous as fingers shorten the strings under the hair.
+    contact_distance: f32,
+    /// Inclination about the string axis, radians, relative to the bridge centre.
+    inclination: f32,
     /// The soloist's bow, whichever string it is on.
     hand: Hand,
 }
@@ -863,6 +1013,13 @@ impl Section {
         // hands; in a section nobody hears a player's idle strings, so a
         // player is one lane
         let lanes = if n == 1 { 4 } else { n };
+        for block in &mut blocks {
+            block.cello = fam == Family::Cello;
+        }
+        if n == 1 && fam == Family::Cello {
+            let len = blocks[0].mask + 1;
+            blocks[0].bridge = Some(Box::new(SharedBridge::cello(sr * os as f32, spec.body_size as f32, len)));
+        }
         let mut players = Vec::with_capacity(lanes);
         for i in 0..lanes {
             let who = if n == 1 { 0 } else { i as u64 };
@@ -899,8 +1056,28 @@ impl Section {
             lift: f64::NEG_INFINITY,
             bow_lane: false,
             hand: Hand { dir: -1.0, ..Hand::default() },
+            contact_distance: 0.115,
+            inclination: 0.0,
         };
         s.set_mute(0.0);
+        if s.blocks[0].bridge.is_some() {
+            // A string which has never been touched still has a pitch and
+            // finite losses. It must not be a silent, lossless dummy at A4.
+            let ctx = Ctx {
+                p: s.p, dynamic: None, dt: CTL as f32 / sr, fam,
+                tuning: spec.tuning, long_ring: spec.long_ring,
+                light: spec.light_stroke, solo: true, bow_lane: false, hand: s.hand,
+            };
+            let block = &mut s.blocks[0];
+            for (l, p) in s.players.iter_mut().enumerate() {
+                p.string = l;
+                p.from = spec.tuning[l];
+                p.to = p.from;
+                p.pitch = p.from;
+                p.set_ends(&ctx, block, l);
+                block.force_gain[l] = 1.0;
+            }
+        }
         s
     }
 
@@ -1119,6 +1296,104 @@ impl Section {
         r
     }
 
+    /// One ribbon occupies one contact line. Aim for the player's usual
+    /// fraction of each stopped length, but move the hand in physical space.
+    /// A double stop compromises between the two targets. With an octave
+    /// stop, 6 cm from the bridge occupies twice the open-string fraction.
+    fn place_bow(players: &[Player], c: &Ctx, distance: &mut f32) {
+        let mut wanted = 0.0;
+        let mut count = 0;
+        for p in players {
+            if p.bowing {
+                let length = p.speaking_length(c);
+                wanted += length * p.aim(c, p.dynamic);
+                count += 1;
+            }
+        }
+        if count > 0 {
+            let target = wanted / count as f32;
+            if !c.hand.on {
+                *distance = target;
+            } else {
+                // The stick can roll across strings much faster than a
+                // player can move the bow along the fingerboard.
+                *distance += (target - *distance) * (1.0 - (-c.dt / 0.062).exp());
+            }
+        }
+    }
+
+    // Nominal cello bridge: 16 mm between strings on a 90 mm arc.
+    // Increasing inclination moves weight from the A toward the C string.
+    const STRING_ANGLE: f32 = 0.016 / 0.090;
+
+    fn lower_share(angle: f32, first: usize, force_scale: f32) -> f32 {
+        let parallel = (first as f32 - 1.0) * Self::STRING_ANGLE;
+        let gap = 0.016 * (angle - parallel).sin();
+        // Effective hair + string deflection, a compliance approximation.
+        let compression = 0.00105 * force_scale.clamp(0.35, 1.8);
+        (0.5 + 0.5 * gap / compression).clamp(0.0, 1.0)
+    }
+
+    fn roll(players: &[Player], previous: f32, from_rest: bool, dt: f32) -> f32 {
+        let mut sum = 0.0;
+        let mut n = 0;
+        for (i, player) in players.iter().enumerate() {
+            if player.bowing {
+                sum += (i as f32 - 1.5) * Self::STRING_ANGLE;
+                n += 1;
+            }
+        }
+        if n == 0 { return previous; }
+        let target = sum / n as f32;
+        if from_rest { return target; }
+        // 7 ms to pass through the midpoint of a one-string crossing.
+        previous + (target - previous) * (1.0 - (-dt / 0.010).exp())
+    }
+
+    /// A single stick can't move in two directions at once. Its contacts
+    /// share a speed through a roll. The grip ramps give load fractions on
+    /// the old and new strings; normalize simultaneous grips instead of
+    /// manufacturing another full bow's force on each stopped string.
+    fn share_bow(players: &[Player], goal: &mut Hands, angle: f32, force_scale: f32) {
+        let mut load = 0.0;
+        let mut speed = 0.0;
+        let mut n = 0;
+        let force = goal.fb;
+        let touching = |i: usize, p: &Player| p.grip > 0.001 && (p.bowing || p.off)
+            && p.finger.is_none() && p.bounce.is_none() && force[i] > 0.0;
+        for (i, p) in players.iter().enumerate() {
+            if touching(i, p) {
+                speed += goal.vb[i] * p.grip;
+                load += p.grip;
+                n += 1;
+            }
+        }
+        if n < 2 { return; }
+        // When only two adjacent strings touch, the angle of the hair
+        // relative to the chord between their tops gives the difference
+        // in deflection. For two equally compliant contacts at fixed total
+        // load the shares are (1 +/- gap / total compression) / 2. Clip at
+        // zero: the hair cannot pull the departing string back up.
+        let first = players.iter().enumerate().position(|(i, p)| touching(i, p)).unwrap();
+        let adjacent = n == 2 && first + 1 < players.len() && touching(first + 1, &players[first + 1]);
+        let lower = Self::lower_share(angle, first, force_scale);
+        let speed = speed / load;
+        for (i, p) in players.iter().enumerate() {
+            if touching(i, p) {
+                goal.vb[i] = speed;
+                if adjacent {
+                    let share = if i == first { 1.0 - lower } else { lower };
+                    // The normal force in Hands already contains this
+                    // string's grip. Exchange that factor for the geometric
+                    // share, retaining the common lift envelope and bite.
+                    goal.fb[i] *= share * load.min(1.0) / p.grip;
+                } else {
+                    goal.fb[i] /= load.max(1.0);
+                }
+            }
+        }
+    }
+
     fn fill(&mut self) {
         let n = self.players.len();
         let solo = self.spec.players == 1;
@@ -1150,7 +1425,14 @@ impl Section {
                     let (_, act) = pl.todo.remove(0);
                     pl.start(&act, &ctx, block, l);
                 }
-                pl.hands(&ctx, block, l, &mut goal, self.sr);
+            }
+            let shared = block.bridge.is_some();
+            if shared {
+                Self::place_bow(&self.players[..lanes], &ctx, &mut self.contact_distance);
+            }
+            for l in 0..lanes {
+                let pl = &mut self.players[b * L + l];
+                pl.hands(&ctx, block, l, &mut goal, self.sr, shared.then_some(self.contact_distance));
                 busy |= pl.bowing || pl.grip > 1e-3 || !pl.todo.is_empty();
                 if solo && pl.bowing {
                     if turned.is_none() && pl.dir != self.hand.dir && self.hand.on {
@@ -1158,6 +1440,10 @@ impl Section {
                     }
                     hand = Hand { on: true, dir: pl.dir, vel: pl.vel, hair: pl.hair, dynamic: pl.dynamic };
                 }
+            }
+            if shared {
+                self.inclination = Self::roll(&self.players[..lanes], self.inclination, !self.hand.on, dt);
+                Self::share_bow(&self.players[..lanes], &mut goal, self.inclination, self.p.force / 0.68);
             }
             if let Some(d) = turned {
                 // one bow: a double stop turns on both strings at once
@@ -1463,7 +1749,18 @@ impl Player {
         (p * w.sin() / (1.0 - p * w.cos())).atan() / w
     }
 
-    fn hands(&mut self, c: &Ctx, b: &mut Block, l: usize, goal: &mut Hands, sr: f32) {
+    fn speaking_length(&self, c: &Ctx) -> f32 {
+        let pitch = if self.slide_dur == 0.0 { self.to } else { self.pitch };
+        if self.harmonic { 1.0 } else { ((c.tuning[self.string] - pitch) / 12.0).exp2() }
+    }
+
+    fn aim(&self, c: &Ctx, d: f32) -> f32 {
+        let natural = if c.bow_lane { c.p.pos } else { c.p.pos / 0.115 * (0.170 - 0.085 * d) * (0.4 + 0.6 * self.save) };
+        let beta = self.pos.unwrap_or(natural) * if c.solo { 1.0 } else { self.place };
+        beta.clamp(0.03, 0.30)
+    }
+
+    fn hands(&mut self, c: &Ctx, b: &mut Block, l: usize, goal: &mut Hands, sr: f32, distance: Option<f32>) {
         let dt = c.dt;
         let human = c.p.human.clamp(0.0, 2.0) / VlnParams::default().human;
         // how loud, 0..1
@@ -1511,11 +1808,15 @@ impl Player {
         // over the fingerboard; full voice is fast, heavy and near the bridge
         let vmax = [0.46, 0.44, 0.40, 0.36][c.fam as usize];
         let speed = vmax * (0.10 + 0.90 * d) * self.speed * breath * self.save;
-        let natural = if c.bow_lane { c.p.pos } else { c.p.pos / 0.115 * (0.170 - 0.085 * d) * (0.4 + 0.6 * self.save) };
-        let mut beta = self.pos.unwrap_or(natural) * if c.solo { 1.0 } else { self.place };
-        // high positions: the string is short but the bow stays off the bridge
-        beta = beta.clamp(0.03, 0.30);
-        self.beta += (1.0 - (-dt / 0.03).exp()) * (beta - self.beta);
+        if let Some(x) = distance {
+            if self.bowing || self.grip > 0.001 {
+                // beta moves immediately with the stopping finger, not a
+                // separate slow controller per string. Don't move idle taps.
+                self.beta = (x / self.speaking_length(c)).clamp(0.03, 0.30);
+            }
+        } else {
+            self.beta += (1.0 - (-dt / 0.03).exp()) * (self.aim(c, d) - self.beta);
+        }
 
         let mut lighten = 1.0;
         if let Some((t, dur, from)) = &mut self.turn {
@@ -1663,8 +1964,15 @@ impl Player {
         // The winding of a bowed cello carries substantial upper partials.
         // A softer contact and a bow farther from the bridge excite less of
         // the rocking mode. Keep plucked response and the mute's isolation.
-        let bite = (0.115 / self.beta).clamp(0.55, 1.6);
-        if c.fam == Family::Cello {
+        if b.cello {
+            let bite = (0.115 / self.beta).clamp(0.55, 1.6);
+            if b.pluck[l] != 0.0 || self.finger.is_some() {
+                b.ribbon.goal[l] = 1.0;
+            } else if grip > 0.01 {
+                let open = 440.0 * ((c.tuning[self.string] - 69.0) / 12.0).exp2();
+                let bandwidth = Ribbon::bandwidth(open, vb, self.beta);
+                b.ribbon.goal[l] = 1.0 - (-TAU * bandwidth / sr).exp();
+            }
             b.contact.mix[l] = 0.23 * bite;
             b.shear_goal[l] = (0.74 + 2.25 * d) * bite * grip;
         }
@@ -1728,7 +2036,99 @@ mod tests {
         assert_eq!(work(&fresh), 0.0);
     }
 
-    /// Lanes never read one another: four players sound the same whether four
+    #[test]
+    fn distributed_contact_preserves_dc_and_rejects_short_waves() {
+        let fast = Ribbon::bandwidth(220.0, 0.35, 0.085);
+        let slow = Ribbon::bandwidth(220.0, -0.1, 0.15);
+        assert!(fast > slow && slow > Ribbon::bandwidth(98.0, 0.1, 0.15));
+        assert_eq!(fast, Ribbon::bandwidth(220.0, -0.35, 0.085));
+        for rate in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let mut r = Ribbon::CLEAR;
+            r.goal[0] = 1.0 - (-TAU * slow / rate).exp();
+            let mut sum = 0.0;
+            let mut nyquist = 0.0;
+            for i in 0..512 {
+                let x = if i == 0 { 1.0 } else { 0.0 };
+                let v = r.radiate(0, x, 1.0);
+                sum += v;
+                nyquist += if i % 2 == 0 { v } else { -v };
+                assert_eq!(r.radiate(1, x, 1.0), x);
+            }
+            assert!((sum - 1.0).abs() < 1e-5 && nyquist.abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn inclination_transfers_weight_across_adjacent_strings() {
+        for first in 0..3 {
+            let a = (first as f32 - 1.0) * Section::STRING_ANGLE;
+            let weight = |offset, force| Section::lower_share(a + offset, first, force);
+            assert_eq!(weight(0.0, 1.0), 0.5);
+            assert_eq!(weight(-0.08, 1.0), 0.0);
+            assert_eq!(weight(0.08, 1.0), 1.0);
+            assert!((weight(0.03, 1.0) + weight(-0.03, 1.0) - 1.0).abs() < 1e-5);
+            assert!(weight(0.03, 0.9) > weight(0.03, 1.2));
+        }
+    }
+
+    #[test]
+    fn double_stop_shares_one_speed_and_contact_line() {
+        let mut s = section(Family::Cello, 1);
+        s.event_song(&note(&[50.0, 69.0], 0.65), 0.0, 0.0);
+        for _ in 0..12_000 { s.render(); }
+        let a = &s.players[0];
+        let d = &s.players[1];
+        assert!(a.bowing && d.bowing);
+        assert!((a.beta * 0.5 - d.beta).abs() < 0.0001);
+        assert_eq!(s.blocks[0].now.vb[0], s.blocks[0].now.vb[1]);
+        let mut h = Hands::REST;
+        h.vb[0] = 0.2;
+        h.vb[1] = 0.4;
+        h.fb[0] = 0.5;
+        h.fb[1] = 0.5;
+        Section::share_bow(&s.players, &mut h, s.inclination, 1.0);
+        assert!((h.vb[0] - 0.3).abs() < 1e-4);
+        assert!((h.fb[0] + h.fb[1] - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn common_port_transfers_energy_without_creating_it() {
+        for sr in [44_100.0, 96_000.0, 192_000.0] {
+            let mut port = SharedBridge::cello(sr, 1.0, 64);
+            let (mut input, mut reflected, mut other) = (0.0f64, 0.0f64, 0.0f64);
+            for i in 0..sr as usize {
+                let mut a = Z;
+                if i < sr as usize / 3 {
+                    a[2] = (TAU * 203.0 * i as f32 / sr).sin();
+                }
+                let v = port.velocity(&a);
+                input += (a[2] as f64).powi(2);
+                reflected += a[..4].iter().map(|&x| ((v - x) as f64).powi(2)).sum::<f64>();
+                other += (v as f64).powi(2);
+            }
+            assert!(other > input * 1e-5 && reflected < input);
+            port.clear();
+            let mut opposite = Z;
+            opposite[0] = 1.0;
+            opposite[1] = -1.0;
+            assert_eq!(port.velocity(&opposite), 0.0);
+        }
+    }
+
+    #[test]
+    fn unplayed_strings_can_answer_a_soloist_but_not_another_player() {
+        let mut s = section(Family::Cello, 1);
+        let _ = hold(&mut s, 57.0, 0.71, 0.1, 0.2);
+        let b = &mut s.blocks[0];
+        let peak = |b: &Block| b.to_nut.iter().map(|a| a[1].abs()).fold(0.0f32, f32::max);
+        assert!(peak(b) > 1e-6);
+        b.hush();
+        assert_eq!(peak(b), 0.0);
+        assert_eq!(b.bridge.as_mut().unwrap().velocity(&Z), 0.0);
+        assert!(section(Family::Cello, 4).blocks[0].bridge.is_none());
+    }
+
+    /// Independent players never read one another: four players sound the same whether four
     /// others play beside them or are left out.
     #[test]
     fn half_a_block_is_the_first_half_of_a_whole_one() {

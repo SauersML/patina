@@ -68,6 +68,8 @@ track gtr guitar=nylon
 
 Physical models, no samples. `track NAME violin`, `viola`, `cello` or `contrabass` is one player; `players=N` (up to 32) makes it a section (`src/strings/section.rs`). **Every player is a whole bowed string** (a waveguide with warm-rosin friction) with their own intonation and drift, vibrato, lateness, bow weight, bow noise, chair and body. Nothing is a copy of anything else, so a held chord shimmers the way a section does: partials of ten violins here are 10-14 cents wide and beat like a crowd's, as they do in recordings of real sections. Eight players run per SIMD register, so an orchestra of 48 fits several times over in one core. `violin=strad|guarneri|chamber` is a second, heavier model of one violin (`src/strings/violin.rs`): four modal strings, a standing bridge and a corpus, all coupled, so its open strings ring along, with its own `mics=`.
 
+On a **solo cello**, the four strings share a moving bridge. A string can answer the bow on another string, even before its first written note. The player moves one bow along the strings: shortening a string changes the contact fraction before the bow has time to follow. At adjacent double stops the inclination of the hair across the bridge transfers weight between the strings. This is automatic, not a new score control. Try a slurred `[2/0 1/7]:0.3L` between `2/0` and `1/7` to let the bow touch both during a crossing. A section still uses independent players, not a bridge shared between chairs.
+
 ```
 track vn1 violin players=10 stage=0.6 vel=0.6
 A4:4@0.05>0.9v0.18 B4:2L C5:2L | [E5 G5 C6]:4 R:4   # hairpin, slurs, divisi
