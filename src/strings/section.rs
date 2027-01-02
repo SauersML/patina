@@ -986,6 +986,8 @@ pub struct Section {
     /// Distance from bridge in units of open vibrating length. Unlike beta
     /// this stays continuous as fingers shorten the strings under the hair.
     contact_distance: f32,
+    /// Time since any hair was assigned. A short lift is not a new hand.
+    contact_idle: f32,
     /// Inclination about the string axis, radians, relative to the bridge centre.
     inclination: f32,
     /// The soloist's bow, whichever string it is on.
@@ -1059,6 +1061,7 @@ impl Section {
             bow_lane: false,
             hand: Hand { dir: -1.0, ..Hand::default() },
             contact_distance: 0.115,
+            contact_idle: f32::INFINITY,
             inclination: 0.0,
         };
         s.set_mute(0.0);
@@ -1304,7 +1307,7 @@ impl Section {
     /// fraction of each stopped length, but move the hand in physical space.
     /// A double stop compromises between the two targets. With an octave
     /// stop, 6 cm from the bridge occupies twice the open-string fraction.
-    fn place_bow(players: &[Player], c: &Ctx, distance: &mut f32) {
+    fn place_bow(players: &[Player], c: &Ctx, distance: &mut f32, idle: &mut f32) {
         let mut wanted = 0.0;
         let mut count = 0;
         for p in players {
@@ -1314,16 +1317,27 @@ impl Section {
                 count += 1;
             }
         }
-        if count > 0 {
-            let target = wanted / count as f32;
-            if !c.hand.on {
-                *distance = target;
-            } else {
-                // The stick can roll across strings much faster than a
-                // player can move the bow along the fingerboard.
-                *distance += (target - *distance) * (1.0 - (-c.dt / 0.062).exp());
-            }
+        Self::move_contact(distance, idle, (count > 0).then(|| wanted / count as f32), c.dt);
+    }
+
+    /// Keep position through crossings, even when the lift and the next
+    /// attack land in different control blocks. Only a cold entry or a real
+    /// rest allows the player to set the hair down at an arbitrary distance.
+    fn move_contact(distance: &mut f32, idle: &mut f32, target: Option<f32>, dt: f32) {
+        let Some(target) = target else {
+            *idle += dt;
+            return;
+        };
+        if *idle >= 0.4 {
+            *distance = target;
+        } else {
+            // Retain the 62 ms response to small motions. Bound larger
+            // shifts in open lengths/s (~310 mm/s for a full-size cello).
+            let step = (target - *distance) * (1.0 - (-dt / 0.062).exp());
+            let limit = 0.45 * dt;
+            *distance += step.clamp(-limit, limit);
         }
+        *idle = 0.0;
     }
 
     // Nominal cello bridge: 16 mm between strings on a 90 mm arc.
@@ -1432,7 +1446,7 @@ impl Section {
             }
             let shared = block.bridge.is_some();
             if shared {
-                Self::place_bow(&self.players[..lanes], &ctx, &mut self.contact_distance);
+                Self::place_bow(&self.players[..lanes], &ctx, &mut self.contact_distance, &mut self.contact_idle);
             }
             for l in 0..lanes {
                 let pl = &mut self.players[b * L + l];
@@ -2079,6 +2093,33 @@ mod tests {
             assert_eq!(weight(0.08, 1.0), 1.0);
             assert!((weight(0.03, 1.0) + weight(-0.03, 1.0) - 1.0).abs() < 1e-5);
             assert!(weight(0.03, 0.9) > weight(0.03, 1.2));
+        }
+    }
+
+    #[test]
+    fn a_brief_bow_lift_cannot_teleport_the_contact_point() {
+        for sr in [44_100.0, 48_000.0, 96_000.0] {
+            let dt = CTL as f32 / sr;
+            let (mut x, mut idle) = (0.115, f32::INFINITY);
+            Section::move_contact(&mut x, &mut idle, Some(0.096), dt);
+            assert_eq!(x, 0.096);
+            for _ in 0..(0.2 / dt) as usize {
+                Section::move_contact(&mut x, &mut idle, None, dt);
+            }
+            assert_eq!(x, 0.096);
+            for i in 0..(0.6 / dt) as usize {
+                let before = x;
+                if i == 1 { Section::move_contact(&mut x, &mut idle, None, dt); }
+                Section::move_contact(&mut x, &mut idle, Some(0.196), dt);
+                assert!((x - before).abs() <= 0.45 * dt + 1e-7);
+                assert!((before..=0.196).contains(&x));
+            }
+            assert!((x - 0.196).abs() < 0.0001);
+            for _ in 0..(0.5 / dt) as usize {
+                Section::move_contact(&mut x, &mut idle, None, dt);
+            }
+            Section::move_contact(&mut x, &mut idle, Some(0.05), dt);
+            assert_eq!(x, 0.05);
         }
     }
 
